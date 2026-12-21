@@ -11,6 +11,7 @@
 
 import 'dart:io';
 
+import 'package:meta/meta.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 向量資料庫安全邊界 — 多資料夾版
@@ -33,7 +34,7 @@ class AssetSandbox {
   /// 預設排除的目錄名稱（系統目錄、開發快取等）
   ///
   /// [小葵 2026-10-30 暴衝案] 加入 '04-備份'——10-29 主碟清查把 12G 模型＋
-  /// App 備份搬進 <DATA_VOLUME>/backup/，素材索引器遞迴全掃把
+  /// App 備份搬進 /Volumes/DATA/橋樑計劃/04-備份/，素材索引器遞迴全掃把
   /// Chrome 快取/模型檔等 62,726 筆垃圾吃進 asset_index（brain_container.db
   /// 膨脹到 2.4GB），embedding 循環累積 → Dart heap 暴衝 83GB → jetsam 連環
   /// 殺 App。備份區對素材索引零價值，一體排除（指紋計算與掃描同源此清單）。
@@ -49,6 +50,14 @@ class AssetSandbox {
     '.cache',
     'Thumbs.db',
     '04-備份',
+    // [小葵 2026-12-13 刀四二B] 瀏覽器 profile 與 Solidity 依賴樹——
+    // 刀四黑名單的根除版：這些目錄本來就不該進圖書館（掃描層排除），
+    // DB 既存 1,292+ 行由 knife4_purge 腳本清出。與 _pathBlacklistRe
+    // （file_classifier 分層黑名單，管已入庫殘骸不進事件房）分工：
+    // 排除清單管「不進來」，分層黑名單管「進來了不誤判」。
+    'browser-profile',
+    'openzeppelin-contracts',
+    'forge-std',
   ];
 
   /// [教練 Agent 2026-08-21] Google Drive/雲端同步暫存目錄模式——
@@ -64,7 +73,7 @@ class AssetSandbox {
   /// - `._*`：AppleDouble 檔（macOS 在非 HFS+ 碟上的資源 fork 殘骸）
   /// - `Icon\r`：macOS 資料夾自訂圖示的資源檔（**2026-10-30 修正**——舊註解
   ///   寫「0B 幽靈」是錯的：本體 0 byte 但掛 163,057B `com.apple.ResourceFork`，
-  ///   是真圖示不是垃圾。兇手＝Google Drive for desktop 把 <DATA_VOLUME> 當
+  ///   是真圖示不是垃圾。兇手＝Google Drive for desktop 把 /Volumes/DATA 當
   ///   可串流碟並掛兩個 mirror root，開機後約 1 分鐘重物化 1,171 個。
   ///   行為維持不變（不索引是安全的），但絕不可寫「刪 DATA 上所有 junk 檔」
   ///   的清理腳本——那會刪掉 Blue 農場資料庫 1,171 個資料夾的圖示。
@@ -217,6 +226,17 @@ class AssetSandbox {
       _prefsLoadFuture = loadFromPrefs();
       await _prefsLoadFuture;
     }
+  }
+
+  /// [總檢2.0 2026-11-26 測試縫] 測試專用重置——清 roots＋future 快取，
+  /// 讓下個 case 的 setMockInitialValues 生效（單例跨 case 殘留＝
+  /// mobile_writeback_closure 紅根因：case 間 root 換 temp 目錄，
+  /// sandbox 抓舊 root → manifest 找不到 → 誤判路徑白名單擋下）。
+  /// 生產禁用（見 test 呼叫端）。
+  @visibleForTesting
+  void debugResetForTesting() {
+    _rootPaths.clear();
+    _prefsLoadFuture = null;
   }
 
   /// 持久化到 SharedPreferences

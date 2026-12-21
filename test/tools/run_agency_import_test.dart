@@ -13,17 +13,22 @@ import 'package:bridge_app/services/slots/slot_registry.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  // [環境守衛 2026-11-25 測試清雷隊] 本檔是 CLI 驅動 harness（見檔頭跑法說明），
+  // 非回歸測試：需要 BRIDGE_APP_HOME 指向 App 資料根目錄才有意義。
+  // 全量 flutter test 環境下未設 → skip 並印原因，不误报红。
+  final home = Platform.environment['BRIDGE_APP_HOME'];
+  final homeSkip = home == null
+      ? '環境守衛：CLI harness，需設 BRIDGE_APP_HOME（App 資料根目錄）才執行'
+      : false;
+  if (home == null) {
+    // ignore: avoid_print
+    print('[run_agency_import] ⏭ $homeSkip');
+  }
+
   test('匯入器', () async {
-    final home = Platform.environment['BRIDGE_APP_HOME'];
     final live = Platform.environment['AGENCY_IMPORT_LIVE'] == '1';
-    // [開源整備] 匯入測試需要本機 agency-agents 資料——未設環境時 skip。
-    if (home == null) {
-      print('SKIP：需要 BRIDGE_APP_HOME 指向 App 資料根目錄');
-      return;
-    }
-    final source = Platform.environment['AGENCY_IMPORT_SOURCE'] ?? '';
-    expect(home, isNotNull,
-        reason: '必須設 BRIDGE_APP_HOME（不猜路徑——誠實鐵則）');
+    final source = Platform.environment['AGENCY_IMPORT_SOURCE'] ??
+        '/Users/semiwasabi/.hermes/plugins/agency-agents-router/data/agents.json';
 
     final registry = SlotRegistry.test(Directory('$home/slots'));
     await registry.ensureLoaded();

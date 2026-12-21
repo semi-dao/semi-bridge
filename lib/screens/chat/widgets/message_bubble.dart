@@ -10,6 +10,7 @@ import '../../../models/chat_card_data.dart';
 import '../../../models/conversation.dart';
 import '../../../models/project_door.dart';
 import '../../../models/task_evidence.dart'; // P0.5 對話任務證據
+import 'action_trail_card.dart'; // [Blue 令 2026-10-24] 動作軌跡折疊卡
 import '../../../services/bridge_action_execution_decision_service.dart';
 import '../../../services/asset_action_service.dart'; // P0.6a 資產操作
 import '../../../services/causal/causal_ledger_service.dart'; // [因果引擎 L2] 證據等級
@@ -201,6 +202,23 @@ class MessageBubble extends StatelessWidget {
     required this.msg,
     required this.config,
   });
+
+  /// [A6 咽喉②] 付費型動作判定——對齊 bridge_action_executor 中央付費閘
+  /// （PaidActionGate）同組 type：generateImage / generateAnimation /
+  /// generateMusic / generateVideo。這些動作的確認卡 requireAuth=true
+  /// （確認內容層保留→系統框蓋章→錢才出）。
+  static bool _isPaidAction(BridgeActionType type) =>
+      type == BridgeActionType.generateImage ||
+      type == BridgeActionType.generateAnimation ||
+      type == BridgeActionType.generateMusic ||
+      type == BridgeActionType.generateVideo;
+
+  /// [A6 測試接縫] 同 _isPaidAction——公開給回歸鎖測試
+  /// （test/services/system_auth_chokepoints_test.dart）驗證付費判定，
+  /// 不引入 widget pump 成本。
+  @visibleForTesting
+  static bool isPaidActionForTest(BridgeActionType type) =>
+      _isPaidAction(type);
 
   @override
   Widget build(BuildContext context) {
@@ -405,6 +423,12 @@ class MessageBubble extends StatelessWidget {
                 card: managedFolderRulePickerCard,
                 onApplyRule: (rule) => config.onStartManagedFolderRuleReuse(
                     rule, card: managedFolderRulePickerCard),
+                // [缺陷#11修法 2026-11-29] 拒絕＝落一則史實訊息進對話（下一輪
+                // loop 讀對話史自然看得見「使用者拒絕了」），不另起迴路。
+                onReject: () => config.onAppendLocalSystemMessage(
+                    '（系統記錄：使用者在受管資料夾規則卡上選擇了「拒絕」——'
+                    '本次受管區寫入請求已被人牆擋下，未套用任何規則。'
+                    '後續行動請以「被拒絕」為準，不要假設仍在進行中。）'),
                 onOpenRulePath: (rulePath) =>
                     config.onOpenLocalBridgePath(rulePath),
               )
@@ -525,6 +549,9 @@ class MessageBubble extends StatelessWidget {
             // P0.5 任務結果卡（取代原 ThinkingPanel / AgentLoopProgress 的自製狀態元件）。
             // 只在 assistant message 有安全版 task evidence 時渲染。
             if (!isUser) ...buildTaskEvidenceSection(msg),
+            // [Blue 令 2026-10-24 Day1] 動作軌跡折疊卡——永久留在泡泡裡，
+            // 回到對話仍能對帳（工具步驟不隨摺疊區消失）。
+            if (!isUser) ..._buildActionTrailSection(msg),
             if (!isUser &&
                 capabilityCard == null &&
                 projectDoorCard == null &&
@@ -553,6 +580,10 @@ class MessageBubble extends StatelessWidget {
                         actionIndex: actionIndex,
                         onExecute: config.onExecuteBridgeAction,
                         onCancel: config.onCancelBridgeAction,
+                        // [A6 咽喉②] 付費型動作（圖/樂/影——中央
+                        // PaidActionGate 上游）的確認卡必帶系統認證：
+                        // 先看懂內容→再 Touch ID 蓋章→錢才出。
+                        requireAuth: _isPaidAction(action.type),
                       );
                     }
                     return BridgeActionStatusChip(
@@ -748,6 +779,18 @@ class MessageBubble extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// [Blue 令 2026-10-24 Day1] 動作軌跡——metadata.actionTrail 有一筆就渲染折疊卡。
+  List<Widget> _buildActionTrailSection(Message msg) {
+    final raw = msg.metadata?['actionTrail'];
+    if (raw is! List || raw.isEmpty) return const <Widget>[];
+    final trail = <Map<String, dynamic>>[
+      for (final e in raw)
+        if (e is Map) e.cast<String, dynamic>(),
+    ];
+    if (trail.isEmpty) return const <Widget>[];
+    return [ActionTrailCard(trail: trail)];
   }
 
   /// P0.5: 從 assistant message.metadata 萃取已落地的安全版 TaskEvidence；

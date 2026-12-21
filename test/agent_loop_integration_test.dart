@@ -10,6 +10,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:bridge_app/services/agent_loop/agent_loop.dart';
+import 'package:bridge_app/services/chat_modes.dart';
 import 'package:bridge_app/services/agent_loop/agent_tool_registry.dart';
 
 /// 可編劇的 mock LLM client——按序吐回應
@@ -19,7 +20,11 @@ class ScriptedLLMClient implements AgentLoopLLMClient {
   ScriptedLLMClient(this.script);
 
   @override
-  Future<String> complete(List<Map<String, dynamic>> messages) async {
+  Map<String, dynamic> get lastRoute => const {}; // [T12-⑥] interface 去 static 後補合約
+
+  @override
+  Future<String> complete(List<Map<String, dynamic>> messages,
+      {List<Map<String, dynamic>>? tools}) async {
     final i = callIndex++;
     if (i >= script.length) return '（script 用盡——直接結束）';
     final item = script[i];
@@ -27,6 +32,27 @@ class ScriptedLLMClient implements AgentLoopLLMClient {
     if (item is Exception) throw item;
     return item as String;
   }
+}
+
+/// [跨對話污染修復 2026-11-05] 記錄型 mock——完整捕捉每次 LLM 呼叫的
+/// 訊息內容，用於驗證插嘴 queue 的 drain 行為（送達/丟棄）
+class RecordingLLMClient implements AgentLoopLLMClient {
+  final List<List<Map<String, dynamic>>> calls = [];
+
+  @override
+  Map<String, dynamic> get lastRoute => const {};
+
+  @override
+  Future<String> complete(List<Map<String, dynamic>> messages,
+      {List<Map<String, dynamic>>? tools}) async {
+    calls.add(messages.map((m) => Map<String, dynamic>.from(m)).toList());
+    return '好的，收到。'; // 純文字回應——直接結束 loop
+  }
+
+  /// 所有 LLM 呼叫看過的文字總和（斷言用）
+  String get allSeenText => calls
+      .map((c) => c.map((m) => m['content'].toString()).join('\n'))
+      .join('\n');
 }
 
 void main() {
@@ -66,6 +92,45 @@ void main() {
       userMessage: '講個笑話來聽聽',
     );
     expect(result.reply, contains('42')); // [A案整合] 訊息改中性句——原句被 K1 判 need_memory_lookup 觸發查證 nudge 消耗腳本（2026-11-27）
+    expect(result.hitTurnLimit, isFalse);
+  });
+
+  test('[跨對話污染修復 2026-11-05] 控制組：同對話插嘴必送達 LLM', () async {
+    // 工程（非 chat）模式→不走對話直通道→完整 agent loop
+    // （直通道單次 completion 不 drain 插嘴 queue，測不到 drain 行為）
+    await ChatModeService.instance.setMode('engineering');
+    final llm = RecordingLLMClient();
+    final loop = AgentLoop(toolRegistry: registry, llmClient: llm);
+    loop.injectUserMessage('這是同一個對話裡的插嘴');
+
+    final result = await loop.run(
+      systemPrompt: '你是測試助手。',
+      userMessage: '幫我查個東西',
+    );
+
+    // 修復不得誤傷：queue 裡的插嘴必須在第一輪 drain 給 LLM
+    expect(llm.allSeenText, contains('這是同一個對話裡的插嘴'));
+    expect(result.hitTurnLimit, isFalse);
+  });
+
+  test('[跨對話污染修復 2026-11-05] 實驗組：切換對話（resetSessionStore）→ 殘留插嘴必丟棄', () async {
+    await ChatModeService.instance.setMode('engineering');
+    final llm = RecordingLLMClient();
+    final loop = AgentLoop(toolRegistry: registry, llmClient: llm);
+    loop.injectUserMessage('舊對話的殘留插嘴——切換後不得出現');
+
+    loop.resetSessionStore(); // 模擬切換對話
+
+    // 「查」字避開對話直通道（同控制組理由——直通道跳過 LLM 呼叫）
+    final result = await loop.run(
+      systemPrompt: '你是測試助手。',
+      userMessage: '幫我查新對話的東西',
+    );
+
+    // 核心斷言：切換後的 run 不得 drain 舊對話的插嘴
+    expect(llm.allSeenText, isNot(contains('舊對話的殘留插嘴')));
+    // 且新對話自己的訊息正常送達
+    expect(llm.allSeenText, contains('幫我查新對話的東西'));
     expect(result.hitTurnLimit, isFalse);
   });
 

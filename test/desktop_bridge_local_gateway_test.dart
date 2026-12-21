@@ -12,7 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   test('serves hello and runtime snapshot over loopback websocket', () async {
     final contract = _contract();
-    final gateway = const DesktopBridgeLocalGateway();
+    final gateway = DesktopBridgeLocalGateway();
     final handle = await gateway.start(
       pairingContract: contract,
       runtimePayloadProvider: _runtimePayload,
@@ -62,7 +62,7 @@ void main() {
   });
 
   test('rejects non websocket requests on the bridge path', () async {
-    final gateway = const DesktopBridgeLocalGateway();
+    final gateway = DesktopBridgeLocalGateway();
     final handle = await gateway.start(
       pairingContract: _contract(),
       runtimePayloadProvider: _runtimePayload,
@@ -89,7 +89,7 @@ void main() {
   // 必須收到 error 回應且連線被關閉（配對閘門）。
   test('rejects unpaired socket that skips hello and sends taskRun', () async {
     final contract = _contract();
-    final gateway = const DesktopBridgeLocalGateway();
+    final gateway = DesktopBridgeLocalGateway();
     final handle = await gateway.start(
       pairingContract: contract,
       runtimePayloadProvider: _runtimePayload,
@@ -126,7 +126,7 @@ void main() {
   // [小葵 2026-09-24 開源安全域] 錯誤配對碼也必須被擋
   test('rejects hello with wrong pairing code', () async {
     final contract = _contract();
-    final gateway = const DesktopBridgeLocalGateway();
+    final gateway = DesktopBridgeLocalGateway();
     final handle = await gateway.start(
       pairingContract: contract,
       runtimePayloadProvider: _runtimePayload,
