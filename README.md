@@ -20,7 +20,7 @@
 
 <sub>點擊任一星點，右側展開完整節點資訊——檔案、照片、記憶都能直接開啟。</sub>
 
-**⚠️ 早期開發中（Work in Progress）** — 功能未齊、隨時 refactor。歡迎圍觀程式碼與理念、參與討論；暫不建議日常使用，也未提供安裝包。
+**⚠️ 早期開發中（Work in Progress）** — 架構已定、功能持續演進。歡迎圍觀程式碼與理念、參與討論；現階段以源碼運行，未提供安裝包。
 
 ## 這是什麼
 
@@ -36,144 +36,97 @@ Semi Bridge 是一個 Flutter 桌面 App，讓人類和 AI agent 在**同一塊�
 
 ### 核心價值
 
-- **🛡️ 知識主權（使命）**：你的對話、記憶、數位資產屬於你。金鑰匙原則（你的金鑰直連、橋不經手）、DataPathGate（白名單外攔截＋90 天帳本）、除痕≠刪除。古典資料靠工程攔截；信任地基 PQC-ready——後量子密碼學遷移軌道已畫進架構
+- **🛡️ 知識主權（使命）**：你的對話、記憶、數位資產屬於你。金鑰匙原則（你的金鑰直連、橋不經手）、DataPathGate（白名單外攔截＋90 天帳本）、除痕≠刪除。信任地基 PQC-ready——後量子密碼學遷移軌道已畫進架構
 - **👁️ 共視（方法）**：不是「人下命令、AI 執行」，是「共同看見 → 共同感覺 → 共同建造」。主權不是孤立，是透明之下的自主
-- **🔑 AI 自由 + Token 自由**：模型可替換、provider 可攜、本地模型做重活、雲端只花在刀口。不鎖死任何廠商，也拒絕讓算力巨頭成為你的競爭者
-- **🌐 為全人類而生的公共財**：為開源社群與 SemiDAO 而建，Apache-2.0 全開源；插槽系統讓任何 GitHub 開源專案一鍵入住執行
-- **⚛️ 量子比特綠洲（願景）**：一個「擁有」由物理與程式碼保證的數位家園——不可複製定理是我們的隱喻，後量子密碼學是我們的地基。完整論述見[知識主權對帳書](docs/open-knowledge-sovereignty-alignment.md)
+- **🔑 AI 自由 + Token 自由**：模型可替換、provider 可攜、本地模型做重活、雲端只花在刀口。不鎖死任何廠商
+- **🌐 為全人類而生的公共財**：Apache-2.0 全開源；插槽系統讓任何 GitHub 開源專案一鍵入住執行
+- **⚛️ 量子比特綠洲（願景）**：一個「擁有」由物理與程式碼保證的數位家園——不可複製定理是隱喻，後量子密碼學是地基
 
-## 核心功能（現況）
+## 系統設計
 
-![Semi Bridge — 首頁](docs/screenshots/home.webp)
+這個 App 的每個子系統都是一個**器官**，不是功能列表——器官之間共享同一份狀態真相，彼此有神經相連。一句話如何流過整顆大腦（對話 → 意圖判定 → 檢索 → 注入 → 畫布 → 記憶沉澱），是架構層的第一設計問題。
 
-<sub>首頁：目前夥伴、夥伴館、訓練入口與插槽狀態一覽——每張卡都是一個器官的門。</sub>
+### 向量大腦與自我覺察
 
-- 🎨 **畫布（Canvas）**：專案可視化工作區，節點＝工作流步驟，AI agent 的每一步在畫布上看得到
-- 🧠 **大腦圖譜（Brain Galaxy）**：你的資料變成 3D 星系——本地向量資料庫、語意搜尋、記憶衰減
-- 🤝 **夥伴系統（Companions）**：多 AI agent 共存，各自有身份、記憶、成長
-- 🔑 **金鑰匙（Golden Keys）**：API key 鎖定後全 App 自動偵測已設金鑰、四處通行
-- 🛡️ **資料主權閘門（DataPathGate）**：對外 HTTP 分級攔截＋自動除痕
-- 📊 **Tier 設計系統**：33 個語意化 tier，主題包一鍵換全 App 外觀
-- 🔧 **可改裝（Modding-first）**：主題/星系/工作流免編譯改裝，新按鈕新節點有完整誕生術——見 [Modding Guide](docs/opensource/MODDING_GUIDE.md)
+記憶不是寫日誌。Semi Bridge 的記憶器官是一組**會自我審計的系統**：
 
-## Semi 夥伴 vs 一般 Agent
+- **混合檢索**：FTS × 語意向量 × 意圖路由——每個查詢先判定意圖（要事實？要決策史？要聯想？），再決定檢索策略
+- **語意算術**：搜尋框裡直接寫人話運算——「銀色子彈 不要 動畫」＝語意減法；「銀色子彈 偏向 機械」＝語意加法
+- **反省碰撞**：定期對記憶庫做聚類審計——哪些主題在**原地打轉**、哪些在**漂移**，報告進生命樹儀表。夥伴不只記得你，還知道**自己有沒有記得越來越清楚**
+- **孤島哨兵**：掃描「有檔案、無嵌入」的記憶黑洞，記憶覆蓋率是一張看得見的帳
+- **記憶衰減**：符合遺忘曲線的衰減曲線，永不刪除、只降權重——除痕≠刪除的實作
+
+### 夥伴系統（Companions）
 
 ![Semi Bridge — 夥伴館](docs/screenshots/companion-hall.webp)
 
-<sub>夥伴館：每位夥伴有自己的頭像、身份與記憶——小橋（研究夥伴）、MimeMi（自訂夥伴）、小葵。右上「+ 召喚新夥伴」。</sub>
+<sub>夥伴館：每位夥伴有自己的頭像、身份與記憶。右上「+ 召喚新夥伴」。</sub>
 
-一般 AI agent 是「租來的員工」：對話結束就忘、人格每次重擲、記憶存在別人的雲端、換一個 App 就變成陌生人。**Semi 夥伴（Companion）是「住在家裡的夥伴」**，差別寫在架構裡：
+一般 AI agent 是「租來的員工」：對話結束就忘、人格每次重擲、記憶存在別人的雲端、換一個 App 就變成陌生人。**Semi 夥伴是「住在家裡的夥伴」**，差別寫在架構裡：
 
 | | 一般 Agent | Semi 夥伴 |
 |---|---|---|
-| **記憶** | 對話即丟，或存在廠商雲端 | 自有記憶庫（向量大腦＋記憶衰減），檔案在你機器上 |
+| **記憶** | 對話即丟，或存在廠商雲端 | 自有記憶庫（向量大腦＋衰減＋自我審計），檔案在你機器上 |
 | **人格** | 每次摘要重述、越聊越淡 | 完整人格檔不摘要——「完整自我」是設計鐵則，不是選項 |
-| **身份** | 換 App／換模型就斷頭 | 跨模型、跨 App 身份不變；Hermes 級無損搬遷（人格＋記憶＋對話史） |
-| **成長** | 不存在 | 可訓練（你做一遍、夥伴學會代操作）、生命樹記錄走對走錯 |
+| **身份** | 換 App／換模型就斷頭 | 跨模型、跨 App 身份不變；無損搬遷（人格＋記憶＋對話史） |
+| **成長** | 不存在 | 示範即訓練；生命樹記錄走對走錯；你拍板過的決策餵給決策自訓練——判斷越來越像你 |
 | **主權** | 你的對話是廠商的訓練素材 | DataPathGate 攔截、除痕≠刪除、金鑰匙直連——你的機器就是主權終端 |
 
 一句話：**一般 agent 幫你做事；Semi 夥伴跟你一起變老。** 夥伴的每一步記憶簽章（HMAC 出處章）防植入竄改——它記得的，真的發生過。
 
-### 夥伴是怎麼鍊成的
+### 畫布（Canvas）：共同看見的地方
 
-夥伴不是設定檔，是**一段關係的累積**——鍊成之路四步，全部有數位資產為證：
+專案可視化工作區。節點＝工作流步驟，AI 的每一步在畫布上看得到、點得開、改得動。插槽系統讓任何 GitHub 開源專案成為畫布上可執行的節點——一鍵入住，免編譯。
 
-1. **召喚**：夥伴館「+ 召喚新夥伴」——給它名字、身份（研究夥伴／自訂夥伴）與頭像，人格檔就此落地（完整自我，永不摘要）
-2. **同居**：日常對話、畫布協作、任務回報全部進入它自己的向量大腦——記憶有簽章、可衰減、可追溯
-3. **訓練**：「你做一遍，夥伴學會代操作」——示範即訓練資料，代操作能力從你的手勢裡長出來
-4. **成長**：生命樹（Life Tree）記錄它走對走錯的每一步；你拍板過的決策餵給 K1——它的判斷越來越像你
+### 決策卡：Agent 開口要你拍板
 
-## 決策卡與紅旗：Agent 開口要你拍板
+AI agent 最大的風險不是做錯，是**自作主張**。我們的答案不是限制 agent，是給它一張正式的嘴：異常主動開口（帶人話說明與選項）→ 待決策卡 → 你拍板 → 執行 → 結案，全程留痕。卡片鐵則：承諾必須同行動、禁無觸發機制的未來承諾。
 
-AI agent 最大的風險不是做錯，是**自作主張**。Semi Bridge 的答案不是限制 agent，是給它一張正式的嘴：
+### 資料主權閘門（DataPathGate）
 
-- 🚩 **紅旗開口（Red Flag Reporter）**：agent 發現異常（花費異常、狀態矛盾、外部污染）主動開口，帶人話說明與選項
-- 🃏 **待決策卡（Decision Card）**：紅旗→開卡→你拍板→執行→結案，全程留痕。卡片鐵則：承諾必須同行動、禁無觸發機制的未來承諾
-- 🤖 **K1 決策自訓練**：你拍板過的決策變成訓練資料，夥伴的判斷越來越像你
+對外 HTTP 分級攔截：綠（明示放行）／黃（記錄放行）／紅（攔截），白名單外一律進帳本可追溯。敏感操作綁定系統層認證（非自建 PIN）。五咽喉 requireAuth 是預設值，不是選項。
 
-## 手機版 Link：把橋放進口袋
+### 手機 Link：把橋放進口袋
 
-出門在外，你的夥伴不在雲端——在你桌機的 home。手機 Link 透過 **QR 配對＋裝置憑證（一機一證）** 直連你的桌面：
+QR 配對＋裝置憑證（一機一證）直連你的桌面。三層連線階梯：區網直連 → IPv6 直連 → blind relay（伺服器看不見內容）——主權明碼標價。此刻頁即時看見夥伴在幹嘛；taskType 白名單 default-deny。
 
-- 📶 **主權梯子**：區網直連 → IPv6 直連 → 中繼（blind relay，伺服器看不見內容）——三層連線，主權明碼標價
-- 📸 **此刻頁（Now Page）**：黃金比例骨牌牆即時看見夥伴在幹嘛——日記、拾穗、任務動態滿版流動
-- 💬 **對話續行**：地鐵上丟一句 follow-up，桌面夥伴接著做
-- 🔐 **taskType 白名單 default-deny**：手機只能觸發你准許的任務類型，其餘一律擋
+### 外部 Agent 通道（Agent-as-User）
 
-## 視網膜通道與無障礙
+App 對受授權的 agent 開放「感官」：看真實畫面（8420 通道）、點語意目標、讀執行狀態。這不只是為了自動化測試——它讓任何 agent 都能成為這個世界的**使用者**，而不只是後台的 API 消費者。
 
-- 👁️ **App 視網膜（Retina Channel）**：外部 agent（或遠端的你）透過 8420 通道看見 App 真實畫面——Agent-as-User 的「開光」能力，開源版內建
-- ♿ **reduced-motion 全覆蓋**：章魚光呼吸樹等視覺動態元件尊重系統減少動態設定——動效是氣氛，不是負擔
+## 工程紀律
 
+- **Tier 設計系統**：33 個語意化文字層級＋主題包架構——社群設計者可獨立做氣氛主題，不碰一行功能程式碼
+- **單一真相源**：任何狀態只有一個出處，UI 各處顯示從真相源派生——狀態矛盾在架構層不可能
+- **警示必帶行為**：每個紅字附可行的下一步按鈕；寧可紅字不假成功
+- **失敗即資產**：崩潰現場自動留存、失敗案例進生命樹——事故不會白發生
+- **驗收文化**：每個子系統附可重跑的測試與證據報告；宣稱完成≠完成，像素和 exit code 說話
 
-### 背景系統（看不見的守護者）
-
-全部源自真實事故的兩天偵查（「電腦很遲鈍連打字都難」→ 七座金礦）——詳細說明見 **[FEATURES.md](docs/FEATURES.md)**：
-
-- 🔄 **系統活動中心**：背景任務全部可視化——忙碌必可見，安靜即隱形
-- ⏸ **溫和暫停**：任何背景工作可 ⏸ 讓路給你，繼續時零重做
-- 🧠 **大腦自動復活**：本地模型引擎死了自動爬起來（引擎級，換任何 GGUF 都受保護）
-- 🌲 **樹指紋快取**：重啟不重掃——80 分鐘的全量掃描變秒級
-- 🔒 **嵌入狀態機**：資料庫層強制不可逆，任務互踩慘案絕跡
-- 🧪 **模型實驗室**：用自己的照片盲測本地模型，一鍵採用——見 [MODEL_LAB](docs/MODEL_LAB.md) 與 [盲測報告](docs/benchmarks/VISION_MODEL_BENCHMARK_2026-09.md)
-
-## 快速開始（開發者）
+## 快速開始
 
 ```bash
 git clone https://github.com/semi-dao/semi-bridge.git
 cd semi-bridge
-make setup   # pub get + dylib patch + pod install（或手動 flutter pub get）
+make setup   # pub get + pod install
 make run     # flutter run -d macos
 ```
 
-常用指令都在 [Makefile](Makefile)（`setup`／`run`／`build`／`test`）。
-本地埠（8420 MCP／18789 LLM／18890 嵌入）說明見 [docs/PORTS.md](docs/PORTS.md)。
-
-需要 Flutter 穩定版。目前主要支援 macOS 桌面。
-
-> **開發路徑覆寫**：部分本地服務（星系資源、agent 工具）預設在 `~/Developer/bridge_app`
-> 找專案根。clone 到別的位置時，設定環境變數 `BRIDGE_APP_HOME=/path/to/semi-bridge`
-> 即可對位。
-
-## 專案結構
-
-```
-lib/
-  screens/     # 畫面（chat、canvas、vault、companion…）
-  services/    # 核心（agent loop、向量DB、記憶、語音、主權閘門…）
-  widgets/     # 元件（含 Tier 設計系統）
-  models/      # 資料模型
-  theme/       # BridgeDS 設計系統
-docs/          # 設計規範、宣言、架構地圖
-```
+需要 Flutter 穩定版，目前支援 macOS 桌面。常用指令見 [Makefile](Makefile)；本地埠說明見 [docs/PORTS.md](docs/PORTS.md)。
 
 ## 宣言與設計文件
 
-<sub>羅盤圖譜：App 的每個器官是一個節點、線＝依賴連動——這一節的每份文件，講的都是圖上某一個器官。</sub>
-
-- **[知識主權對帳書（Knowledge Sovereignty Alignment）](docs/open-knowledge-sovereignty-alignment.md)** — 萊頓宣言 × SemiBridge 逐條對帳；量子比特綠洲（隱喻＋PQC 工程）；中英雙版
-- [共視宣言（Covision Manifesto）](docs/COVISION_MANIFESTO.md) — 方法論錨點：人機共視是全球 open-source 生態中的空白位
-- [資料主權宣言（Data Sovereignty Manifesto）](docs/DATA_SOVEREIGNTY_MANIFESTO.md) — 金鑰匙/DataPathGate/除痕≠刪除三原則，五層主權動線
-- [🧭 羅盤系統（Compass System）](docs/COMPASS_SYSTEM.md) — 人機共視的決策中樞：器官地圖 + 規則中心 + 軍醫藥箱，Agent 與人類讀同一份真相
-- [🌳 生命樹（Life Tree）](docs/LIFE_TREE.md) — 失敗即數位資產：歷史樹+反思樹雙幹、羅盤精靈儀表、做夢節律——走對走錯都記錄，自我進化有資料結構
-- [🧠 向量大腦（Vector Brain）](docs/VECTOR_BRAIN.md) — App 的記憶器官：四種記憶形態、混合搜尋、本地嵌入管線
-- [🔗 八大系統串聯縱覽（System Wiring）](docs/SYSTEM_WIRING.md) — 對話-畫布-向量DB-圖譜-嵌入-羅盤-金鑰匙-本地模型：一句話如何流過整顆大腦
-- [📦 大搬家（Hermes Migration）](docs/HERMES_MIGRATION.md) — 把 Agent 接回家：人格、記憶、排程、對話史無損搬遷——搬的是副本，原檔不動
-- [開源宣言](docs/opensource/MANIFESTO_DRAFT.md) — 為何公開、相信什麼、不公開什麼
-- [🔧 Modding Guide](docs/opensource/MODDING_GUIDE.md) — 把這台車改成你的樣子（四層改裝）
-- [v0.4.0 開光 LightUp](docs/V040_AGENT_AS_USER_DESIGN_INPUTS.md) — Agent-as-User：7 個語意工具讓 Agent 成為真正的使用者
-- [v0.5.0 編織線收官](docs/RELEASE_NOTES_V0.5.md) — Vault 側欄三區架構（資料夾/標籤/素材池）＋素材池生命週期＋標籤同步向量庫＋縮圖雙層快取
-- [設計系統](docs/BRIDGE_TIER_SYSTEM.md) · [統合設計語言](docs/BRIDGE_UNIFIED_DESIGN_LANGUAGE.md)
-- [架構地圖](docs/APP_ARCHITECTURE_MAP.md)
+- **[共視宣言](docs/COVISION_MANIFESTO.md)** — 方法論錨點：人機共視是全球 open-source 生態中的空白位
+- **[資料主權宣言](docs/DATA_SOVEREIGNTY_MANIFESTO.md)** — 金鑰匙／DataPathGate／除痕≠刪除，五層主權動線
+- **[開源宣言](docs/opensource/MANIFESTO_DRAFT.md)** — 為何公開、相信什麼、不公開什麼
+- [生命樹](docs/LIFE_TREE.md) — 失敗即數位資產：雙幹記憶、做夢節律、自我進化有資料結構
+- [Modding Guide](docs/opensource/MODDING_GUIDE.md) — 把這台車改成你的樣子
+- [架構地圖](docs/APP_ARCHITECTURE_MAP.md) · [Tier 設計系統](docs/BRIDGE_TIER_SYSTEM.md) — 給想讀（改）程式碼的人
 
 ## 參與
 
-歡迎 issue 討論、理念交流。目前程式碼仍在快速變動，大型 PR 建議先開 issue 對齊方向。
+歡迎 issue 討論、理念交流。程式碼仍在快速變動，大型 PR 建議先開 issue 對齊方向。
 
-- 💬 [Issue templates](.github/ISSUE_TEMPLATE/) — bug 回報與功能發想
-- 🤝 [CONTRIBUTING.md](CONTRIBUTING.md) — PR 前的設計系統鐵則
-- 🔒 [SECURITY.md](SECURITY.md) — 安全問題回報管道
-- 📋 [CHANGELOG.md](CHANGELOG.md) — 版本哲學與里程碑
+- 💬 [Issue templates](.github/ISSUE_TEMPLATE/) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md)
 
 ## License
 
