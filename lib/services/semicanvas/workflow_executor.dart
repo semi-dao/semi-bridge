@@ -387,9 +387,9 @@ class WorkflowExecutor {
       onProgress?.call(nodeId, CanvasVisualState.active,
           '🥋 使出「${move.name}」（${move.stepCount} 步）');
       // 執行（gate 圍欄與 Esc 急停在 Player 內建）
-      final res = await SystemRoutinePlayer.instance.replay(move.events);
-      final summary = '招式「${move.name}」完成：'
-          '${res.played} 步執行、${res.skipped} 步跳過';
+      final res = await SystemRoutinePlayer.instance.replay(move.events,
+          channelMap: move.channelMap);
+      final summary = '招式「${move.name}」完成：${res.summary}';
       await entityGraph.updateCanvasVisualState(nodeId, CanvasVisualState.done);
       return NodeExecutionResult.text(nodeId, summary);
     }

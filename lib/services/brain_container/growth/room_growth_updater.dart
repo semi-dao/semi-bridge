@@ -6,6 +6,8 @@
 // 注意：rooms 表沒有 activity_score 欄位（以利沙在審查修復時簡化了 schema），
 // 改用 memory_count 當活躍度指標。分化門檻 = memory_count > 20。
 
+import 'package:flutter/foundation.dart';
+
 import 'package:bridge_app/models/brain_container/brain_room.dart';
 import 'package:bridge_app/services/brain_container/brain_database.dart';
 
@@ -122,6 +124,72 @@ class RoomGrowthUpdater {
     final all = await getAllRoomStates();
     return all.where((r) => r.memoryCount >= subdivisionThreshold).toList();
   }
+
+  // ── [總體檢第三波 乙2 2026-11-25] subdivision_events 統計讀取端 ──
+  //
+  // 背景：本 updater 每筆分化都 INSERT 進 subdivision_events，但全 lib
+  // 零 SELECT（只寫不讀）。處置=把累計統計接到展示端：
+  // brain_container_screen 房間卡片顯示「N 次分化」。
+  // 寫入端保留——歷史軌跡合法，資料鐵律不刪。
+
+  /// 分化事件統計查詢（按房間 GROUP BY）。
+  /// 抽成常數：SQL 本體可被回歸測試用臨時庫直接執行驗證。
+  static const String subdivisionStatsQuery =
+      'SELECT room, COUNT(*) AS event_count, MAX(created_at) AS latest_at '
+      'FROM subdivision_events GROUP BY room';
+
+  /// 取得各房間的分化事件累計統計（subdivision_events 的讀取端）。
+  ///
+  /// 回傳 key=房間名（rooms.room 原始字串）。表為空時回傳空 map。
+  Future<Map<String, SubdivisionEventStats>> getSubdivisionEventStats() async {
+    final db = database.db;
+    try {
+      final rows = db.select(subdivisionStatsQuery);
+      return subdivisionStatsFromRows(rows);
+    } catch (e) {
+      debugPrint('[RoomGrowthUpdater] getSubdivisionEventStats 失敗: $e');
+      return const {};
+    }
+  }
+
+  /// 純函數：查詢列 → 統計 map（無 DB 依賴，供測試直接餵假列）。
+  static Map<String, SubdivisionEventStats> subdivisionStatsFromRows(
+      List<Map<String, dynamic>> rows) {
+    final result = <String, SubdivisionEventStats>{};
+    for (final row in rows) {
+      final room = row['room'] as String?;
+      if (room == null) continue;
+      result[room] = SubdivisionEventStats(
+        room: room,
+        eventCount: (row['event_count'] as int?) ?? 0,
+        latestEventAt: row['latest_at'] as int?,
+      );
+    }
+    return result;
+  }
+}
+
+/// [乙2] 單個房間的 subdivision_events 累計統計。
+class SubdivisionEventStats {
+  final String room;
+
+  /// 該房間的分化事件筆數（歷史累計）
+  final int eventCount;
+
+  /// 最近一次分化事件時間（毫秒），無事件時 null
+  final int? latestEventAt;
+
+  const SubdivisionEventStats({
+    required this.room,
+    required this.eventCount,
+    this.latestEventAt,
+  });
+
+  bool get hasEvents => eventCount > 0;
+
+  @override
+  String toString() =>
+      'SubdivisionEventStats($room, events=$eventCount, latest=$latestEventAt)';
 }
 
 /// 房間生長更新結果

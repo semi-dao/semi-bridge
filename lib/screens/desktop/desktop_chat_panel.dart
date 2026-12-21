@@ -12,6 +12,7 @@
 
 import 'dart:async';
 import '../../services/agent_activity_store.dart';
+import '../../services/conversation_activity_store.dart'; // [切對話思考狀態 2026-11-27]
 import '../../models/agent_activity.dart';
 import '../../services/companion_runtime_store.dart';
 import '../../widgets/trust/agent_glyph.dart'; // [小葵 2026-09-15] 指紋章頭像
@@ -27,6 +28,7 @@ import '../../controllers/chat_controller.dart';
 import '../../models/conversation.dart';
 import '../../models/companion.dart';
 import '../../models/chat_card_data.dart';
+import '../chat/cards/managed_folder_card.dart'; // [T2-3 拒絕鈕移植 2026-11-30]
 import '../../models/capability_advisor.dart';
 import '../../services/bridge_action_progress.dart';
 import '../../services/companion_store.dart';
@@ -45,6 +47,7 @@ import '../chat/handlers/voice_speech_handler.dart'; // [教練 Agent 2026-07-28
 import '../../services/voice/voice_engine.dart';
 import '../../services/voice/voice_live_controller.dart';
 import '../../services/brain_container/brain_container_service.dart'; // [小葵 2026-09-24] 毫秒決策令——快軌語意記憶閃現
+import '../../services/search/memory_search_facade.dart'; // [讀側收流 2026-11-26] R2 直呼退役——檢索統一入口
 import '../../services/api_service.dart'; // [小葵 2026-09-24] 總結令——語音沉澱 LLM 總結
 // [小葵 2026-08-30] 即時語音——快答慢想雙軌協調器
 import '../../services/voice/realtime_voice_orchestrator.dart';
@@ -65,6 +68,8 @@ import '../../theme/tier_style.dart';
 class DesktopChatPanel extends StatefulWidget {
   final void Function()? onNavigateToSettings;
   final McpCanvasExecutor? mcpCanvasExecutor; // [Phase 0 Track A 2026-07-17]
+  /// [A案鏡像制 2026-12-01 Blue 令] 前景畫布 ID getter（鏡像日誌定位用）
+  final String? Function()? currentCanvasIdProvider;
   final GlobalKey? selfCaptureKey; // [教練 Agent 2026-07-19] App 自拍 key
   final void Function(ChatController controller)?
   onControllerReady; // [教練 Agent 2026-07-19] 暴露 controller 給外層
@@ -82,6 +87,7 @@ class DesktopChatPanel extends StatefulWidget {
     super.key,
     this.onNavigateToSettings,
     this.mcpCanvasExecutor,
+    this.currentCanvasIdProvider,
     this.selfCaptureKey,
     this.onControllerReady,
     this.onCanvasImport,
@@ -174,8 +180,14 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
 
   // [小葵 2026-09-19 過程直播] 近況條目——關鍵近況（非工程流水帳），完成後收合可點開
   bool _agentLoopDetailExpanded = false;
+
+  // [泡泡消化制 2026-11-29] 思考鏈泡泡展開態集合（渲染層瞬態，pre-點擊全收合）
+  final Set<String> _expandedChainIds = {};
+  // [切對話思考狀態 2026-11-27] 完成態判定改 per-conversation 真相：本對話
+  // loop 還掛在舊 controller 上跑時（isLoading 旗標=false 但 store=running），
+  // 不得誤顯示「完成卡」——只有真的不在跑且有日誌才算完成。
   bool get _agentLoopFinished =>
-      !_controller.isLoading && _agentLoopLog.isNotEmpty;
+      !_currentConvLoading && _agentLoopLog.isNotEmpty;
 
   // [教練 Agent 2026-08-07] 即時階段回饋——thinking / tool_start / timeout 等
   String? _agentLoopStage;
@@ -196,6 +208,9 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
       if (!mounted) return;
       // 使用者已展開細節＝想看，不打擾
       if (_agentLoopDetailExpanded) return;
+      // [切對話思考狀態 2026-11-27] loop 還掛在舊 controller 上跑＝不是
+      // 完成態，日誌是「進行中直播」不是完成卡——不收。
+      if (_currentConvLoading) return;
       if (!_controller.isLoading && _agentLoopLog.isNotEmpty) {
         setState(() => _agentLoopLog.clear());
       }
@@ -207,6 +222,45 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
   // [小葵 2026-09-24 Blue 三修之三] 追蹤 controller loading 邊緣——true→false 即一輪完成
   bool? _lastControllerLoading;
 
+  // [切對話思考狀態 2026-11-27 Blue 抓包] 本 panel 對應對話的「真」思考狀態。
+  // panel 以 ValueKey(conversationId) 掛載——切對話＝State 重建、欄位歸零，
+  // 但 AgentLoop 在舊 controller 背景照跑（11-05 泡泡防斷流同款架構）。
+  // 真相源＝ConversationActivityStore（services 層單例）： isLoadingForCurrent
+  // Conversation 合併本 controller 旗標＋store 真相；stage/log 在 initState
+  // 從 store 接續，store 變化直接觸發重繪（不等 controller notify）。
+  bool get _currentConvLoading =>
+      _controller.isLoadingForCurrentConversation;
+
+  String? get _effectiveStage =>
+      _agentLoopStage ??
+      ConversationActivityStore.instance.stageOf(
+        _controller.currentConversation?.id ?? '',
+      );
+
+  String? get _effectiveStageDetail =>
+      _agentLoopStageDetail ??
+      ConversationActivityStore.instance.stageDetailOf(
+        _controller.currentConversation?.id ?? '',
+      );
+
+  /// [切對話思考狀態 2026-11-27] panel 重建（切回對話）時從真相源接續近況
+  /// 日誌——11-05 泡泡防斷流同款：狀態在 services 層，panel 只是渲染器。
+  String? _seededConversationId;
+  void _seedLoopLogFromStore() {
+    final id = _controller.currentConversation?.id;
+    if (id == null || id == _seededConversationId) return;
+    _seededConversationId = id;
+    if (_agentLoopLog.isNotEmpty) return; // 本輪 panel -live 日誌較新，不覆寫
+    final stored = ConversationActivityStore.instance.logsOf(id);
+    if (stored.isNotEmpty) {
+      _agentLoopLog.addAll(stored);
+      // 切回時 loop 仍在跑：不要讓下方「新任務開始清日誌」的 idle→active
+      // 邊界偵測把剛接續的日誌又清掉（本 panel 视角開局即活躍）。
+      _prevLoadingState = ConversationActivityStore.instance.isRunning(id) ||
+          _controller.isLoading;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -215,6 +269,9 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
     _controller.ensureProgressSubscription();
     _controller.mcpCanvasExecutor =
         widget.mcpCanvasExecutor; // [Phase 0 Track A 2026-07-17]
+    // [A案鏡像制 2026-12-01 Blue 令] 前景畫布 getter 注入——碰畫布的回合
+    // 收尾時鏡像進畫布綁定對話
+    _controller.currentCanvasIdProvider = widget.currentCanvasIdProvider;
 
     // [教練 Agent 2026-07-29] 在 FocusNode 上直接設定 onKeyEvent，
     // 比用 Focus widget wrapper 更可靠 — 確保事件在 TextField 處理前被攔截。
@@ -311,6 +368,14 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
       widget.onConversationCreated?.call();
     };
     _controller.addListener(_syncFromController);
+    // [切對話思考狀態 2026-11-27] 真相源變更（其他對話 loop start/finish/
+    // stage/log）也要重繪本 panel——側欄燈號、思考顯示、停止鍵即時跟上。
+    ConversationActivityStore.instance.addListener(_onActivityChanged);
+    // 切回對話：先把該對話累積中的近況日誌從真相源接續（panel 剛重建是空的）
+    _seedLoopLogFromStore();
+    // [UI 誠實顯示 2026-11-27 病2] 初始化 running 觀測基線（重建時 loop
+    // 可能已在舊 controller 上跑——首次通知前也要有正確起點）
+    _syncDiskOnStopEdge();
     _controller.onShowError = _showError;
     _controller.onAgentLoopProgress =
         (turnIndex, maxTurns, toolName, toolStatus, llmSnippet) {
@@ -359,6 +424,8 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
   @override
   void dispose() {
     _controller.removeListener(_syncFromController);
+    // [切對話思考狀態 2026-11-27] 真相源訂閱退訂
+    ConversationActivityStore.instance.removeListener(_onActivityChanged);
     // ── Voice AI 引擎清理 ──
     _voiceEngine.state.removeListener(_onVoiceStateChanged);
     _voiceLive?.dispose(); // [教練 Agent 2026-08-03]
@@ -526,6 +593,7 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
 
   void _syncFromController() {
     if (!mounted) return;
+    _seedLoopLogFromStore();
     // [2026-08-26 身份污染追根] UI 顯示名與 controller 同步——
     // controller 切換夥伴時，本 panel 的頭像/名稱即時跟上。
     _activeCompanion = _controller.activeCompanionInstance ?? _activeCompanion;
@@ -544,7 +612,9 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
       _agentLoopStage = null;
       _agentLoopStageDetail = null;
       // [小葵 2026-09-22 修 Bug] 進入完成態——啟動自動收回計時器
-      if (_agentLoopLog.isNotEmpty) {
+      // [切對話思考狀態 2026-11-27] 加護欄：本對話 loop 若還掛在舊
+      // controller 上跑（store=running），不是完成態——別把接續的日誌收掉。
+      if (_agentLoopLog.isNotEmpty && !_currentConvLoading) {
         _scheduleAgentLoopAutoDismiss();
       }
     }
@@ -556,10 +626,48 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
       }
     }
     _prevLoadingState = _controller.isLoading;
+    _syncDiskOnStopEdge(); // [UI 誠實顯示 2026-11-27 病2] 雙通道追蹤停止邊緣
     setState(() {});
     // [教練 Agent 2026-08-03] 智慧滾動：只有使用者已經在底部時才自動滾
     // 避免使用者正在看歷史時被強制拉回底部
     _scrollToBottom(force: false);
+  }
+
+  /// [切對話思考狀態 2026-11-27] 真相源變更——本對話思考狀態或其他對話
+  /// 運行燈變動都要重繪；切回對話（panel 剛重建）若真相源有累積日誌即接續。
+  void _onActivityChanged() {
+    if (!mounted) return;
+    _seedLoopLogFromStore();
+    _syncDiskOnStopEdge(); // [UI 誠實顯示 2026-11-27 病2] running→stopped 對帳
+    setState(() {});
+  }
+
+  /// [UI 誠實顯示 2026-11-27 Blue 抓包病2] 本對話「運行中→停止」邊緣——
+  /// 跟磁碟對帳一次。病例：loop 跑在舊 controller（panel 重建後的替身
+  /// 讀的是開跑前快照），舊 controller 落檔的終局回覆（含錯誤收場）
+  ///  notify 不到本 panel→泡泡缺失。磁碟是各 controller 共寫的真相源，
+  /// 停止邊緣刷新＝任何 AgentLoop 終局回覆必定以 assistant 泡泡出現。
+  bool _wasRunningOnStore = false;
+  void _syncDiskOnStopEdge() {
+    final id = _controller.currentConversation?.id;
+    if (id == null) return;
+    final running = ConversationActivityStore.instance.isRunning(id);
+    if (_wasRunningOnStore && !running) {
+      _controller.syncCurrentConversationFromDisk();
+    }
+    _wasRunningOnStore = running;
+  }
+
+  /// [切對話思考狀態 2026-11-27] 停止鍵——panel 重建後本 controller 不是
+  /// 跑 loop 的那個，先打真相源登記的運行中 controller，攔不到才停自己。
+  void _stopCurrentConversation() {
+    final id = _controller.currentConversation?.id;
+    if (id != null &&
+        ConversationActivityStore.instance.isRunning(id) &&
+        ConversationActivityStore.instance.requestStop(id)) {
+      return;
+    }
+    _controller.stopAgent();
   }
 
   /// [教練 Agent 2026-08-03] 智慧滾動：
@@ -794,8 +902,11 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
         // 失敗回 null：快軌照跑，只是沒靈感。
         memoryFlash: (userText) async {
           try {
-            final hits = await BrainContainerService.instance
-                .retrieveMemories(query: userText, limit: 3);
+            // [讀側收流 2026-11-26] 改走檢索統一入口 MemorySearchFacade
+            // .retrieve()（R2 直呼退役——結果與直呼版一致：facade 直通
+            // 同一 BrainContainerService.retrieveMemories 實作）
+            final hits = await MemorySearchFacade.instance
+                .retrieve(query: userText, limit: 3);
             if (hits.isEmpty) return null;
             return hits.map((r) => r.content).toList();
           } catch (_) {
@@ -1039,6 +1150,99 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
       return const SizedBox.shrink();
     }
 
+    // [泡泡消化制 2026-11-29 Blue 拍板] 思考鏈泡泡——預設收合一條細條
+    // （💭 思考鏈 × N 則），點開看全部旁白。結論泡泡（一般 assistant）
+    // 照常全顯——使用者畫面＝結論醒目、過程摺疊可查，不失焦。
+    if (msg.metadata != null &&
+        msg.metadata!['kind'] == 'loop_observation_chain') {
+      final expanded = _expandedChainIds.contains(msg.id);
+      final entries = msg.metadata!['entries'] as int? ??
+          msg.content.split('\n').length;
+      // [Blue 抓包 2026-11-30] 思考鏈泡泡文字要能複製——插話對共識時需要
+      // 引用泡泡內容。改法：①展開後每行 SelectableText（拖曳選取）
+      // ②收合/展開的點擊目標縮到標題列（不再包整顆泡泡——選取跟開合
+      // 手勢不再互搶）③標題列加一鍵複製鈕（📋 整包進剪貼簿）。
+      return Container(
+        margin: const EdgeInsets.symmetric(vertical: 3, horizontal: 48),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: BridgeDSColors.of(context).surfaceGlass,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // 標題列＝開合 tap 目標＋一鍵複製
+            Row(
+              children: [
+                Expanded(
+                  child: GestureDetector(
+                    onTap: () => setState(() => expanded
+                        ? _expandedChainIds.remove(msg.id)
+                        : _expandedChainIds.add(msg.id)),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.psychology_outlined, size: 13),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            expanded
+                                ? '思考鏈（展開中，點一下收合；文字可直接選取複製）'
+                                : '💭 思考鏈 · $entries 則（點開看過程）',
+                            style: TierStyle.of(context, Tier.cardCaption)
+                                .toTextStyle()
+                                .copyWith(
+                                    color: expanded
+                                        ? BridgeDSColors.of(context).textMuted
+                                        : BridgeDSColors.of(context)
+                                            .textTertiary),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                // 一鍵複製整包
+                GestureDetector(
+                  onTap: () {
+                    Clipboard.setData(
+                        ClipboardData(text: msg.content));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('📋 思考鏈已複製到剪貼簿'),
+                        duration: Duration(seconds: 2),
+                      ),
+                    );
+                  },
+                  child: Tooltip(
+                    message: '複製整段思考鏈',
+                    child: Icon(Icons.copy_outlined,
+                        size: 13,
+                        color: BridgeDSColors.of(context).textMuted),
+                  ),
+                ),
+              ],
+            ),
+            if (expanded) ...[
+              const SizedBox(height: 4),
+              for (final line in msg.content.split('\n'))
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 1),
+                  child: SelectableText('💭 $line',
+                      style: TierStyle.of(context, Tier.cardCaption)
+                          .toTextStyle()
+                          .copyWith(
+                              color:
+                                  BridgeDSColors.of(context).textSecondary)),
+                ),
+            ],
+          ],
+        ),
+      );
+    }
+
     // [2026-08-27 共視修復] 切換夥伴系統條——置中顯示，與一般泡泡區分
     if (msg.metadata != null && msg.metadata!['kind'] == 'companion_switch') {
       final toId = msg.metadata!['toCompanionId'] as String?;
@@ -1103,9 +1307,18 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
           msg.content.startsWith(projectForkIntroCardPrefix) ||
           msg.content.startsWith(digitalAssetInvocationCardPrefix) ||
           msg.content.startsWith(digitalAssetReusePlanCardPrefix) ||
-          msg.content.startsWith(digitalAssetResultCardPrefix) ||
-          msg.content.startsWith(managedFolderRulePickerCardPrefix)) {
+          msg.content.startsWith(digitalAssetResultCardPrefix)) {
         return _buildSystemCardBubble(msg.content);
+      }
+      // [T2-3 拒絕鈕移植 2026-11-30 Blue 令] 受管資料夾規則卡＝互動卡，
+      // 不走 _SystemCardBubble（純展示無按鈕＝拒絕鈕在主對話面死路，
+      // 00:01 實錘：卡以 JSON 原文渲染，使用者無從拍板）。拒絕＝
+      // appendLocalSystemMessage 落史實（#11 修法同款，agent 下輪讀
+      // 對話史自然看見「被拒絕了」）；套用＝最小可用版：提示精靈流程
+      // 由 chat_screen 專用 handler 承接（桌面面板未接 organize handler
+      // 前，套用走提示語不硬幹）。
+      if (msg.content.startsWith(managedFolderRulePickerCardPrefix)) {
+        return _buildManagedFolderRuleBubble(msg.content);
       }
       // B系列: 攔截畫布匯入卡片 — 自訂渲染含按鈕
       if (msg.content.startsWith(canvasImportCardPrefix)) {
@@ -2100,6 +2313,49 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
   }
 
   /// 通用系統卡片 — 對於尚未客製渲染的 card prefix，顯示標題 + 可展開內容
+  /// [T2-3 拒絕鈕移植 2026-11-30 Blue 令] 受管資料夾規則卡——互動版。
+  /// 拒絕＝appendLocalSystemMessage 落史實（#11 修法同款：agent 下輪讀
+  /// 對話史自然看見「使用者拒絕了」，不另起迴路）。
+  /// 套用＝桌面面板尚未接 chat_screen 的 organize handler，先落一則
+  /// 「已套用規則 X，檔案整理流程將由精靈承接」提示史實（不硬幹、
+  /// 不假裝完成整理）；接上 handler 後升級為真執行。
+  Widget _buildManagedFolderRuleBubble(String rawContent) {
+    ManagedFolderRulePickerCardData? card;
+    try {
+      final jsonPart = rawContent.substring('BRIDGE_MANAGED_FOLDER_RULE_PICKER_CARD_V1:'.length);
+      final decoded = jsonDecode(jsonPart);
+      if (decoded is Map<String, dynamic>) {
+        card = ManagedFolderRulePickerCardData.fromJson(decoded);
+      }
+    } catch (_) {}
+    if (card == null) return _buildSystemCardBubble(rawContent);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: ManagedFolderRulePickerCard(
+        card: card,
+        onReject: () async {
+          // [T2-3 拒絕鈕活體首演 2026-11-30] #11 修法同款——
+          // 拒絕落史實訊息（不喚醒 loop，agent 下輪讀對話史自然看見）。
+          await _controller.appendLocalSystemMessage(
+            '（系統記錄：使用者在受管資料夾規則卡上選擇了「拒絕」——'
+            '本次匯出/整理請求未執行。後續行動請以「被拒絕」為準，'
+            '不要假設仍在進行中。）',
+          );
+        },
+        onApplyRule: (rule) async {
+          await _controller.appendLocalSystemMessage(
+            '（系統記錄：使用者在受管資料夾規則卡上套用了「${rule.ruleTitle}」'
+            '（${rule.folderLabel}）。後續檔案整理以該規則為準。）',
+          );
+        },
+        onOpenRulePath: (rulePath) {
+          // 規則檔開啟：沿用桌面面板慣例由系統開檔（macOS open）
+          Process.run('open', [rulePath]);
+        },
+      ),
+    );
+  }
+
   Widget _buildSystemCardBubble(String rawContent) {
     // 嘗試找出 card 類型名稱
     String cardType = '系統訊息';
@@ -2294,8 +2550,10 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
   Widget _buildAgentLoopProgress() {
     final toolName = _agentLoopToolName;
     final toolStatus = _agentLoopToolStatus;
-    final stage = _agentLoopStage;
-    final stageDetail = _agentLoopStageDetail;
+    // [切對話思考狀態 2026-11-27] stage 讀 effective——panel 重建（切回來）
+    // 本體欄位是空的，真相源（controller 層寫入）接管接續顯示。
+    final stage = _effectiveStage;
+    final stageDetail = _effectiveStageDetail;
 
     // [教練 Agent 2026-08-07] 根據 stage 決定顯示文字
     // stage 優先於舊的 toolName/toolStatus 邏輯
@@ -2317,6 +2575,13 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
       statusColor = stageDetail == '失敗'
           ? BridgeDSColors.of(context).accentRed
           : BridgeDSColors.of(context).accentGreen;
+    } else if (stage == 'intent_ack') {
+      // [intent-ack 2026-12-05 規格 §三 App 超越點] 黃燈——宣告未行動、
+      // 閘門自動續跑中。走既有 stage 軌（ConversationActivityStore 真相源），
+      // 措辭不說「停住」（使用者無感自癒，12-03 Blue 令同源——只顯示進行中）。
+      actionLabel = stageDetail ?? '偵測到宣告未行動，自動續跑中';
+      statusLabel = '續跑中';
+      statusColor = BridgeDSColors.of(context).accentYellow;
     } else if (stage == 'timeout') {
       actionLabel = stageDetail ?? '等待超時，正在調整...';
       statusLabel = '超時';
@@ -2364,7 +2629,8 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
           Row(
             children: [
           // [教練 Agent 2026-08-07] icon 也根據 stage 變化
-          if (stage == 'thinking')
+          if (stage == 'thinking' || stage == 'intent_ack')
+            // [intent-ack 2026-12-05] 黃燈輪也是「正在動」——spinner 同 thinking
             SizedBox(
               width: 16, height: 16,
               child: CircularProgressIndicator(
@@ -2525,7 +2791,9 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
                 ),
         ),
         // Loading 指示
-        if (_controller.isLoading)
+        // [切對話思考狀態 2026-11-27] per-conversation：只用「本對話在跑」
+        // 的真相（_currentConvLoading），別的對話的 loop 不再污染這裡。
+        if (_currentConvLoading)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
             child: Row(
@@ -2564,8 +2832,10 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
         // [教練 Agent 2026-08-09] 修正：thinking 階段也要顯示
         // 舊條件 _agentLoopTurn != null 只在 tool call 時觸發，
         // 但 LLM 思考階段沒有 tool call → 進度條消失
-        if ((_controller.isLoading &&
-                (_agentLoopTurn != null || _agentLoopStage != null)) ||
+        // [切對話思考狀態 2026-11-27] 改用 per-conversation 真相＋真相源
+        // stage——切回來（panel 重建、stage 欄位歸零）也能接續顯示階段。
+        if ((_currentConvLoading &&
+                (_agentLoopTurn != null || _effectiveStage != null)) ||
             _agentLoopFinished)
           _buildAgentLoopProgress(),
         // 輸入框（含 VoiceStatusIndicator + VoiceButton）
@@ -2716,19 +2986,54 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            depth > 0
-                ? '↳ ${conv.title.isNotEmpty ? conv.title : '未命名對話'}'
-                : (conv.title.isNotEmpty ? conv.title : '未命名對話'),
-            style: TierStyle.of(context, Tier.cardBody)
-                .toTextStyle()
-                .copyWith(
-                  color: isActive ? ds.textPrimary : ds.textSecondary,
-                  fontWeight:
-                      isActive ? FontWeight.w600 : FontWeight.normal,
+          // [切對話思考狀態 2026-11-27 Blue 抓包] 運行中燈號——真相源直読
+          // （ConversationActivityStore 反映真實 loop 生命週期，非裝飾）：
+          // 該對話的 AgentLoop 在跑＝脈動藍點＋「思考中」，切走也看得到。
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  depth > 0
+                      ? '↳ ${conv.title.isNotEmpty ? conv.title : '未命名對話'}'
+                      : (conv.title.isNotEmpty ? conv.title : '未命名對話'),
+                  style: TierStyle.of(context, Tier.cardBody)
+                      .toTextStyle()
+                      .copyWith(
+                        color: isActive ? ds.textPrimary : ds.textSecondary,
+                        fontWeight:
+                            isActive ? FontWeight.w600 : FontWeight.normal,
+                      ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+              ),
+              if (ConversationActivityStore.instance.isRunning(conv.id)) ...[
+                // [intent-ack 2026-12-05 規格 §三] 黃燈——閘門自動續跑中
+                // （stage 直讀真相源；藍燈=思考中、黃燈=宣告未行動續跑中）
+                if (ConversationActivityStore.instance.stageOf(conv.id) ==
+                    'intent_ack') ...[
+                  const SizedBox(width: 6),
+                  BridgePulseDot(color: ds.accentYellow, size: 7),
+                  const SizedBox(width: 4),
+                  Text(
+                    '尚未執行',
+                    style: TierStyle.of(context, Tier.cardBody)
+                        .toTextStyle()
+                        .copyWith(color: ds.accentYellow, fontSize: 10),
+                  ),
+                ] else ...[
+                  const SizedBox(width: 6),
+                  BridgePulseDot(color: ds.accentBlue, size: 7),
+                  const SizedBox(width: 4),
+                  Text(
+                    '思考中',
+                    style: TierStyle.of(context, Tier.cardBody)
+                        .toTextStyle()
+                        .copyWith(color: ds.accentBlue, fontSize: 10),
+                  ),
+                ],
+              ],
+            ],
           ),
           const SizedBox(height: 2),
           Text.rich(
@@ -3118,12 +3423,14 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
               // [教練 Agent 2026-08-03] 送出按鈕在輸入欄外面（跟畫布頁格式一致）
               // - 發送：永遠可用
               // - 停止：只在 isLoading 時顯示
-              if (_controller.isLoading)
+              // [切對話思考狀態 2026-11-27] 顯示條件改 per-conversation 真相
+              // （切回思考中的對話也要看得到停止鍵），按下去打真正在跑的 controller。
+              if (_currentConvLoading)
                 _buildChatSendButton(
                   icon: Icons.stop_circle,
                   color: BridgeDSColors.of(context).accentRed,
                   tooltip: '停止',
-                  onPressed: () => _controller.stopAgent(),
+                  onPressed: _stopCurrentConversation,
                 ),
               const SizedBox(width: 4), // [教練 Agent 2026-08-03] 等距 4px
               _buildChatSendButton(

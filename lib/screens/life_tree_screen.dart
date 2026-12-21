@@ -16,6 +16,7 @@ import 'package:flutter/material.dart';
 
 import 'package:bridge_app/services/life_tree/life_tree_store.dart';
 import 'package:bridge_app/services/life_tree/global_notice_channel.dart';
+import 'package:bridge_app/services/life_tree/meaning_gauge_service.dart';
 import 'package:bridge_app/services/compass/compass_store.dart';
 import 'package:bridge_app/services/compass/compass_models.dart';
 import 'package:bridge_app/services/causal/causal_ledger_service.dart';
@@ -43,6 +44,8 @@ class _LifeTreeScreenState extends State<LifeTreeScreen> {
   List<CausalEntry> _ledger = const [];
   List<LifeTreeThoughtBranch> _regrets = const [];
   Map<String, int> _snapshot = {};
+  // [向量庫補完計劃 §C2 2026-12-20] 意義雷達（A5 漂移＋A3 打轉報告，純讀盤）
+  MeaningGauge? _gauge;
 
   @override
   void initState() {
@@ -61,6 +64,12 @@ class _LifeTreeScreenState extends State<LifeTreeScreen> {
       _ledger = ledger.recentEntries(limit: 150);
     } catch (_) {
       // fail-open：讀不到就顯示空狀態
+    }
+    try {
+      // 意義雷達純讀 brain_state 兩份報告（缺檔回 null，誠實降級）
+      _gauge = MeaningGaugeService.instance.readGauge();
+    } catch (_) {
+      _gauge = null;
     }
     if (mounted) setState(() {});
   }
@@ -174,10 +183,12 @@ class _LifeTreeScreenState extends State<LifeTreeScreen> {
   // ══════════ Tab 0：夢（反思樹）══════════
 
   List<Widget> _dreamTab() {
-    final cs = BridgeDSColors.of(context);
+    // [向量庫補完計劃 §C2 2026-12-20] 意義雷達儀表卡置頂（純讀側展示）
+    final widgets = <Widget>[_gaugeCard()];
     if (_dreams.isEmpty) {
-      return [_empty('還沒有做過夢。每天 02:00–05:00 之間她會自動反思，'
-          '第一場夢之後這裡就會開始長東西。')];
+      widgets.add(_empty('還沒有做過夢。每天 02:00–05:00 之間她會自動反思，'
+          '第一場夢之後這裡就會開始長東西。'));
+      return widgets;
     }
     // 按晚分組（同 session = 同一晚）
     final byNight = <String, List<LifeTreeDream>>{};
@@ -186,7 +197,6 @@ class _LifeTreeScreenState extends State<LifeTreeScreen> {
       byNight.putIfAbsent(key, () => []).add(d);
     }
     final nights = byNight.keys.toList();
-    final widgets = <Widget>[];
     for (final night in nights) {
       final cards = byNight[night]!;
       widgets.add(_sectionLabel('🌙 $night 的夢（${cards.length} 張）'));
@@ -804,6 +814,231 @@ class _LifeTreeScreenState extends State<LifeTreeScreen> {
   }
 
   // ══════════ 共用零件 ══════════
+
+  // ══════════ 意義雷達儀表卡（向量庫補完計劃 §C2 2026-12-20）══════════
+  // A5 意義漂移＋A3 原地打轉兩份報告的讀側儀表——資料真相源在
+  // brain_state/*.json（寫入口是 DriftObserver/TopicTrajectory 的重跑路徑），
+  // 這裡跟夢卡一樣只是觀景窗。點擊開清單彈窗（比照 _showAdjudicateDialog 先例）。
+
+  Widget _gaugeCard() {
+    final cs = BridgeDSColors.of(context);
+    final g = _gauge;
+    return Container(
+      margin: const EdgeInsets.only(bottom: BridgeDS.spaceLG),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: cs.surface,
+        borderRadius: BorderRadius.circular(10.0),
+        border: Border.all(color: cs.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.radar_outlined, size: 16, color: cs.accentPurple),
+              const SizedBox(width: 6),
+              Text('意義雷達',
+                  style: TextStyle(
+                      color: cs.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600)),
+              if (g != null && g.isStale) ...[
+                const SizedBox(width: 6),
+                _badge('資料較舊', Colors.orange),
+              ],
+              const Spacer(),
+              if (g != null && g.scannedAt != null)
+                Text(_scanLabel(g.scannedAt!),
+                    style: TextStyle(color: cs.textMuted, fontSize: 11)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (g == null)
+            Text('報告還沒產出過。意義雷達讀 A5 漂移／A3 軌跡兩份盤上報告，'
+                '重跑一次報告後這裡就會開始顯示。',
+                style: TextStyle(color: cs.textMuted, fontSize: 12))
+          else ...[
+            Row(
+              children: [
+                _gaugeStat('🌀 漂移', '${g.driftCount}', '個議題意義挪了位',
+                    cs.accentPurple),
+                const SizedBox(width: BridgeDS.spaceMD),
+                _gaugeStat('🔄 打轉', '${g.stalledCount}', '個議題原地繞圈',
+                    cs.accentBlue),
+                const Spacer(),
+                InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: () => _showGaugeDetailDialog(),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 6, vertical: 4),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('看清單',
+                            style: TextStyle(
+                                fontSize: 11,
+                                color: cs.accentPurple,
+                                fontWeight: FontWeight.w500)),
+                        Icon(Icons.chevron_right,
+                            size: 14, color: cs.accentPurple),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (g.clustersTotal != null) ...[
+              const SizedBox(height: 6),
+              Text('掃描涵蓋 ${g.clustersTotal} 個主題聚類',
+                  style: TextStyle(color: cs.textMuted, fontSize: 11)),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _gaugeStat(String label, String value, String hint, Color color) {
+    final cs = BridgeDSColors.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            Text(label,
+                style: TextStyle(color: cs.textSecondary, fontSize: 12)),
+            const SizedBox(width: 4),
+            Text(value,
+                style: TextStyle(
+                    color: color,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700)),
+          ],
+        ),
+        const SizedBox(height: 2),
+        Text(hint, style: TextStyle(color: cs.textMuted, fontSize: 11)),
+      ],
+    );
+  }
+
+  String _scanLabel(DateTime d) {
+    final days = DateTime.now().difference(d).inDays;
+    final date =
+        '${d.year % 100}/${d.month}/${d.day}';
+    return days <= 0 ? '掃描 $date（今天）' : '掃描 $date（$days 天前）';
+  }
+
+  /// 意義雷達清單彈窗（比照 _showAdjudicateDialog 的 Dialog 先例：
+  /// 顏色走 BridgeDSColors、文字層級走 Tier，禁 Theme.of textTheme）
+  void _showGaugeDetailDialog() {
+    final cs = BridgeDSColors.of(context);
+    final g = _gauge;
+    if (g == null) return;
+    showDialog(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: cs.surfaceElevated,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: cs.borderSubtle)),
+        title: Text('意義雷達清單',
+            style: TextStyle(
+                color: cs.textPrimary,
+                fontSize: 15,
+                fontWeight: FontWeight.w600)),
+        content: SizedBox(
+          width: 520,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _gaugeDialogSection(cs,
+                    '🌀 顯著漂移（${g.driftItems.length} 個·依速率排序）'),
+                if (g.driftItems.isEmpty)
+                  _gaugeDialogEmpty(cs, '沒有顯著漂移——各議題的意義座標都穩。')
+                else
+                  ...g.driftItems.map((e) => _gaugeDialogRow(
+                      cs,
+                      e.topic,
+                      '${e.members} 員',
+                      '速率 ${e.maxRate.toStringAsFixed(3)}',
+                      cs.accentPurple)),
+                const SizedBox(height: 12),
+                _gaugeDialogSection(cs,
+                    '🔄 原地打轉（宣稱 ${g.stalledCount} 個·清單列 ${g.stalledItems.length} 個）'),
+                if (g.stalledItems.isEmpty)
+                  _gaugeDialogEmpty(cs, '盤上清單沒有打轉議題。')
+                else
+                  ...g.stalledItems.map((e) => _gaugeDialogRow(
+                      cs,
+                      e.topic,
+                      '${e.members} 員',
+                      '軌跡長 ${e.length.toStringAsFixed(4)}',
+                      cs.accentBlue)),
+                if (g.stalledItems.length < g.stalledCount) ...[
+                  const SizedBox(height: 6),
+                  Text('清單比宣稱數短——報告檔自身的截短，誠實呈現不假補。',
+                      style:
+                          TextStyle(color: cs.textMuted, fontSize: 11)),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text('關閉',
+                style: TextStyle(color: cs.accentPurple, fontSize: 13)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _gaugeDialogSection(BridgeDSColors cs, String t) => Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Text(t,
+            style: TextStyle(
+                color: cs.textSecondary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600)),
+      );
+
+  Widget _gaugeDialogEmpty(BridgeDSColors cs, String msg) => Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Text(msg,
+            style: TextStyle(color: cs.textMuted, fontSize: 12)),
+      );
+
+  Widget _gaugeDialogRow(
+      BridgeDSColors cs, String topic, String meta, String stat, Color color) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 5),
+      child: Row(
+        children: [
+          Expanded(
+            child: SelectableText(
+              topic,
+              maxLines: 1,
+              style: TextStyle(color: cs.textPrimary, fontSize: 12),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(meta,
+              style: TextStyle(color: cs.textMuted, fontSize: 11)),
+          const SizedBox(width: 8),
+          Text(stat,
+              style: cs.labelMono.copyWith(fontSize: 11, color: color)),
+        ],
+      ),
+    );
+  }
 
   Widget _sectionLabel(String t) {
     final cs = BridgeDSColors.of(context);

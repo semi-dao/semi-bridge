@@ -29,6 +29,7 @@ import 'package:bridge_app/services/bridge_action_executor.dart';
 import 'package:bridge_app/services/agent_loop/agent_tool_registry.dart';
 import 'package:bridge_app/services/brain_container/brain_container_service.dart';
 import 'package:bridge_app/services/semicanvas/schedule_engine.dart';
+import 'package:bridge_app/services/semicanvas/schedule_avalanche_guard.dart';
 import 'package:bridge_app/services/semicanvas/schedule_run_store.dart';
 import 'package:bridge_app/services/semicanvas/workflow_adapter_injector.dart';
 import 'package:bridge_app/services/semicanvas/workflow_executor.dart';
@@ -89,9 +90,63 @@ class AppScheduleEngine {
         }
       },
       onFired: _onFired,
+      // [W4 2026-11-24 OPTIMIZE] 防雪崩接線——跳過/超時安全停都做可見回報
+      // （落盤 schedule_runs.jsonl ＋ lastRunDone 廣播）。禁止沉默 skip。
+      onSkip: _onSkip,
+      onRunLimitReached: _onRunLimitReached,
     );
     _engine!.start();
     debugPrint('[AppScheduleEngine] 啟動（App 層級，掃全庫）');
+  }
+
+  /// [W4] 跳過可見回報——首次通知（firstNotice=true）與擋路 run 結算
+  /// （false=結算行）都落盤＋廣播。帳本本身在引擎層合併計數（單行 count）。
+  void _onSkip(String nodeId, String nodeTitle, SkipLedgerEntry entry,
+      bool firstNotice) {
+    final line = entry.describe(nodeId);
+    debugPrint('[AppScheduleEngine] $line'
+        '${firstNotice ? '（首次通知）' : '（結算行）'}');
+    unawaited(ScheduleRunStore.instance.append(ScheduleRunRecord(
+      jobId: nodeId,
+      jobTitle: nodeTitle,
+      canvasId: '',
+      firedAt: entry.lastAt,
+      success: false,
+      error: '排程跳過（合併計數 count:${entry.count}）：'
+          '${firstNotice ? '前一次仍在執行，本輪未建立新 run' : '擋路 run 已結束'}。$line',
+      summary: '跳過 ${entry.count} 次'
+          '${firstNotice ? '（進行中回報）' : '（結算）'}',
+    )));
+    AppScheduleEngine.lastRunDone.value = {
+      'jobTitle': nodeTitle,
+      'success': false,
+      'summary': '跳過 ${entry.count} 次——前一次還在執行（未重複建立）',
+      'firedAt': entry.lastAt.toIso8601String(),
+      'skipped': true,
+    };
+  }
+
+  /// [W4] run limit 安全停可見回報——優雅停止後落盤＋廣播
+  void _onRunLimitReached(String nodeId, String nodeTitle, Duration worked) {
+    debugPrint('[AppScheduleEngine] run limit 安全停: $nodeTitle '
+        '（實際工作 ${worked.inMinutes} 分鐘，免疫睡眠/時鐘跳動）');
+    unawaited(ScheduleRunStore.instance.append(ScheduleRunRecord(
+      jobId: nodeId,
+      jobTitle: nodeTitle,
+      canvasId: '',
+      firedAt: DateTime.now(),
+      success: false,
+      error: 'run limit 安全停：實際工作時間 ${worked.inMinutes} 分鐘'
+          ' 超過上限（優雅停止，非硬中斷）',
+      summary: '超時安全停（工作 ${worked.inMinutes} 分鐘）',
+    )));
+    AppScheduleEngine.lastRunDone.value = {
+      'jobTitle': nodeTitle,
+      'success': false,
+      'summary': '執行超過工作時間上限，已優雅停止',
+      'firedAt': DateTime.now().toIso8601String(),
+      'timedOut': true,
+    };
   }
 
   /// 停止引擎

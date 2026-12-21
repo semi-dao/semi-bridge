@@ -1,0 +1,34 @@
+// blade5_allroots_timing_test.dart
+// [小葵 2026-12-11 星系治理二期 刀五] 毒根分離實驗——
+// 跳過 Downloads（EINTR 毒根）後其餘 8 roots 的 fullScan 健康 計時。
+// 不碰 Downloads = 證明「單一毒根是唯一卡點」的量化基礎。
+
+import 'package:bridge_app/services/vector_db/asset_index_service.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('8 healthy roots fullScan timing (Downloads excluded)', () async {
+    final svc = AssetIndexService();
+    final roots = [
+      '/data/橋樑計劃',
+      '<HOME>/Documents/bridge_media',
+      '<HOME>/Documents/bridge_media/images',
+      '/data/農場資料庫',
+      '<HOME>/Documents/bridge_media/documents/proposals',
+      '<HOME>/Documents/bridge_media/documents/rules',
+      '<HOME>/Documents/bridge_media/documents/specs',
+      '<HOME>/Documents/bridge_media/documents/reports',
+    ];
+    var totalMs = 0;
+    for (final root in roots) {
+      final sw = Stopwatch()..start();
+      final r = await svc.fullScan(root).timeout(const Duration(seconds: 60));
+      totalMs += sw.elapsedMilliseconds;
+      // ignore: avoid_print
+      print('ROOT: $root -> ${r.totalFiles} files, ${sw.elapsedMilliseconds}ms');
+    }
+    // ignore: avoid_print
+    print('ALL_ROOTS_TOTAL: ${totalMs}ms');
+    expect(totalMs, lessThan(60000), reason: '8 健全根應在 60s 內全掃完');
+  }, timeout: const Timeout(Duration(minutes: 3)));
+}

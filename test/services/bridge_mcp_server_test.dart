@@ -23,6 +23,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bridge_app/services/bridge_mcp_server.dart';
+import 'package:bridge_app/services/canvas_store.dart'; // [夜戰修復①] debugSetStorageDirectory 注入持久層
+import 'package:bridge_app/services/conversation_store.dart'; // [夜戰修復②] 對話流持久層注入
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shelf/shelf.dart';
 
@@ -769,6 +771,308 @@ void main() {
       );
       final body = jsonDecode(res.body) as Map<String, dynamic>;
       expect(body['error']['code'], -32601);
+    });
+
+    // ── [夜戰修復 2026-11-26] 四件修復行為鎖 ──────────────────────
+
+    test('夜戰① list_canvases 未開畫布頁（callback 未接線）→ fallback 持久層非空', () async {
+      // 模擬「畫布活著但 canvas 頁沒開」：onListCanvases=null，
+      // 持久層 CanvasStore（canvases.json）有貨。
+      server.onListCanvases = null;
+      final dir = await Directory.systemTemp.createTemp('nightfix_canvases');
+      CanvasStore.debugSetStorageDirectory(dir);
+      try {
+        final now = DateTime.now().toIso8601String();
+        File('${dir.path}/canvases.json').writeAsStringSync(jsonEncode([
+          {'id': 'canvas-persisted-1', 'title': '持久層畫布', 'createdAt': now, 'updatedAt': now},
+        ]));
+        final res = await _httpPost(
+          'http://127.0.0.1:$actualPort/mcp',
+          body: {
+            'jsonrpc': '2.0',
+            'id': 9001,
+            'method': 'tools/call',
+            'params': {
+              'name': 'list_canvases',
+              'arguments': <String, dynamic>{},
+              '_meta': {
+                'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                'io.modelcontextprotocol/clientCapabilities': <String, dynamic>{},
+              },
+            },
+          },
+          headers: {
+            'MCP-Protocol-Version': '2026-07-28',
+            'Mcp-Method': 'tools/call',
+            'Mcp-Name': 'list_canvases',
+          },
+        );
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        final result = body['result'] as Map<String, dynamic>;
+        expect(result['resultType'], 'complete');
+        final canvases = result['canvases'] as List<dynamic>;
+        expect(canvases, isNotEmpty, reason: '持久層有貨就絕不回空清單');
+        expect(canvases.first['id'], 'canvas-persisted-1');
+        expect(result['source'], contains('persisted'));
+      } finally {
+        CanvasStore.debugSetStorageDirectory(null);
+        dir.deleteSync(recursive: true);
+      }
+    });
+
+    test('夜戰①b list_canvases 頁面清單回空 → 同樣回落持久層', () async {
+      server.onListCanvases = () => [];
+      final dir = await Directory.systemTemp.createTemp('nightfix_canvases2');
+      CanvasStore.debugSetStorageDirectory(dir);
+      try {
+        final now = DateTime.now().toIso8601String();
+        File('${dir.path}/canvases.json').writeAsStringSync(jsonEncode([
+          {'id': 'canvas-persisted-2', 'title': '空頁回落', 'createdAt': now, 'updatedAt': now},
+        ]));
+        final res = await _httpPost(
+          'http://127.0.0.1:$actualPort/mcp',
+          body: {
+            'jsonrpc': '2.0',
+            'id': 9002,
+            'method': 'tools/call',
+            'params': {
+              'name': 'list_canvases',
+              'arguments': <String, dynamic>{},
+              '_meta': {
+                'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                'io.modelcontextprotocol/clientCapabilities': <String, dynamic>{},
+              },
+            },
+          },
+          headers: {
+            'MCP-Protocol-Version': '2026-07-28',
+            'Mcp-Method': 'tools/call',
+            'Mcp-Name': 'list_canvases',
+          },
+        );
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        final result = body['result'] as Map<String, dynamic>;
+        expect(result['resultType'], 'complete');
+        expect(result['canvases'], isNotEmpty);
+        expect(result['canvases'].first['id'], 'canvas-persisted-2');
+      } finally {
+        server.onListCanvases = null;
+        CanvasStore.debugSetStorageDirectory(null);
+        dir.deleteSync(recursive: true);
+      }
+    });
+
+    test('夜戰② get_latest_messages limit → 真對話流（role/content/timestamp）', () async {
+      final dir = await Directory.systemTemp.createTemp('nightfix_conv');
+      ConversationStore.debugSetStorageDirectory(dir);
+      try {
+        final t0 = DateTime.now().subtract(const Duration(minutes: 3));
+        File('${dir.path}/conversations.json').writeAsStringSync(jsonEncode([
+          {
+            'id': 'conv-nightfix',
+            'title': '對話流測試',
+            'createdAt': t0.toIso8601String(),
+            'updatedAt': DateTime.now().toIso8601String(),
+            'type': 'general',
+            'messages': [
+              for (int i = 0; i < 4; i++)
+                {
+                  'id': 'm$i',
+                  'role': i.isEven ? 'user' : 'assistant',
+                  'content': '訊息 $i',
+                  'timestamp': t0.add(Duration(minutes: i)).toIso8601String(),
+                },
+            ],
+          },
+        ]));
+        final res = await _httpPost(
+          'http://127.0.0.1:$actualPort/mcp',
+          body: {
+            'jsonrpc': '2.0',
+            'id': 9003,
+            'method': 'tools/call',
+            'params': {
+              'name': 'get_latest_messages',
+              'arguments': {'limit': 3},
+              '_meta': {
+                'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                'io.modelcontextprotocol/clientCapabilities': <String, dynamic>{},
+              },
+            },
+          },
+          headers: {
+            'MCP-Protocol-Version': '2026-07-28',
+            'Mcp-Method': 'tools/call',
+            'Mcp-Name': 'get_latest_messages',
+          },
+        );
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        final result = body['result'] as Map<String, dynamic>;
+        expect(result['resultType'], 'complete');
+        // 新欄位：最近 3 則（末 3 條、正序）
+        final msgs = result['messages'] as List<dynamic>;
+        expect(msgs.length, 3);
+        expect(result['limit'], 3);
+        expect(result['count'], 3);
+        expect(msgs.last['role'], 'assistant');
+        expect(msgs.last['content'], '訊息 3');
+        expect(msgs.last['timestamp'], isA<String>());
+        // 舊欄位相容：hasNewReply 仍在（lastAgentReply 空 → false＋message）
+        expect(result.containsKey('hasNewReply'), isTrue);
+      } finally {
+        ConversationStore.debugSetStorageDirectory(null);
+        dir.deleteSync(recursive: true);
+      }
+    });
+
+    test('夜戰②b get_latest_messages 不足 limit 誠實回現有數（含 note）', () async {
+      final dir = await Directory.systemTemp.createTemp('nightfix_conv2');
+      ConversationStore.debugSetStorageDirectory(dir);
+      try {
+        final now = DateTime.now();
+        File('${dir.path}/conversations.json').writeAsStringSync(jsonEncode([
+          {
+            'id': 'conv-short',
+            'title': '短對話',
+            'createdAt': now.toIso8601String(),
+            'updatedAt': now.toIso8601String(),
+            'type': 'general',
+            'messages': [
+              {'id': 'm0', 'role': 'user', 'content': 'Only one', 'timestamp': now.toIso8601String()},
+            ],
+          },
+        ]));
+        final res = await _httpPost(
+          'http://127.0.0.1:$actualPort/mcp',
+          body: {
+            'jsonrpc': '2.0',
+            'id': 9004,
+            'method': 'tools/call',
+            'params': {
+              'name': 'get_latest_messages',
+              'arguments': <String, dynamic>{}, // 不給 limit → 預設 10
+              '_meta': {
+                'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                'io.modelcontextprotocol/clientCapabilities': <String, dynamic>{},
+              },
+            },
+          },
+          headers: {
+            'MCP-Protocol-Version': '2026-07-28',
+            'Mcp-Method': 'tools/call',
+            'Mcp-Name': 'get_latest_messages',
+          },
+        );
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        final result = body['result'] as Map<String, dynamic>;
+        final msgs = result['messages'] as List<dynamic>;
+        expect(msgs.length, 1); // 誠實：只有 1 則就回 1
+        expect(result['limit'], 10);
+        expect(result['note'], contains('不足'));
+      } finally {
+        ConversationStore.debugSetStorageDirectory(null);
+        dir.deleteSync(recursive: true);
+      }
+    });
+
+    test('夜戰③ canvas_screenshot 別名＝screenshot 同處理', () async {
+      server.onScreenshot = () async => 'AUNqaW1nX2FsaWFz'; // 'AUimg_alias' base64
+      final res = await _httpPost(
+        'http://127.0.0.1:$actualPort/mcp',
+        body: {
+          'jsonrpc': '2.0',
+          'id': 9005,
+          'method': 'tools/call',
+          'params': {
+            'name': 'canvas_screenshot',
+            'arguments': <String, dynamic>{},
+            '_meta': {
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              'io.modelcontextprotocol/clientCapabilities': <String, dynamic>{},
+            },
+          },
+        },
+        headers: {
+          'MCP-Protocol-Version': '2026-07-28',
+          'Mcp-Method': 'tools/call',
+          'Mcp-Name': 'canvas_screenshot',
+        },
+      );
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final result = body['result'] as Map<String, dynamic>;
+      expect(result['resultType'], 'complete');
+      expect(result['image'], 'AUNqaW1nX2FsaWFz');
+      expect(result['format'], 'png');
+      server.onScreenshot = null;
+    });
+
+    test('夜戰⑤ app_look target=brain → 指引在 message 主欄＋hint 欄＋alternativeTool', () async {
+      final res = await _httpPost(
+        'http://127.0.0.1:$actualPort/mcp',
+        body: {
+          'jsonrpc': '2.0',
+          'id': 9006,
+          'method': 'tools/call',
+          'params': {
+            'name': 'app_look',
+            'arguments': {'target': 'brain'},
+            '_meta': {
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              'io.modelcontextprotocol/clientCapabilities': <String, dynamic>{},
+            },
+          },
+        },
+        headers: {
+          'MCP-Protocol-Version': '2026-07-28',
+          'Mcp-Method': 'tools/call',
+          'Mcp-Name': 'app_look',
+        },
+      );
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final result = body['result'] as Map<String, dynamic>;
+      expect(result['resultType'], 'complete');
+      expect(result['available'], false);
+      // 醒目化三面夾擊：message 主欄 + hint（照 app_permissions 先例）+ alternativeTool
+      expect(result['message'], contains('galaxy_view'));
+      expect(result['hint'], contains('galaxy_view'));
+      expect(result['alternativeTool'], 'galaxy_view');
+    });
+
+    // ── [abort route 2026-12-04 Blue 令] 遠端斷頭台 POST /abort_turn ──
+    // 病例：DGX 長回合掛死吞訊息、畫面停在 home 儀表板＝UI 紅鈕不存在，
+    // 需要不吃畫面的收場機制。鎖兩件事：未接線 503、接線後 200＋stopped 布爾。
+    test('POST /abort_turn → onStopAgent 未接線時 503', () async {
+      server.onStopAgent = null; // 明示未接線（setUpAll 全新實例本即 null，防前置測試殘留）
+      final res = await _httpPost(
+        'http://127.0.0.1:$actualPort/abort_turn',
+        body: <String, dynamic>{},
+      );
+      expect(res.statusCode, 503);
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      expect(body['error'], contains('stop handler not available'));
+    });
+
+    test('POST /abort_turn → 接線後 200 + stopped（true/false 都如實回報）', () async {
+      server.onStopAgent = () => true;
+      final resStopped = await _httpPost(
+        'http://127.0.0.1:$actualPort/abort_turn',
+        body: <String, dynamic>{},
+      );
+      expect(resStopped.statusCode, 200);
+      final bodyStopped = jsonDecode(resStopped.body) as Map<String, dynamic>;
+      expect(bodyStopped['success'], true);
+      expect(bodyStopped['stopped'], true);
+
+      server.onStopAgent = () => false; // 本來就沒在跑——不是錯誤，stopped:false
+      final resIdle = await _httpPost(
+        'http://127.0.0.1:$actualPort/abort_turn',
+        body: <String, dynamic>{},
+      );
+      expect(resIdle.statusCode, 200);
+      final bodyIdle = jsonDecode(resIdle.body) as Map<String, dynamic>;
+      expect(bodyIdle['success'], true);
+      expect(bodyIdle['stopped'], false);
+      server.onStopAgent = null;
     });
   });
 }

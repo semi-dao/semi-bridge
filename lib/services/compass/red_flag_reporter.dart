@@ -24,6 +24,7 @@
 
 import 'package:flutter/foundation.dart';
 
+import '../growth/growth_ledger.dart'; // [RSI P1] 紅旗順路 emit（fail-open）
 import 'compass_speaker.dart';
 import 'compass_store.dart';
 import 'decision_card_store.dart';
@@ -216,6 +217,16 @@ class RedFlagReporter {
       );
       if (card != null) {
         opened.add(f);
+        // [RSI P1 2026-11-27 Task 1.2] 紅旗順路 emit——開卡成功才記
+        // （去重後的新紅旗才是有效訊號；source_ref=決策卡 id 可溯源）。
+        try {
+          GrowthLedger.instance.emit(
+            sourceOrgan: 'red_flag_reporter',
+            sourceRef: '${card.id}',
+            kind: 'red_flag',
+            payload: {'flag': f, 'source': source},
+          );
+        } catch (_) {} // fail-open
         // [統合修復 #2] 開口選項同步落卡——嘴上給的二選一必須
         // 寫進卡（awaiting_decision），使用者拍板才有軌道接。
         // 文案與選項同源（_toHumanSpeak 一份產出兩樣）。

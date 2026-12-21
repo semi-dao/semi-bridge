@@ -31,6 +31,10 @@ class ScheduleCard {
   /// 失敗原因（成功=null）
   final String? lastRunError;
 
+  /// [SPEC §9.5 按鈕③地基 2026-11-24] 排程是否上線（jobs.json enabled）。
+  /// 下架任務留在面板顯示下架態——taskList handler 帶出給手機。
+  final bool enabled;
+
   const ScheduleCard({
     required this.id,
     required this.name,
@@ -42,6 +46,7 @@ class ScheduleCard {
     this.lastRunOk = true,
     this.lastRunAt,
     this.lastRunError,
+    this.enabled = true,
   });
 
   /// [SPEC §8.3/8.6] 轉 TaskCardData——任務卡出生自綁討論串用（桌面手機同源）

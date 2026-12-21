@@ -17,7 +17,11 @@
 // superseded_by：矛盾消解——新事實取代舊事實（舊記憶指向新記憶，留審計不刪）。
 // expires_at 已存在但零使用：本版起寫入端可標記臨時事實到期日，
 // 讀取端一律過濾（temporal filtering——supermemory 借鏡）。
-const String kBrainSchemaVersion = '20';
+// [星系治理 切片1 2026-12-10] v21 → v22：asset_index.ghost_at 軟刪欄。
+// 記憶永不刪鐵律的圖譜版——碟上不存在的檔案標時間戳（不 DROP），
+// 重現自動復活（ghost_at=NULL，向量/身份零重嵌保留）。
+// 星系/預覽/開資料夾讀取端對 ghost 列顯示誠實「檔案已不在碟上」。
+const String kBrainSchemaVersion = '22';
 
 /// 所有 CREATE TABLE 語句。
 ///
@@ -140,6 +144,9 @@ const List<String> brainCreateTableStatements = [
   ''',
 
   // ── 6. memory_intentions 中間表 ────────────────────────────────
+  // [總體檢第三波 乙1 2026-11-25] 退役標記：記憶↔意圖連結設計未落地
+  // （全 lib 零讀零寫）。意圖本體已由 IntentionStore 接入 intentions 表；
+  // 此中間表程式碼端停用，DB 表本體保留（資料鐵律：不刪表）。
   '''
   CREATE TABLE IF NOT EXISTS memory_intentions (
     memory_id    TEXT NOT NULL,
@@ -213,7 +220,14 @@ const List<String> brainCreateTableStatements = [
     created_at    TEXT DEFAULT (datetime('now')),
     is_archived   INTEGER DEFAULT 0,
     layer         TEXT,
-    embed_model_version TEXT  -- [小葵 2026-10-15 T6] 向量血型（D1）
+    embed_model_version TEXT,  -- [小葵 2026-10-15 T6] 向量血型（D1）
+    -- [記憶收斂戰線・刀4 前置A 2026-11-26] 與 memories 表（v18）同軌的
+    -- 可見性欄：superseded_by＝被哪筆蓋掉（標記非刪除）、expires_at＝
+    -- until 到期時間戳（讀時隱藏非刪除）。舊庫由 brainMigrations
+    -- from_v20_to_v21 ＋ brain_database._ensureAgentMemoriesSupersedeColumns
+    -- 雙路補欄（PRAGMA 冪等，比照 provenance_sig 先例）。
+    superseded_by TEXT,
+    expires_at    INTEGER
   )
   ''',
 
@@ -267,7 +281,10 @@ const List<String> brainCreateTableStatements = [
     topic_cluster   TEXT,
     -- [小葵 2026-10-15 T0／D5] 向量血型：embed 模型版本一等欄位。
     -- 舊 DB 由 from_v19_to_v20 後的 PRAGMA 確保補欄（見 brain_database.dart）。
-    embed_model_version TEXT
+    embed_model_version TEXT,
+    -- [星系治理 切片1 2026-12-10] 幽靈軟刪時間戳（v22）。
+    -- NULL=活檔；有值=碟上已不存在（重現自動清回 NULL——向量不埋葬）。
+    ghost_at INTEGER
   )
   ''',
 
@@ -466,6 +483,28 @@ const List<String> brainSeedStatements = [
 // 資料來源性質（farm/agent/human/import…）、topic_cluster 主題集群 id
 // （合集/聚類依據）。全部 NULL 可——舊資料 fallback、新資料直達。
 const Map<String, List<String>> brainMigrations = {
+  // [星系治理 切片1 2026-12-10] v21 → v22：asset_index.ghost_at 軟刪欄
+  // （幽靈同步器 GhostSyncService 专用）。索引讓「活檔查詢」
+  // （WHERE ghost_at IS NULL）在 1.4 萬列規模不用全表掃。
+  'from_v21_to_v22': [
+    'ALTER TABLE asset_index ADD COLUMN ghost_at INTEGER',
+    'CREATE INDEX IF NOT EXISTS idx_asset_ghost ON asset_index(ghost_at)',
+  ],
+  // [記憶收斂戰線・刀4 前置A 2026-11-26] v20 → v21：agent_memories 補
+  // 可見性兩欄，與 memories 表（v18 superseded_by／expires_at）同軌。
+  // superseded_by＝同主題鍵被最新條蓋掉的標記（UPDATE 標記，非刪除，
+  // 記憶鐵律）；expires_at＝until 語法的到期時間戳（讀時隱藏非刪除）。
+  // 存量 backfill（補標）不在 SQL migration 做——topic 鍵解析要用
+  // MemoryHealth 純函式（splitTags/topicSupersededIndices），落點在
+  // BrainDatabase 啟動後的 MemorySupersedeBackfill（冪等，重跑不重複標）。
+  // 已存在欄位的 live DB 由 _ensureAgentMemoriesSupersedeColumns 兜底
+  // （ALTER 對已存在欄會炸 duplicate column——比照 _ensureEmbedModelVersion
+  // / _ensureAgentMemoriesProvenanceSig 的 PRAGMA 檢查式先例）。
+  'from_v20_to_v21': [
+    "ALTER TABLE agent_memories ADD COLUMN superseded_by TEXT",
+    "ALTER TABLE agent_memories ADD COLUMN expires_at INTEGER",
+    'CREATE INDEX IF NOT EXISTS idx_agent_memories_superseded ON agent_memories(superseded_by)',
+  ],
   // [小葵 2026-09-09 Blue v2 檢索令] v14 → v15：身份嵌入兩張表。
   // folder_origin：資料夾的分類身份（人類分類/主題/來源/任務血緣）
   // topic_terms：主題詞表（屬性聯動——搜鹿角蕨帶出植物/農業相關）

@@ -40,6 +40,14 @@ enum DesktopBridgeGatewayMessageType {
   vaultSearch,
   /// [SPEC §8.5b] 手機 → 桌面：標籤清單（FileTagStore 聯集）
   vaultTags,
+  /// [手機寫入端② 2026-11-26] 手機 → 桌面 request：vault 標籤寫回（最小
+  /// 寫回面＝tag 增刪起步，不做檔案上傳）。
+  /// payload: {path, add?: [label...], remove?: [label...]}。
+  /// 路徑白名單鐵則同 vaultFile：path 必須存在於 vault manifest（防任意
+  /// 路徑寫標籤）。寫完走既有 vaultChanged 推播雙向同步（桌面 vault 頁
+  /// 與手機 vault 頁皆自然重抓）。
+  /// 回 payload: {path, tags: [label...]}（寫後該檔最新標籤集）。
+  vaultTagUpdate,
   /// [SPEC §8.5c 2026-11-13] 桌面 → 手機推播：vault 內容變動（新檔/更新）
   /// ——手機收到即自動重抓（免重啟免下拉；Blue 令「縮小不關」情境）
   vaultChanged,
@@ -61,12 +69,50 @@ enum DesktopBridgeGatewayMessageType {
   /// [SPEC §8.6 2026-11-14] 手機 → 桌面 request：軟刪除對話
   /// （payload: {conversationId}）
   conversationDelete,
+  /// [手機寫入端① 2026-11-26] 手機 → 桌面 request：新建對話（真相源在桌面
+  /// ConversationStore——桌面端為唯一寫者語意不變，gateway 代手機落盤）。
+  /// payload: {title?, type?('general'), projectDoorId?, groupId?}
+  /// 回 payload: {conversation: {id,title,type,updatedAt,...}}（同
+  /// conversationList 欄位格式）。新建成功即廣播 conversationChanged（新建
+  /// ＝該對話發生變動）→ 桌面 conversationList 側與手機端皆自然刷新。
+  conversationCreate,
 
   // --- 小隊動態推播 2026-11-17 ---
   /// 桌面 → 手機（push）：小隊動態變動（成員開工/回報）。
   /// payload: {parentId, event('spawned'|'reported'), squadId, at}
   /// ——手機收到即重抓對話清單（小隊節點出現在樹上）。
   squadChanged,
+
+  // --- 對話變動推播 2026-11-22 [手機發送喚醒agent 刀B] ---
+  /// 桌面 → 手機（push）：某對話寫入新訊息（手機 append / agent 回應落盤）。
+  /// payload: {conversationId, updatedAt, at}
+  /// ——手機若正看該對話即 debounce 重抓 conversationHistory 更新畫面。
+  conversationChanged,
+
+  // --- [2026-11-22 陀飛輪+夢磚] 時刻磚夢列 ---
+  /// 手機 → 桌面 request：最近夢境結論卡（LifeTreeStore.recentDreams）。
+  /// 回 payload: {dreams: [{conclusion, decision, createdAt(iso8601)}]}
+  dreamList,
+
+  // --- [SPEC §9.5 按鈕③地基 2026-11-24] 任務面板動作 ---
+  /// 手機 → 桌面 request：上線/下架排程任務（改 Hermes jobs.json 的 enabled）。
+  /// payload: {id, enabled}。回 payload: {ok 於 response.ok, enabled: 新值}。
+  /// ⚠️ 下架≠消失：taskList 保留 disabled 卡＋enabled:false 欄（UI 顯示下架態）。
+  taskToggle,
+  /// 手機 → 桌面 request：立即執行一次（hermes cron run 觸發通道）。
+  /// payload: {id}。成功回 {started:true}；觸發通道不存在時誠實回 ok:false。
+  taskRunNow,
+
+  // --- [SPEC §9.2-1 殘項清償 2026-11-24] 工作區門清單／夥伴清單 ---
+  /// 手機 → 桌面 request：專案門清單（對話 tab L1 工作區列的名稱糧道——
+  /// 根因：門清單此前只能從 conversations.projectDoorId 去重 derives，
+  /// 名稱顯示 id 前 8 碼）。資料源 = ProjectDoorStore.loadAll()。
+  /// 回 payload: {total, doors: [{id, name, createdAt(iso8601)}]}
+  projectDoorList,
+  /// 手機 → 桌面 request：夥伴清單（頭像/名稱糧道）。
+  /// 資料源 = CompanionStore.all（bridge_companions_v1）。
+  /// 回 payload: {total, companions: [{id, name, avatar?}]}
+  companionList,
 }
 
 /// 桌面端長任務處理器介面。
@@ -212,7 +258,11 @@ class DesktopBridgeGatewayProtocol {
       DesktopBridgeGatewayMessageType.taskCancel =>
         _error(request, 'Task requests are handled by the gateway, not the protocol.'),
       // [SPEC §8.3 2026-11-14] taskList 同樣由 gateway 直接處理
-      DesktopBridgeGatewayMessageType.taskList =>
+      DesktopBridgeGatewayMessageType.taskList ||
+      // [SPEC §9.5 按鈕③地基 2026-11-24] taskToggle/taskRunNow 同 pattern
+      // 由 Gateway 直接處理（寫 jobs.json／spawn hermes cron run）
+      DesktopBridgeGatewayMessageType.taskToggle ||
+      DesktopBridgeGatewayMessageType.taskRunNow =>
         _error(request, 'Task list requests are handled by the gateway, not the protocol.'),
       // Push 類型是桌面 → 手機單向，手機不應發送
       DesktopBridgeGatewayMessageType.taskProgress ||
@@ -222,6 +272,8 @@ class DesktopBridgeGatewayProtocol {
       DesktopBridgeGatewayMessageType.vaultChanged ||
       // [小隊動態 2026-11-17] squadChanged 同為 push-only（桌面→手機）
       DesktopBridgeGatewayMessageType.squadChanged ||
+      // [手機發送喚醒agent 刀B 2026-11-22] conversationChanged 同為 push-only
+      DesktopBridgeGatewayMessageType.conversationChanged ||
       // [SPEC 開光] retinaRequest 同為 push-only
       DesktopBridgeGatewayMessageType.retinaRequest =>
         _error(request, 'Push-only message type cannot be sent from mobile.'),
@@ -239,13 +291,25 @@ class DesktopBridgeGatewayProtocol {
       DesktopBridgeGatewayMessageType.conversationList ||
       DesktopBridgeGatewayMessageType.conversationHistory ||
       DesktopBridgeGatewayMessageType.conversationDelete ||
+      // [手機寫入端① 2026-11-26] conversationCreate 同 pattern 由 Gateway
+      // 直接處理（寫 ConversationStore 走 return 分派，絕不落到這裡）
+      DesktopBridgeGatewayMessageType.conversationCreate ||
       DesktopBridgeGatewayMessageType.conversationAppend =>
         _error(request, 'Conversation requests are handled by the gateway, not the protocol.'),
       // [SPEC §8.5] vault 請求由 Gateway 直接處理（讀磁碟），不走同步 protocol
       DesktopBridgeGatewayMessageType.vaultList ||
       DesktopBridgeGatewayMessageType.vaultFile ||
       DesktopBridgeGatewayMessageType.vaultSearch ||
-      DesktopBridgeGatewayMessageType.vaultTags =>
+      DesktopBridgeGatewayMessageType.vaultTags ||
+      // [手機寫入端② 2026-11-26] vaultTagUpdate 同 pattern 由 Gateway
+      // 直接處理（寫 FileTagStore＋manifest 路徑白名單）
+      DesktopBridgeGatewayMessageType.vaultTagUpdate ||
+      // [2026-11-22 陀飛輪+夢磚] dreamList 同 pattern 由 Gateway 直接處理
+      DesktopBridgeGatewayMessageType.dreamList ||
+      // [SPEC §9.2-1 殘項清償 2026-11-24] projectDoorList/companionList
+      // 同 pattern 由 Gateway 直接處理（讀 store 不讀磁碟）
+      DesktopBridgeGatewayMessageType.projectDoorList ||
+      DesktopBridgeGatewayMessageType.companionList =>
         _error(request, 'Vault requests are handled by the gateway, not the protocol.'),
     };
   }

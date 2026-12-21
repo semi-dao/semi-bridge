@@ -13,7 +13,9 @@
 import 'dart:math';
 import 'dart:async';
 import 'package:bridge_app/services/brain_container/brain_database.dart';
-import 'package:bridge_app/services/brain_container/memory_provenance_service.dart';
+import 'package:bridge_app/services/brain_container/memory_gateway.dart'; // [記憶收斂戰線・刀2 2026-11-25] W3 寫入收編
+import 'package:bridge_app/services/memory_layer_service.dart' show MemoryLayer; // [刀2] 層參數
+import 'package:bridge_app/models/brain_container/memory_source.dart'; // [刀2] gateway 落庫來源標記
 import 'package:bridge_app/services/vault/vault_templates.dart';
 import 'package:bridge_app/services/companion_store.dart'; // 同層 services；[WS-2 2026-09-13] 知識歸屬
 import 'package:flutter/foundation.dart';
@@ -393,32 +395,42 @@ class AgentKnowledgeService {
   }
 
   /// 新增記憶點
-  String createMemory({
+  ///
+  /// [記憶收斂戰線・刀2 2026-11-25] 落庫改走 [MemoryGateway.writeFact]
+  /// （W3 收編，report §3.3「layer 預設 L8」）：舊直寫 INSERT＋_syncMemoryFts
+  /// ＋async reSign 補刀三段退役——gateway 管線原生完成雙落庫（agent_memories
+  /// L8＋memories 向量鏡像）、FTS 補建、同步簽章（⑥ 唯一實作點，補刀路退役）。
+  /// 簽名 `String` 改 `Future`（gateway 為 async；呼叫端同刀加 `await`）。
+  Future<String> createMemory({
     required String title,
     required String content,
     String? tags,
     String? memoryType,
-  }) {
-    final id = 'mem_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(9999)}';
-
+  }) async {
     // [WS-2 2026-09-13 Blue B 決策] 記憶預設私有——掛當前活躍夥伴
     final ownerId = _currentOwnerId();
-    _db.execute(
-      '''
-      INSERT INTO agent_memories (id, title, content, tags, memory_type, created_at, is_archived, owner_companion_id)
-      VALUES (?, ?, ?, ?, ?, datetime('now'), 0, ?)
-      ''',
-      [id, title, content, tags, memoryType, ownerId],
+    final result = await MemoryGateway.instance.writeFact(
+      content: content,
+      layer: MemoryLayer.l8Talks, // report §3.3：W3 預設 L8 對話精華
+      tags: (tags ?? '')
+          .split(',')
+          .map((t) => t.trim())
+          .where((t) => t.isNotEmpty)
+          .toList(),
+      owner: ownerId,
+      source: MemorySource.idea, // 知識點＝自學所得（enum 無 knowledge 值）
+      title: title,
+      memoryType: memoryType,
+      // gate 只設 L4，本路恆 L8 不觸及；manualOverride 直通僅為省 gate
+      // 空轉，非繞過（L8 本來不設限）。
+      manualOverride: true,
     );
-
-    // 同步 FTS
-    _syncMemoryFts(id);
-
-    // [小葵 2026-11-11 出處簽章] 寫入後補簽（fail-closed：拿不到 secret
-    // 不擋寫入——但無章條目會被啟動稽核隔離＋檢索過濾，雙保險）
-    unawaited(MemoryProvenanceService.instance.reSign(id, title, ownerId));
-
-    return id;
+    if (result.agentMemoryId == null) {
+      // 舊直寫路 DB 異常會向上拋——同契約如實拋（呼叫端 fail-open 照舊）
+      throw StateError(
+          'MemoryGateway.writeFact 落庫失敗（flags=${result.degradedFlags}）');
+    }
+    return result.agentMemoryId!;
   }
 
   /// [小葵 2026-10-15 T3] 補寫記憶層——agent_save_memory 分層用。
@@ -590,23 +602,10 @@ class AgentKnowledgeService {
     );
   }
 
-  void _syncMemoryFts(String id) {
-    final row = _db.select(
-      'SELECT rowid, title, content, tags FROM agent_memories WHERE id = ?',
-      [id],
-    );
-    if (row.isEmpty) return;
-    final r = row.first;
-    _db.execute(
-      'INSERT INTO agent_memories_fts(rowid, title, content, tags) VALUES (?, ?, ?, ?)',
-      [
-        r['rowid'],
-        r['title'] as String? ?? '',
-        r['content'] as String? ?? '',
-        r['tags'] as String? ?? '',
-      ],
-    );
-  }
+  // [記憶收斂戰線・刀2 2026-11-25] 原 _syncMemoryFts（createMemory 專用
+  // FTS 補建）退役——gateway ⑤ 步（_syncAgentMemoryFts，SQL 形狀逐字同款）
+  // 成為行級唯一補建點。全庫重建另在 hermes_lossless_importer.dart:305
+  // 同款 SELECT 全庫路（啟動稽核）。
 
   /// 重建所有腳本的 FTS 索引（seed 後呼叫）
   void _rebuildScriptFtsForAll() {

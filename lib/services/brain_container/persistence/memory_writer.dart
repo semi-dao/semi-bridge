@@ -8,15 +8,27 @@ import 'package:flutter/foundation.dart'; // [T6③] debugPrint
 
 import 'package:bridge_app/models/brain_container/memory.dart';
 import 'package:bridge_app/services/brain_container/brain_database.dart';
+import 'package:bridge_app/services/brain_container/memory_health.dart'; // [OPTIMIZE W2+W5 2026-11-24] 寫時合併
 import 'package:bridge_app/services/brain_container/persistence/memory_draft.dart';
 import 'package:bridge_app/services/brain_container/persistence/memory_file_exporter.dart';
+import 'package:bridge_app/services/entity_graph/concept_extractor.dart'; // [清單1-P3] 概念抽取增量鈁子
 
 /// 記憶寫入器。
+///
+/// ⛔ [記憶收斂戰線・刀4 2026-11-26] 直呼入口封存：本類是記憶收斂
+/// 管線的【內部實作】（memories 鏡像段），正規寫入請走
+/// [MemoryGateway]（writeFact/writeNote 兩入口，刀1-刀3 已把 8 寫者
+/// 全數收編）。外部直呼 writeMany 的入口自此 @Deprecated——
+/// gateway／memory_write_pipeline（被 gateway 復用）等內部呼叫點
+/// 以 ignore_for_file 豁免，實作保留原樣不動（記憶鐵律）。
 ///
 /// 將 [MemoryDraft] 列表寫入 SQLite，包含：
 /// - Memory 本體 + 向量（vector_as_f32）
 /// - rooms 表計數更新
 /// 全部在同一 transaction 內完成。
+@Deprecated('記憶收斂刀4：請改用 MemoryGateway.writeFact / writeNote'
+    '（lib/services/brain_container/memory_gateway.dart）——'
+    '本類降格為 gateway 內部鏡像實作，不再是公開寫入口')
 class MemoryWriter {
   final BrainDatabase database;
   int _uuidCounter = 0;
@@ -71,12 +83,17 @@ class MemoryWriter {
 
         final now = DateTime.now().millisecondsSinceEpoch;
 
+        // [OPTIMIZE W2+W5 2026-11-24] until 過期語法：內容尾端 `· until
+        // YYYY-MM-DD` → expires_at 欄（fail-open：解析失敗/±10年窗外→null
+        // ＝永不過期）。DB 本體不動——過期是讀時隱藏，不是刪除。
+        final expiresAt = MemoryHealth.safeExpiresAt(draft.content);
+
         db.execute(
           'INSERT INTO memories (id, content, embedding, room, sub_category, '
           'agent, companion_id, source, source_id, speaker, project, tags, importance, created_at, '
           'updated_at, access_count, archived, chunk_index, total_chunks, '
-          'parent_memory_id, vector_model_version) '
-          'VALUES (?, ?, vector_as_f32(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          'parent_memory_id, vector_model_version, expires_at) '
+          'VALUES (?, ?, vector_as_f32(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           [
             memoryId,
             draft.content,
@@ -99,6 +116,7 @@ class MemoryWriter {
             draft.totalChunks,
             i == 0 ? null : parentId,
             draft.vectorModelVersion,
+            expiresAt,
           ],
         );
 
@@ -127,6 +145,30 @@ class MemoryWriter {
             [mem.id],
           );
         }
+
+        // [OPTIMIZE W2+W5 2026-11-24 寫時合併] 同 transaction 順路做：
+        // 同鍵（topic: tag）覆蓋標記＋只掃該主題鍵的過期條＋數值互斥
+        // 矛盾標記為歷史值。cap=floor(活條目×0.2)、n<5→0（小本不許改）。
+        // 只標可見性欄位（superseded_by/integration_result），資料本體
+        // 永不動；不做全庫掃、不另設排程任務。失敗隨主 transaction
+        // 一併 ROLLBACK 前先抓錯——合併失敗不該拖垮寫入主體：
+        // 降級為跳過合併（寫入照常），記錄在案。
+        final topicKey =
+            MemoryHealth.topicKeyFromTags(results.first.tags);
+        if (topicKey != null) {
+          try {
+            MemoryHealthMerger.applyTopicMerge(
+              db,
+              topicKey: topicKey,
+              newMemoryId: results.first.id,
+              newContent: results.first.content,
+              nowMs: DateTime.now().millisecondsSinceEpoch,
+            );
+          } catch (e) {
+            debugPrint('[MemoryHealth] ⚠️ 寫時合併失敗（跳過合併、'
+                '寫入主體照常）: $e');
+          }
+        }
       }
 
       db.execute('COMMIT');
@@ -141,6 +183,16 @@ class MemoryWriter {
     // DB 續任快取索引（向量檢索/圖譜用）。設計同 MediaIngestHook：
     // fire-and-forget、失敗只記 log 絕不阻塞寫入主流程。
     MemoryFileExporter.exportFireAndForget(results);
+
+    // [清單1-P3 2026-12-10 Task 3.3] 概念抽取增量鈁子——新記憶入庫完成
+    // → fire-and-forget 抽概念關係（蜂兵=DGX 本地，落 EntityRelationStore
+    // 進 3D 星系）。契約同上：失敗只記帳不阻入庫；抽取全在本地（資料主權）。
+    for (final m in results) {
+      ConceptExtractor.onMemoryIngestedFireAndForget(
+        sourceId: m.id,
+        content: m.content,
+      );
+    }
 
     return results;
   }

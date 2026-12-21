@@ -1,16 +1,54 @@
 // H4 2026-10-08 — 排程登記處（Schedule Registry）
-// 從 Hermes ~/.hermes/cron/jobs.json 讀取排程，重現為任務卡。
-// 真相源仍是 Hermes cron（不搬 JSON、不雙寫）——本服務只讀。
+// [J1 Hermes 獨立化 2026-11-27] 真相源已搬進 App（AppScheduleStore）：
+// loadAll/setJobEnabled 全走 App schedule_store.json；Hermes jobs.json
+// 只在首次 bootstrap 當搬遷來源＋過渡期鏡射對象（可不存在）。
 // 溫度分類（life/work）由名單比對：生活卡的關鍵字手工維護（機器猜不如人定）。
-import 'dart:convert';
-import 'dart:io';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../models/schedule_card.dart';
+import 'app_schedule_store.dart';
+
+/// [SPEC §9.5] setJobEnabled 失敗（檔案不存在/id 找不到/JSON 壞）——
+/// gateway handler 接住轉誠實 ok:false，不假成功。
+class ScheduleRegistryException implements Exception {
+  final String message;
+  const ScheduleRegistryException(this.message);
+  @override
+  String toString() => message;
+}
 
 class ScheduleRegistry {
   ScheduleRegistry._();
   static final ScheduleRegistry instance = ScheduleRegistry._();
 
-  static const String _jobsPath = '<HOME>/.hermes/cron/jobs.json';
+  /// [J1 2026-11-27] 真相源＝AppScheduleStore（App schedule_store.json）。
+  /// jobsPath getter 保留（測試/顯示用途）指向 store 路徑；
+  /// 舊 jobsPathOverride 指向的是 store 檔（fixture）。
+  @visibleForTesting
+  static String? jobsPathOverride;
+
+  /// 權威 store 路徑（讀寫共用單一真相源）
+  static String get jobsPath =>
+      jobsPathOverride ??
+      '<HOME>/Library/Application Support/bridge_app/schedule_store.json';
+
+  /// [SPEC §9.5] 改單一 job 的 enabled（上線/下架）。
+  ///
+  /// 寫 App store（真相源，enabled+state 同變）＋ best-effort 鏡射回
+  /// Hermes jobs.json（過渡期：Hermes scheduler 仍執行）。Hermes 不存在
+  /// ＝鏡射靜默跳過，App 照常。
+  /// 回傳新 enabled 值；id 不存在/store 異常時拋 ScheduleRegistryException。
+  Future<bool> setJobEnabled(String id, bool enabled) async {
+    try {
+      final v = await AppScheduleStore.instance.setJobEnabled(id, enabled);
+      // 快取立即作廢——面板不用等 5 分鐘 TTL（規格的滯後地雷）。
+      _cacheAt = DateTime.fromMillisecondsSinceEpoch(0);
+      return v;
+    } on AppScheduleStoreException catch (e) {
+      throw ScheduleRegistryException(e.message);
+    } catch (e) {
+      throw ScheduleRegistryException('setJobEnabled 失敗：$e');
+    }
+  }
 
   /// 生活／儀式卡名單（精確比對 job name 前綴）——Blue 的「有溫度」清單
   static const Map<String, String> _lifeCards = {
@@ -26,25 +64,32 @@ class ScheduleRegistry {
   List<ScheduleCard> _cache = [];
   DateTime _cacheAt = DateTime.fromMillisecondsSinceEpoch(0);
 
-  /// 全部排程卡（enabled 優先、生活卡優先）
-  Future<List<ScheduleCard>> loadAll({bool forceReload = false}) async {
+  /// 全部排程卡（enabled 優先、生活卡優先）。
+  /// [J1 2026-11-27] 真相源＝AppScheduleStore.readJobs()（含首次 bootstrap
+  /// 從 Hermes 搬入）。Hermes 不存在＝store 首建為空或沿用既有 store。
+  Future<List<ScheduleCard>> loadAll({
+    bool forceReload = false,
+    bool includeDisabled = false,
+  }) async {
     if (!forceReload &&
         DateTime.now().difference(_cacheAt).inMinutes < 5 &&
         _cache.isNotEmpty) {
       return _cache;
     }
-    final file = File(_jobsPath);
-    if (!file.existsSync()) return _cache;
+    List<Map<String, dynamic>> jobs;
     try {
-      final decoded = jsonDecode(file.readAsStringSync());
-      final jobs = decoded is Map
-          ? (decoded['jobs'] as List? ?? [])
-          : (decoded as List? ?? []);
+      jobs = await AppScheduleStore.instance.readJobs();
+    } catch (_) {
+      return _cache; // store 解析失敗＝沿用快取（誠實降級不炸面板）
+    }
+    try {
       final cards = <ScheduleCard>[];
       for (final j in jobs) {
-        final m = j as Map<String, dynamic>;
+        final m = j;
+        // [SPEC §9.5 按鈕③地基 2026-11-24] 內部快取恆保留 disabled 卡
+        // （帶 enabled 欄），回傳前才依 includeDisabled 過濾——
+        // 面板顯示下架態的真相源在 cache，過濾只是投影视圖。
         final enabled = m['enabled'] as bool? ?? true;
-        if (!enabled) continue;
         final name = (m['name'] as String? ?? '').trim();
         if (name.isEmpty) continue;
         final sched = m['schedule'];
@@ -76,6 +121,7 @@ class ScheduleRegistry {
           lastRunOk: lastOk,
           lastRunAt: lastAt,
           lastRunError: lastErr,
+          enabled: enabled,
         ));
       }
       // 生活卡先排（溫度優先），其餘照名稱
@@ -86,7 +132,9 @@ class ScheduleRegistry {
       });
       _cache = cards;
       _cacheAt = DateTime.now();
-      return cards;
+      return includeDisabled
+          ? _cache
+          : _cache.where((c) => c.enabled).toList();
     } catch (_) {
       return _cache;
     }

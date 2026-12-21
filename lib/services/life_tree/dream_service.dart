@@ -14,7 +14,11 @@
 import 'package:flutter/foundation.dart';
 
 import '../compass/compass_self_gauge.dart';
+import '../routines/system_routine_player.dart';
+import '../routines/system_routine_recorder.dart';
+import 'crossroad_backfill.dart'; // [A8] 十字路口回溯補記
 import 'global_notice_channel.dart';
+import 'intention_fulfillment.dart';
 import 'life_tree_store.dart';
 
 /// 一條未結案傷口（來自 compass_pitfalls pending 條目）
@@ -30,20 +34,42 @@ class PendingWound {
   });
 }
 
+/// [A4 修訂版 2026-12-09 議程 4] 待體檢招式（議程三源由呼叫端組裝制）
+/// ——dream_once_tool 注真實數據、測試注假數據。
+class RoutineCheckupSubject {
+  final String routineId;
+  final String name;
+  final List<SystemRoutineEvent> events;
+
+  const RoutineCheckupSubject({
+    required this.routineId,
+    required this.name,
+    required this.events,
+  });
+}
+
 /// 傷口驗證器：回傳 true＝病灶已痊癒（並已銷案改寫 pitfall）
 typedef WoundHealer = bool Function(PendingWound wound);
+
+/// [A4 修訂版 2026-12-09 議程 4] shadow 對帳函數——注入式：
+/// dream_once_tool 注 `SystemRoutinePlayer.instance.shadowCompare`（真實），
+/// 測試注假報告。純函數乾跑，零副作用不動電腦。
+typedef RoutineShadowCompare = Map<String, dynamic> Function(
+    List<SystemRoutineEvent> events);
 
 /// 一場夢的結果
 class DreamResult {
   final String sessionId;
   final int conclusions; // 產出結論卡數
   final int revisited; // 重評遺憾數
+  final int backfilled; // [A8] 回溯補記分支數（寫歷史主幹非結論卡）
   final List<String> summary; // 給使用者看的白話摘要
 
   const DreamResult({
     required this.sessionId,
     required this.conclusions,
     required this.revisited,
+    this.backfilled = 0,
     required this.summary,
   });
 }
@@ -55,11 +81,16 @@ class DreamService {
 
   /// 跑一場夢。
   ///
-  /// 議程三源由呼叫端組裝（agent tool 組真實數據；測試注入假數據）：
+  /// 議程源由呼叫端組裝（agent tool 組真實數據；測試注入假數據）：
   /// - [redFlags] 儀表紅燈（R4）
   /// - [metrics] 儀表快照（K1/W4 統計）
   /// - [regrets] 遺憾清單（歷史主幹未重評分支）
   /// - [dreamers] 參與者（MVP=單 agent；≥2 才可寫 agent_consensus）
+  /// - [routinesForCheckup] 招式體檢源（A4 議程 4——呼叫端組裝制，
+  ///   dream_once_tool 注 store 真實全招式、測試注假）
+  /// - [conversationLog] 對話源（A7 議程 5——dream_once_tool 注
+  ///   agent_memories L8/L9 真實最近對話、測試注假；判定由
+  ///   IntentionFulfillment 純函數完成，無 I/O）
   DreamResult runDream({
     required List<String> redFlags,
     required CompassSelfMetrics metrics,
@@ -68,6 +99,9 @@ class DreamService {
     WoundHealer? woundHealer,
     List<String> dreamers = const [],
     String? modelUsed,
+    List<RoutineCheckupSubject> routinesForCheckup = const [],
+    RoutineShadowCompare? shadowCompare,
+    List<ConversationLogEntry> conversationLog = const [],
   }) {
     final store = LifeTreeStore.instance;
     final sessionId =
@@ -187,6 +221,119 @@ class DreamService {
       );
     }
 
+    // ── 議程 4：招式體檢 [A4 修訂版 2026-12-09 Blue 拍板②] ─────────────
+    // shadow 對帳（新回放器 dry-run 計畫 vs 舊座標序列）掛進做夢引擎自走：
+    // 主機空檔自走、紅的（verdict=diverged）進夢境報告，
+    // identical 的不噪音化（不產卡）。純函數乾跑——真機零動作，
+    // 這正是 Blue「做夢時段跑」的零干擾設計。
+    for (final r in routinesForCheckup) {
+      if (r.events.isEmpty) continue; // 空招式=無從比對，靜默跳過
+      Map<String, dynamic>? report;
+      try {
+        report = (shadowCompare ?? _defaultShadowCompare)(r.events);
+      } catch (_) {
+        continue; // fail-open：單條體檢炸不擋夢
+      }
+      if (report['verdict'] != 'diverged') continue; // identical 不噪音化
+      final divergedSteps = (report['divergedSteps'] as num?)?.toInt() ?? 0;
+      final totalSteps = (report['totalSteps'] as num?)?.toInt() ?? 0;
+      final diffs = (report['diffs'] as List? ?? [])
+          .whereType<Map<dynamic, dynamic>>()
+          .toList();
+      final topDiff = diffs.isEmpty
+          ? ''
+          : '第 ${diffs.first['seq']} 步：${diffs.first['new'] ?? ''}';
+      final id = store.addDream(LifeTreeDream(
+        dreamSessionId: sessionId,
+        branchType: 'agent_draft',
+        conclusion: '有招式跟舊版走法對不上：「${r.name}」全部 $totalSteps 步'
+            '裡有 $divergedSteps 步會用新路線（$topDiff）。'
+            '新回放器更聰明但跟示範時的走法不同——請主人確認要不要照新走。',
+        decision: 'propose',
+        sourceClues: [
+          '招式 #${r.routineId}「${r.name}」shadow 對帳 diverged',
+          '$divergedSteps/$totalSteps 步路線漂移（乾跑比對，未動電腦）',
+        ],
+        companionIds: dreamers,
+        modelUsed: modelUsed ?? 'rule-engine',
+        createdAt: DateTime.now(),
+      ));
+      if (id > 0) conclusions++;
+      summary.add('招式「${r.name}」新舊走法有 $divergedSteps 步對不上，想跟你確認');
+    }
+
+    // ── 議程 5：意圖兌現巡檢 [A7 2026-12-10 Blue 批准「掛進做夢議程」] ──
+    // 掃最近對話，偵測「agent 宣稱要做 X 但無後續完成證據」的口頭支票。
+    // 判定保守（寧漏報不誤報——誤報=狼來了，污染結論卡可信度）：
+    // 意圖抽取＋兌現比對＝IntentionFulfillment 純函數（可測、無 I/O），
+    // 對話源由 dream_once_tool 注真實（agent_memories L8/L9）。
+    // 只有發現未兌現（diverged 語境）才出「意圖巡檢結論卡」；
+    // 全兌現＝靜默零打擾（該區不出現）。
+    final unfulfilled = IntentionFulfillment.detectUnfulfilledIntentions(
+        conversationLog);
+    for (final u in unfulfilled.take(3)) {
+      final dateStr = u.claimedAt == null
+          ? ''
+          : '（${u.claimedAt!.year}-${u.claimedAt!.month.toString().padLeft(2, '0')}-${u.claimedAt!.day.toString().padLeft(2, '0')} 宣稱）';
+      final id = store.addDream(LifeTreeDream(
+        dreamSessionId: sessionId,
+        branchType: 'agent_draft',
+        conclusion: '我曾說過「${u.claimText}」，但後來的對話裡找不到做了'
+            '「${u.target}」的證據——口頭支票沒兌現。可能完成了但沒留痕，'
+            '也可能真的沒做。請主人確認要不要補。',
+        decision: 'propose',
+        sourceClues: [
+          '意圖兌現巡檢：宣稱「${u.claimText}」$dateStr',
+          '對象「${u.target}」在後續對話無完成證據（議程 5，規則判定寧漏勿誤）',
+        ],
+        companionIds: dreamers,
+        modelUsed: modelUsed ?? 'rule-engine',
+        createdAt: DateTime.now(),
+      ));
+      if (id > 0) conclusions++;
+      summary.add('說過要做「${u.target}」但找不到做了的證據，想跟你核對');
+    }
+
+    // ── 議程 5 副產物區：十字路口回溯補記 [A8 2026-12-10 Blue 批 A 路] ──
+    // A7 掃描器的第二類發現：對話裡明顯走過十字路口（列了選項、
+    // 比較過、選了其一）但 life_tree_thought_branches 沒有記錄——
+    // 順手補一筆進歷史主幹。判定走 CrossroadBackfill 純函數
+    // （寧漏報不誤報，同 A7 紀律）：thought=選項描述摘錄、
+    // whyNotTaken 留 null（補記者不知道當時為什麼——誠實留空
+    // 待重評）、source='dream_scan_backfill' 標記來源。
+    // 冪等：同 thought 前綴已補記過就跳過（夢日日跑，不重複灌）。
+    // 上限 5 筆/場（純函數內閘）＋ 不產結論卡不打擾（純寫入側，
+    // summary 只加一行統計）。
+    var backfilled = 0;
+    final crossroads = CrossroadBackfill.detectCrossroads(conversationLog);
+    if (crossroads.isNotEmpty) {
+      final knownKeys = store.backfilledThoughtKeys();
+      for (final cr in crossroads) {
+        final key = cr.thought.length > 40
+            ? cr.thought.substring(0, 40)
+            : cr.thought;
+        if (knownKeys.contains(key)) continue; // 冪等查重
+        final id = store.addThoughtBranch(LifeTreeThoughtBranch(
+          // 回溯補記沒有對應的執行記錄——ledgerId 用 0 標記
+          // 「非帳本源」（schema NOT NULL 零違約；K5 讀取端
+          // 不以 ledgerId 對帳，重評/展示只認 thought 本文）
+          ledgerId: 0,
+          thought: cr.thought,
+          whyNotTaken: null, // 誠實留空——當時為什麼不選無人知道
+          createdAt: cr.decidedAt ?? DateTime.now(),
+          source: CrossroadBackfill.kSourceMark,
+        ));
+        if (id > 0) {
+          backfilled++;
+          knownKeys.add(key);
+        }
+      }
+      if (backfilled > 0) {
+        summary.add('翻了翻最近的對話，補記了 $backfilled 個當時的岔路口'
+            '進生命樹（沒記下為什麼選的，之後夢裡再評）');
+      }
+    }
+
     // ── 無事可夢 → 一張「安睡卡」（夢境也要留痕，證明迴路活著）──
     if (conclusions == 0) {
       store.addDream(LifeTreeDream(
@@ -209,6 +356,7 @@ class DreamService {
       sessionId: sessionId,
       conclusions: conclusions,
       revisited: revisited, // [2026-10-05 代謝] 進夢即結案——清單會縮短
+      backfilled: backfilled, // [A8] 十字路口回溯補記數
       summary: summary,
     );
   }
@@ -217,5 +365,13 @@ class DreamService {
   String _plain(String thought) {
     var t = thought.replaceAll(RegExp(r'[{}\[\]<>]'), '');
     return t.length > 60 ? '${t.substring(0, 60)}…' : t;
+  }
+
+  /// 議程 4 預設體檢器＝真實 shadowCompare（乾跑、零副作用）。
+  /// shadowCompare 參數未注時直接吃回放器的純函數——
+  /// dream_once_tool 現成單例零組裝，測試可注假覆寫。
+  static Map<String, dynamic> _defaultShadowCompare(
+      List<SystemRoutineEvent> events) {
+    return SystemRoutinePlayer.instance.shadowCompare(events);
   }
 }

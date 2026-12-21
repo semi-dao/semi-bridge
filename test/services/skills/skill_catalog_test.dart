@@ -173,4 +173,67 @@ NEW。
       expect(catalog.all, isEmpty);
     });
   });
+
+  // [目錄式 Skill 2026-12-02 搬家清單5刀①②] 目錄式 skill 回歸鎖
+  group('目錄式 skill（SKILL.md 目錄 + 附屬檔）', () {
+    late Directory tmp;
+    setUp(() async {
+      tmp = await Directory.systemTemp.createTemp('dirskill_');
+      final d = Directory('${tmp.path}/mydir');
+      await Directory('${d.path}/references').create(recursive: true);
+      await Directory('${d.path}/scripts').create(recursive: true);
+      await File('${d.path}/SKILL.md').writeAsString(
+          '---\nname: mydir\ndescription: 目錄式主體\n---\n\nBODY_SENTINEL\n');
+      await File('${d.path}/references/api.md')
+          .writeAsString('API_REF 附屬檔內容，沒有 frontmatter。');
+      await File('${d.path}/scripts/run.sh').writeAsString('#!/bin/sh\necho hi\n');
+    });
+    tearDown(() async {
+      if (await tmp.exists()) await tmp.delete(recursive: true);
+    });
+
+    test('SKILL.md 目錄式入庫＋dirPath＋附屬檔清單', () async {
+      final catalog = SkillCatalog.test(tmp);
+      await catalog.reload();
+      final e = catalog.find('mydir');
+      expect(e, isNotNull, reason: 'SKILL.md 目錄式必須入庫');
+      expect(e!.isDirectorySkill, isTrue);
+      expect(e.dirPath, isNotNull);
+      expect(e.attachedFiles, containsAll(['references/api.md', 'scripts/run.sh']));
+      expect(e.attachedFiles, isNot(contains('SKILL.md')));
+    });
+
+    test('readAttachedFile 讀附屬檔全文', () async {
+      final catalog = SkillCatalog.test(tmp);
+      await catalog.reload();
+      final e = catalog.find('mydir')!;
+      final body = await catalog.readAttachedFile(e, 'references/api.md');
+      expect(body, contains('API_REF'), reason: '附屬檔內容須讀到');
+    });
+
+    test('路徑穿越攻擊→回 null（不讀出目錄外）', () async {
+      final catalog = SkillCatalog.test(tmp);
+      await catalog.reload();
+      final e = catalog.find('mydir')!;
+      expect(await catalog.readAttachedFile(e, '../../etc/passwd'), isNull,
+          reason: '路徑穿越必須擋下');
+      expect(await catalog.readAttachedFile(e, '../../../etc/hosts'), isNull);
+    });
+
+    test('讀不存在的附屬檔→null', () async {
+      final catalog = SkillCatalog.test(tmp);
+      await catalog.reload();
+      final e = catalog.find('mydir')!;
+      expect(await catalog.readAttachedFile(e, 'references/nope.md'), isNull);
+    });
+
+    test('附屬檔無 frontmatter 不獨立入目錄（掛父 skill）', () async {
+      final catalog = SkillCatalog.test(tmp);
+      await catalog.reload();
+      final names = catalog.all.map((e) => e.name).toList();
+      expect(names, contains('mydir'));
+      expect(names.any((n) => n.contains('api')), isFalse,
+          reason: '附屬檔不該變獨立 skill');
+    });
+  });
 }

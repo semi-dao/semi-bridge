@@ -86,6 +86,18 @@ class StickyEndpointMemory {
     return false;
   }
 
+  /// [2026-11-29 v6→v4 fallback 刀] errno 51（位址已死，重試必然徒勞）專用：
+  /// sticky 若正是這個 host → 立即失效清除（不走連敗計數——11-25 sticky
+  /// bug 同族教訓：別給死位址第二次直攻機會）。非 sticky 時不動。
+  static Future<void> invalidateIfSticky(String host) async {
+    final cur = await loadLastGoodHost();
+    if (cur != host) return;
+    _cachedHost = null;
+    _cachedFails = 0;
+    await _clear();
+    debugPrint('[StickyEndpoint] $host 判定死位址（errno 51）→ sticky 立即失效');
+  }
+
   /// 純函數：last-good 若在候選集內排到第一位，否則原順序不動。
   static List<String> orderByLastGood(List<String> candidates, String? lastGood) {
     if (lastGood == null || !candidates.contains(lastGood)) return candidates;

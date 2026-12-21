@@ -22,11 +22,11 @@ class BridgeMediaStore {
     return _writeImageBytes(bytes, prompt: prompt);
   }
 
-  static Future<String> persistImageBytes(Uint8List bytes, {String? prompt}) async {
+  static Future<String> persistImageBytes(Uint8List bytes, {String? prompt, String? filenameSuffix}) async {
     if (kIsWeb) {
       return 'data:image/png;base64,${base64Encode(bytes)}';
     }
-    return _writeImageBytes(bytes, prompt: prompt);
+    return _writeImageBytes(bytes, prompt: prompt, filenameSuffix: filenameSuffix);
   }
 
   static Future<String> persistMarkdownDocument({
@@ -203,7 +203,7 @@ class BridgeMediaStore {
     return 'png'; // 預設（與舊行為一致）
   }
 
-  static Future<String> _writeImageBytes(Uint8List bytes, {String? prompt}) async {
+  static Future<String> _writeImageBytes(Uint8List bytes, {String? prompt, String? filenameSuffix}) async {
     final documents = await getApplicationDocumentsDirectory();
     final mediaDir = Directory('${documents.path}/bridge_media/images');
     if (!await mediaDir.exists()) {
@@ -215,7 +215,12 @@ class BridgeMediaStore {
     // 走副檔名路由：JPEG 內容掛 .png 副檔名會解碼失敗變 generic 圖示
     // （08-08 起 Replicate 等 provider 回傳 JPEG，舊碼硬編 .png 釀 156 張）。
     final ext = BridgeMediaStore.sniffImageExtension(bytes);
-    final file = File('${mediaDir.path}/bridge_image_$timestamp.$ext');
+    // [小葵 2026-12-18 Blue 令·綠幕原生] filenameSuffix——綠幕原圖存成
+    // bridge_image_<ts>_green.png，當 H3 動圖產線的永久母版
+    final suffix = (filenameSuffix == null || filenameSuffix.trim().isEmpty)
+        ? ''
+        : filenameSuffix;
+    final file = File('${mediaDir.path}/bridge_image_$timestamp$suffix.$ext');
     await file.writeAsBytes(bytes, flush: true);
     // [教練 Agent 2026-08-21] 鐵三角 #8：畫布產出自動入庫（fire-and-forget）
     MediaIngestHook.instance.ingestGeneratedMedia(

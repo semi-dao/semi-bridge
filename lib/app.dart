@@ -24,13 +24,13 @@ import 'screens/desktop_summon_screen.dart';
 // [2026-10-06 封存] desktop_homepage_screen.dart → lib/screens/_archived/
 // （孤兒頁面：全 App 零導航入口，Blue 拍板封存）
 import 'screens/slot_management_screen.dart'; // [無限插槽 C2 2026-10-06 移植]
-import 'screens/lock_screen.dart';
+// [A6 切片4 2026-12-10] lock_screen.dart 已退役封存——
+// OS 層認證（SystemAuthService 包 LAContext）取代自建密碼鎖頁。
+// 檔案在 lib/screens/_ARCHIVED_lock_screen_20261210/（含 README 案卷）。
 import 'screens/mobile_bridge_pairing_screen.dart';
 import 'screens/mobile_home_screen.dart';
 import 'screens/chat_screen.dart';
-import 'screens/first_summon_screen.dart';
 import 'screens/capability_center_screen.dart'; // [教練 Agent 2026-08-01] 能力中心
-import 'screens/summon_screen.dart';
 import 'screens/companion_list_screen.dart';
 import 'screens/companion_control_center_screen.dart'; // [教練 Agent 2026-09-08] /companion/control 路由
 import 'screens/companion_create_screen.dart';
@@ -46,6 +46,11 @@ import 'services/compass/compass_bootstrap.dart'; // [羅盤 2026-09-06]
 import 'package:bridge_app/services/compass/compass_speaker.dart';
 import 'services/compass/compass_galaxy_bridge.dart';
 import 'services/compass/compass_heartbeat.dart';
+import 'services/causal/causal_fork_service.dart'; // [RSI P0] fork 鏡像接線
+import 'services/growth/growth_engine.dart'; // [RSI P0] fork→branch 鏡像
+import 'services/growth/growth_ledger.dart'; // [RSI P1] 匯流表啟用
+import 'services/growth/lesson_seeds.dart'; // [刀②] 病例種子卡（補丁搬家）
+import 'services/compass/compass_self_gauge.dart'; // [RSI P2] 停帳讀取器注入
 import 'services/life_tree/dream_scheduler.dart';
 import 'services/compass/compass_models.dart' show CompassHealth, OrganHealthEvidence;
 import 'services/compass/compass_store.dart';
@@ -263,7 +268,8 @@ final _router = GoRouter(
     );
   },
   routes: [
-    GoRoute(path: '/lock', builder: (context, state) => const LockScreen()),
+    // [A6 切片4 2026-12-10] /lock 路由拆除——LockScreen 退役封存（OS 層
+    // 認證取代自建密碼鎖）。歷史零導航入口（grep 全庫無 go('/lock')）。
     GoRoute(
       path: '/desktop-welcome',
       builder: (context, state) => const DesktopWelcomeScreen(),
@@ -567,6 +573,44 @@ class _BridgeAppState extends State<BridgeApp> with WindowListener {
       // 節律由 DreamRhythm 決定（呼吸感：深夢有事才做、平靜夜安睡、
       // 連續平靜+有美好可記 → 詩夢）
       hb.register(_DreamTickerProbe());
+      // [RSI P0 2026-11-27 Task 0.1] fork→branch 鏡像接線：①啟動補掃一次
+      // （92 筆存量 fork 帳立即脫零）②之後每筆 causal_fork 記帳寫入後即時
+      // emit（causal_fork_service.onForkRecorded 縫接點，fail-open）。
+      try {
+        GrowthEngine.instance.mirrorUnmirroredForks();
+      } catch (e) {
+        debugPrint('[Growth] 啟動補掃失敗（fail-open）: $e');
+      }
+      // [RSI P1 2026-11-27 Task 1.1] GrowthLedger 啟用（同庫建表；
+      // emit 在 init 前 no-op——啟動即開閘，organs 順路筆从此入佇列）
+      GrowthLedger.instance.initialize();
+      // [刀② 2026-11-28 Blue 拍板 A 案] 病例種子卡——prompt 病例補丁搬家
+      // 的規則改走教訓卡通道（activeLessons 夢的藥注入）。啟動補掃一次
+      // （之後靠 digestTick 續住）；冪等＋fail-open，絕不阻斷啟動。
+      LessonSeeds.seedAll();
+      CausalForkService.onForkRecorded = (_) =>
+          GrowthEngine.instance.mirrorUnmirroredForks();
+      // [RSI P2 2026-11-27 Task 2.1] 停帳讀取器注入（消化③路的資料源接線；
+      // growth 不 import compass——composition root 在此對接，fail-open）
+      GrowthEngine.stallDaysReader =
+          () => CompassSelfGauge.instance.redFlagStallDays();
+      // [RSI-B+ 切片3 2026-12-10] 慢迴路開卡接縫——規則進化提議卡走
+      // DecisionCardStore 既有鏈（同庫，initialize 冪等）。growth 端只拿
+      // 閉包，不 import compass（stallDaysReader 同款 composition root 對接）
+      GrowthEngine.slowLoopCardOpener = ({
+        required String title,
+        required String body,
+        required String categoryKey,
+        String source = 'dream',
+      }) {
+        DecisionCardStore.instance.initialize(); // 冪等 fail-open
+        return DecisionCardStore.instance.tryOpenCard(
+          title: title,
+          body: body,
+          categoryKey: categoryKey,
+          source: source,
+        );
+      };
     });
 
     // [教練 Agent 2026-07-22] Phase 1 ② 初始化 VaultService

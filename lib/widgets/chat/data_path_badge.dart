@@ -20,7 +20,11 @@ import '../../theme/tier_style.dart';
 
 /// 判定 provider 的資料路徑分級（UI 側輕量判定，與 gate 同規則）。
 DataPathGrade dataPathGradeForProvider(String providerId) {
-  if (providerId == 'local' || providerId == 'ollama') {
+  // [DGX 2026-12-01] dgx＝自宅 DGX Spark（SSH 隧道直連 LAN 機器）——
+  // 資料不出自家網路＝綠燈（本地封閉迴路），非未知去路。
+  if (providerId == 'local' ||
+      providerId == 'ollama' ||
+      providerId == 'dgx') {
     return DataPathGrade.green;
   }
   if (providerId == 'default') {

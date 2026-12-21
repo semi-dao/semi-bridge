@@ -791,7 +791,8 @@ class _PracticeSectionState extends State<_PracticeSection> {
       ),
     );
     if (ok != true) return;
-    final routine = SystemRoutineStore.instance.fromRecorder(
+    // [A4 修訂版 2026-12-09] 重錄即覆蓋——同名招式第二次錄製＝學會了新示範
+    final routine = await SystemRoutineStore.instance.fromRecorderOverwriting(
         nameCtrl.text.trim().isEmpty
             ? '訓練 ${DateTime.now().month}/${DateTime.now().day}'
             : nameCtrl.text.trim(),
@@ -843,7 +844,8 @@ class _PracticeSectionState extends State<_PracticeSection> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('全域對話不可用——直接執行（Esc 1.5 秒可急停）')));
       final res =
-          await SystemRoutinePlayer.instance.replay(routine.events);
+          await SystemRoutinePlayer.instance.replay(routine.events,
+              channelMap: routine.channelMap);
       // [Blue 令] 自傳記憶——fallback 執行也寫經歷
       await MoveMemoryBridge.instance.onMoveReplayed(
           move: routine, played: res.played, skipped: res.skipped);

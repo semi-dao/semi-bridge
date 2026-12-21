@@ -40,7 +40,7 @@ import 'custom_routing_policy.dart';
 class ProviderProfileStore {
   static const _fileName = 'provider_profiles.json';
   /// [教練 Agent 2026-07-30] ProviderProfile 種子版本號——每次修正種子數據時 +1，啟動時自動覆蓋舊的持久化 profile
-  static const _currentSeedVersion = 5;
+  static const _currentSeedVersion = 7; // [DGX 2026-12-01] v7——q38n temp 0.3→0.1 工具取樣穩定化
   /// [教練 Agent 2026-07-30 Phase 4] Custom policy 種子版本號——獨立追蹤，避免 ProviderProfile seed 更新時清空使用者自訂原則
   static const _currentCustomPolicySeedVersion = 3;
   /// JSON 中 custom policies 區塊的 key
@@ -645,6 +645,19 @@ class ProviderProfileStore {
         apiParams: {'temperature': 0.3},
         suggestedMaxTurns: 20, suggestedTaskChunkSize: 7, tested: false,
         promptNudge: '收到工具結果後，請直接分析並用 patch_source_file 修復，不要先做額外確認。',
+      ),
+      // === DGX ===
+      // [DGX 2026-12-01] v6 種子——q38n 開光訓練品質考試模型
+      'dgx_qwen3.8-flash-next': ProviderProfile(
+        provider: 'dgx', model: 'qwen3.8-flash-next', tier: ProviderTier.tier2,
+        // [Blue 令 2026-12-01 A 級衝刺] 0.3→0.1——工具呼叫取樣穩定化。
+        // 病例（15:51 評測）：temp 0.3 同 payload 工具呼叫三抽一中
+        // （run0 帶 tool call、run1/2 只出宣告文字）；temp 0 實測 2/3。
+        // 降低溫度直接提高格式遵循率，對閒聊品質影響極小（q38n 的
+        // 人味來自訓練不來自高溫取樣）。
+        apiParams: {'temperature': 0.1},
+        suggestedMaxTurns: 20, suggestedTaskChunkSize: 7, tested: true,
+        promptNudge: '需要行動時直接輸出工具呼叫區塊（<<[tool]>>{...}<<<tool_call_end>>>），不要只說「我來幫你」。',
       ),
       // === Local ===
       'local_llama3.1:8b': ProviderProfile(

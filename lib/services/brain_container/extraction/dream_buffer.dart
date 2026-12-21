@@ -13,7 +13,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import 'package:bridge_app/services/brain_container/extraction/smart_memory_extractor.dart';
-import 'package:bridge_app/services/memory_store.dart';
+// [OPTIMIZE 丁2 2026-11-25] memory_store import 隨三寫收斂移除（B-02）
 
 /// Dreaming 緩衝器（單例）。
 class DreamBuffer {
@@ -87,9 +87,12 @@ class DreamBuffer {
         if (written.isNotEmpty) {
           debugPrint('[DreamBuffer] 做夢完成: ${batch.length} 則 → '
               '${written.length} 筆記憶');
-          for (final fact in written) {
-            await MemoryStore.add(fact.content);
-          }
+          // [OPTIMIZE 丁2 2026-11-25] 三寫收斂（體檢 B-02）——原本這裡
+          // 再抄一份進 SharedPreferences 字串清單（MemoryStore.add），
+          // 成為 memories 表＋FTS 之外的第三副本，且無 superseded/until
+          // 過濾、跟 v18 temporal filtering 打架。DB 路（writeToBrainContainer
+          // → memories 表＋向量）是真相源，讀端（MemoryStore.search 路徑1）
+          // 本就直接讀 memories 表——第三份抄寫直接刪。
         }
       }
       // 成功（含無事實）→ 不回存，訊息功成身退

@@ -22,7 +22,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show Random;
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:dio/dio.dart' show DioException, DioExceptionType; // [強制結束刀 2026-12-03] 識別主動掐斷
 import 'package:flutter/foundation.dart';
+import '../life_tree/life_tree_store.dart'; // [OPTIMIZE 乙3] 遺憾支幹
 import 'package:flutter/services.dart' show rootBundle; // [刀B] few-shot 池 asset 讀取
 import 'package:image/image.dart' as image;
 import '../local_model_scheduler.dart'; // [小葵 2026-10-01] 離合器活躍訊號
@@ -30,6 +32,8 @@ import '../storage_service.dart';
 import '../causal/causal_ledger_service.dart'; // [因果引擎 L1] 介入帳本
 import '../api_usage_tracker.dart'; // [小葵 2026-09-21 收尾驗收] per-task token 歸因
 import '../decision/k1_gatekeeper.dart'; // [小葵 2026-09-21 R3] K1 守門員（K1Decision/K1Labels 型別；實際呼叫已移 InjectionPreparer）
+import '../decision/logprob_decision_service.dart'; // [危險工具把關 shadow 2026-12-10] shadowSafety 接線
+import '../decision/stuck_sentinel.dart'; // [卡住偵測 shadow 2026-12-10] 純規則離線觀測
 import '../chat_modes.dart'; // [聊天模式 B 線 2026-10-21] 模式參與聊天/任務分流
 import '../decision/decision_head.dart' show K1Labels, K1Decision; // [小葵 2026-09-22] 輕裝路徑
 import '../vector_db/hybrid_search_service.dart'; // [R3→M1] SearchMode 等型別（K1 檢索已移 InjectionPreparer）
@@ -40,12 +44,18 @@ import 'compass_medic.dart'; // [軍醫 W3/W4] 羅盤出診＋傷口自癒
 import 'agent_loop_tools/tool_seek_tool.dart'; // [小葵 2026-09-22] 精靈任務配備
 import 'agent_safety.dart'; // [D002] 工具確認
 import 'agent_tool.dart';
+import 'eval/behavior_trace.dart' show kHandoffToolNames;
+import 'eval/behavior_trace_hook.dart';
 import 'agent_tool_call_parser.dart';
+import 'intent_ack_gate.dart'; // [intent-ack 2026-12-05] 意圖句續跑閘門（純函數偵測器）
+import 'monologue_guard.dart'; // [獨白洩漏根治 2026-11-28] 內部思考不出站
 import 'agent_tool_registry.dart';
 import '../compass/decision_card_store.dart'; // [小葵 2026-11-03] 待決策卡三振落卡
+import '../compass/spirit_diagram_judge.dart'; // [第二刀 2026-11-27] 精靈提權畫圖表
 import 'context_store.dart' as context_store; // [Spike 002] CLM 形狀 context 管理
 import '../calibration_breaker.dart'; // [小葵 2026-10-14 M3] 校準熔斷
 import 'answer_confidence_scorer.dart'; // [T12-① D2 2026-10-17] answer_confidence 唯一寫者
+import '../provider_router.dart'; // [修智慧選模 2026-11-27] 工具軌道旗標
 
 /// Agent Loop 結果
 class AgentLoopResult {
@@ -117,7 +127,8 @@ abstract class AgentLoopLLMClient {
   /// 發送 messages 到 LLM，回傳純文字
   /// messages 格式：[{role: 'system'|'user'|'assistant', content: '...'}]
   /// content 可以是 String（純文字）或 List（multimodal，含 image_url）
-  Future<String> complete(List<Map<String, dynamic>> messages);
+  Future<String> complete(List<Map<String, dynamic>> messages,
+      {List<Map<String, dynamic>>? tools});
 
   /// [T12-⑥ 2026-10-17] 最近一次路由結果（雲端率儀表資料源）。
   /// 去 static：聊天與畫布兩個迴圈同時跑時，static 會被另一個迴圈
@@ -222,6 +233,68 @@ class AgentLoop {
   /// 設定時機：ChatController init / 切換夥伴時同步（同 onToolConfirmation 模式）。
   String? companionName;
 
+  /// [語言跟隨引擎 2026-11-28 Blue 令] 本輪回覆語言（run() 每次重設）。
+  /// null＝未表態（維持各 prompt 既有預設）。
+  String? _replyLanguage;
+
+  /// [lite 人格回歸 2026-12-03] 本輪夥伴人格全文（run() 每次重設，同
+  /// _replyLanguage 模式）。病歷：兩條 lite 路徑（dgxForceLite／K1 記憶命中）
+  /// 用 _buildLiteSystemPrompt 全量替換 system prompt，把夥伴人格整個丟掉
+  /// ——Blue 報案「小橋變客服腔」。null＝未帶人格（零回歸，行為不變）。
+  String? _companionPersona;
+
+  /// [lite 人格回歸 2026-12-03] lite prompt 的人格段產生器——兩條 lite 路徑
+  /// 共用。空/null＝回空字串（零注入零回歸）。超 800 字截短＋註記：
+  /// q38n 級小模型指令遵循上限約 1.5-2K chars，人格卡全塞會吃爆 lite 預算。
+  /// 共視須知段與 AgentLoopPromptBuilder 全裝路徑同源（L599-605 寫法）。
+  @visibleForTesting
+  static String litePersonaSection(String? companionPersona) {
+    final p = (companionPersona ?? '').trim();
+    if (p.isEmpty) return '';
+    final (body, note) =
+        p.length > 800 ? (p.substring(0, 800), '\n（人格卡已精簡）') : (p, '');
+    return '# 你的人格（覆蓋前述一切身份描述）\n$body$note\n\n'
+        '## 多 Agent 共視須知\n'
+        '這個對話可能有多位夥伴（Agent）共同參與：對話歷史中風格、口吻不同的發言'
+        '來自其他夥伴——不是你說的話，也不是你口誤或幻覺。'
+        '被問到名字時，回答你自己的名字。你可以參考前面夥伴的觀點繼續討論。\n';
+  }
+
+  /// [DGX 2026-12-04] 測試專用公開門——私有底線方法無法外部測。
+  @visibleForTesting
+  static bool looksLikeLeakedReasoningForTest(String s,
+      [String? userLanguageHint]) {
+    return _looksLikeLeakedReasoning(s, userLanguageHint: userLanguageHint);
+  }
+
+  /// 語言事實的單行版——給「替換式 prompt」路徑（lite/直通道）尾部補注入用。
+  /// 完整事實段（# 標題版）由 AgentLoopPromptBuilder 動態區負責。
+  String get _languageFactLine => switch (_replyLanguage) {
+        'en' => '本對話回覆語言=English：交付文字與內部獨白一律 English'
+            '（使用者下一則若換語言，系統會自動更新，即時跟隨）。',
+        'zh' => '本對話回覆語言=繁體中文：交付文字與內部獨白一律繁體中文'
+            '（使用者下一則若換語言，系統會自動更新，即時跟隨）。',
+        _ => '',
+      };
+
+  /// [語言跟隨引擎 2026-11-28] 攔截話術/內部提醒與回覆同語言（獨白同步）。
+  String _monologueFallbackText() => _replyLanguage == 'en'
+      ? 'That was my internal thinking, not an answer. Please ask again and I will respond properly.\n[[TASK_DONE]]'
+      : '剛剛那段是內部思考，不算回答。請再問一次，我重新回答。\n[[TASK_DONE]]';
+  // [假 wip 根治 2026-11-30 Blue 令] 卡住話術＝回合一的最終答案——
+  // 必須帶 [[TASK_DONE]] 收工標記，否則外層監考（sentinel）等標記
+  // 20 分鐘誤報 wip（18:51 病例：話術沒標記，任務其實早結束）。
+  String _stuckFallbackText() => _replyLanguage == 'en'
+      ? 'I found the data but got stuck organizing my reply (my thinking was not turned into plain language and was caught by the system). Please ask again, or rephrase.\n[[TASK_DONE]]'
+      : '我查到了資料，但這次整理回覆時卡住了（思考過程沒整理成人話就送出，被系統攔下）。請再問一次，或換個問法。\n[[TASK_DONE]]';
+  String get _regenNudgeText => _replyLanguage == 'en'
+      ? 'That last block was internal thinking, not a delivery. Based on the evidence you already gathered (tool results are still here), deliver your conclusion to the user in plain English now - do not restate what you plan to do, and do not mention system prompts, format examples, or other internal mechanics. Give the answer directly, ending with [[TASK_DONE]].'
+      : '〔系統提醒〕你剛才那段是內部思考，不是交付。基於你已查到的實據（工具結果都還在），現在用白話中文直接向使用者交付結論——不要複述你打算怎麼做、不要提 system prompt／格式範例／鐵律等內部機制。直接給答案，結尾 [[TASK_DONE]]。';
+  /// 終局過程回顧包裝語（clue 本身已本地化，見 MonologueGuard.extractClue）
+  String _processRecallWrap(List<String> clues) => _replyLanguage == 'en'
+      ? '\n\n(Process: ${clues.join('; ')} - details in the technical notes)'
+      : '\n\n（過程：${clues.join('、')}——細節見技術細節區）';
+
   /// [教練 Agent 2026-08-08] 教練模式——當前 run 的 turn 列表快照
   List<AgentLoopTurn> _currentTurns = [];
   List<AgentLoopTurn> get turnsForDebug => _currentTurns;
@@ -257,6 +330,13 @@ class AgentLoop {
     // lastTurnId(conversationId) 只回該對話最新一輪（多對話並行不再
     // 指錯輪：A 對話的糾正掛到 B 對話 turn 的病根）。
     String? conversationId,
+    // [語言跟隨引擎 2026-11-28 Blue 令] 本輪回覆語言（呼叫端已把「對話層
+    // 屬性＋本則訊息即時偵測」解析成最終值）。null＝未表態，走預設零回歸。
+    // lite/直通道兩條「替換式 prompt」路徑靠本參數補上語言事實段。
+    String? replyLanguage,
+    // [lite 人格回歸 2026-12-03] 本輪夥伴人格全文（ChatController 傳
+    // _activeCompanion?.systemPrompt）。null＝未帶人格，lite 路徑零回歸。
+    String? companionPersona,
   }) async {
     // [小葵 2026-09-21 收尾驗收] per-task 歸因 wrapper——
     // 不動內部多個 return 點，外層記帳：token 差額+時長+輪數。
@@ -266,6 +346,11 @@ class AgentLoop {
     final wallClockBefore = DateTime.now();
     // [T12-④] 本輪對話歸屬——存實例（appendTurn 落 conversation_id 用）
     _currentConversationId = conversationId;
+    // [語言跟隨引擎 2026-11-28] 本輪回覆語言存實例——lite/直通道等
+    // 「替換式 prompt」路徑由此補注入（同 _currentConversationId 模式）。
+    _replyLanguage = replyLanguage;
+    // [lite 人格回歸 2026-12-03] 本輪人格存實例——兩條 lite 呼叫點取用。
+    _companionPersona = companionPersona;
     // [小葵 2026-09-22 打鐵趁熱] 觀測——system prompt / user message 大小
     // 每輪可從 log 追蹤大戶（不需要時可移除）
     debugPrint('[AgentPerf] systemPrompt=${systemPrompt.length} chars, '
@@ -394,6 +479,20 @@ class AgentLoop {
             : userMessage,
         source: lastPerf.contextDigest,
       );
+      // [OPTIMIZE 乙3 2026-11-25] 遺憾支幹接線（體檢 2-A「孤島」）：
+      // 認知傷口＝「沒走對的路」，同一時刻順路記一筆未走分支進生命樹——
+      // dream_scheduler.unrevisitedBranches 的遺憾清單從此有源頭，
+      // 夢境重評（K5 重走沒走的路）不再空轉。fail-open 不擋主流程。
+      try {
+        LifeTreeStore.instance.addThoughtBranch(LifeTreeThoughtBranch(
+          ledgerId: lastPerf.id ?? 0,
+          thought: userMessage.length > 300
+              ? userMessage.substring(0, 300)
+              : userMessage,
+          whyNotTaken: '使用者糾正：上一輪任務走了岔路（認知傷口立案同步）',
+          createdAt: DateTime.now(),
+        ));
+      } catch (_) {}
       debugPrint('[AgentLoop] 認知傷口偵測：使用者糾正訊號 → 立案');
     } catch (_) {
       // fail-open：ledger 不可用時跳過（傷口少記一筆不擋任務）
@@ -574,8 +673,19 @@ class AgentLoop {
     final RegExp explicitToolRequest = RegExp(
         r'用.{0,24}工具|memory_write|generate_image|幫我寫入|幫我記住|存成信念|寫成 L4|寫入 L4|'
         r'幫我(建|刪|改|存|送|執行|跑|查一下|搜尋|開|關|截圖|生成|產生)|'
-        r'幫(我把|我將).{0,12}(寫|存|記|建|刪|改|加)');
+        r'幫(我把|我將).{0,12}(寫|存|記|建|刪|改|加)|'
+        // [DGX 2026-12-01 直通道誤路由] 病例：16:27「好啊，刷新一下，看看
+        // 現在最新的前三條」被判 chat 直通道（禁工具 prompt）→ 模型口頭
+        // 答應刷新後永遠不動。延續語境的行動請求（刷新/重抓/再看一次/
+        // 更新）本質是工具任務——口頭回應＝假成功。
+        r'(刷新|重抓|再抓|再查|再看一次|重新看|更新一下|查最新|看最新)');
     final hasToolRequest = explicitToolRequest.hasMatch(userMessage);
+    // [A案三層訊號 2026-11-27 Blue 令] 逐輪升級訊號——模式從牆降為傾向：
+    // 本輪訊息命中分析型意圖詞表（依賴/結構/架構/畫圖類）→ 本輪是「任務輪」，
+    // 即使 ChatMode=自由對話（且 K1 判 chat），也不走對話直通道，走完整裝備
+    // 主迴圈（查證 nudge＋畫圖指令＋工具全在）。無縫、不切模式、不污染下一輪。
+    // 模式只管語氣輕重（ChatModeService prompt 注入照舊），不管該不該查證。
+    final analysisTaskTurn = _analysisIntent.hasMatch(userMessage);
     // [聊天模式 B 線 2026-10-21 Blue 抓包] 模式參與分流——
     // 病例：工程開發模式打勾＋glm-5.3，工程任務卻被判 general_chat 直通道
     // （零工具），人格回「我是聊天用的不會改程式」。模式選了等於沒選。
@@ -587,7 +697,9 @@ class AgentLoop {
         !_lastK1Decision!.escalated &&
         _lastK1Decision!.label != K1Labels.directAction &&
         !hasToolRequest &&
-        !taskModeActive;
+        !taskModeActive &&
+        // [A案三層訊號] 逐輪升級：本輪命中分析意圖→任務輪，模式不擋道
+        !analysisTaskTurn;
     if (isChatMode && hasToolRequest) {
       debugPrint('[AgentLoop] 工具請求繞過直通道——走 agent loop（有工具）');
     }
@@ -628,8 +740,80 @@ class AgentLoop {
     // [聊天模式 B 線 2026-10-21] 工作模式禁輕裝——輕裝 prompt 會蓋掉整個
     // system prompt（含模式紀律）。模式是使用者明示的工作意圖，必須全裝。
     final modeBlocksLite = ChatModeService.instance.currentMode.id != 'chat';
+    // [Blue 令 2026-12-01 A 級衝刺] dgx 小模型強制輕裝——30K 全裝 prompt
+    // 會淹沒 q38n 的指令遵循。鐵證（16:10 評測離線重放）：同題同模型，
+    // 30K 全裝 prompt → 0/5 工具呼叫（三空回應兩宣告文字）；乾淨精簡
+    // prompt（~1.5K chars＋2 個相關工具＋格式範例）→ 5/5 完美工具呼叫。
+    // q38n 的指令遵循能力約 1.5K-2K chars——超過就崩。App 全裝 prompt
+    // 是為 gpt-5.4 級寫的，小模型需要一頁式操作卡。相容層在 client 端：
+    // 小模型給小說明書，大模型給大全集。
+    // [DGX 工程模式對策 2026-12-04 Blue 令] 例外修正：非 chat 模式
+    // （工程/除錯/研究…）原先「仍全裝」＝30K 淹沒 q38n（病例：工程模式
+    // 681 字 reasoning 洩漏、零工具）。正解＝模式紀律段（每模式僅
+    // ~500 字）併入 lite prompt——模式意圖保留、指令預算也守得住。
+    // 模式段放 prompt 尾部（離 user 訊息最近＝模型必讀位），與全裝路
+    // 的注入位置慣例一致。
+    final dgxForceLite = (await StorageService.getProvider() ?? '') == 'dgx';
+    List<Map<String, dynamic>>? _dgxNativeTools;
+    // [DGX 工程模式對策 2026-12-04] 模式紀律段（非 chat 模式才非空）
+    String modeDisciplineForLite = '';
+    if (ChatModeService.instance.currentMode.prompt case final p?
+        when p.isNotEmpty) {
+      modeDisciplineForLite =
+          '# 聊天模式紀律（使用者選定的「${ChatModeService.instance.currentMode.name}」模式，本輪適用）\n\n$p';
+    }
+    final modeAllowsLite = dgxForceLite; // 模式不再擋 lite——紀律段併入
+    if (dgxForceLite &&
+        modeAllowsLite &&
+        k1MemoryHit == false) {
+      // 非 K1 路徑也要輕裝：配備 topToolsFor(userMessage) 的相關工具
+      String? equipped;
+      try {
+        final toolSeek = toolRegistry.get('compass_toolseek');
+        if (toolSeek is CompassToolSeekTool) {
+          final kit = await toolSeek.topToolsFor(userMessage);
+          // [工具搜尋 shadow 2026-12-10 六站第六站] 精靈配備旁觀一行——
+          // topToolsFor 挑的 kit 語義上對不對無人驗過，T1 用得上＋
+          // T2 摻水兩題是非旁觀。純觀測零干預：不擋不換 kit（配備是
+          // agent_loop 的活，本站不搶只記帳）。fire-and-forget：
+          // unawaited，2 秒決定絕不進動線（shadowGuardrail 同款）。
+          // 省帳：服務端 turnId 防重（刀③重配的第二輪不雙記）、
+          // kit 空零落帳、T1是×T2否零落帳。落帳
+          // tool_name=tool_search_shadow。
+          unawaited(LogprobDecisionService.instance.shadowToolSearch(
+            userAsk: userMessage,
+            pickedToolNames: kit.map((t) => t.name).toList(),
+            turnId: _currentTurnId,
+          ));
+          // [DGX 2026-12-01 原生工具協議] 同一組工具轉 OpenAI schema
+          // 送 vLLM（qwen3_xml parser 全程接管 tool call 生命週期）
+          _dgxNativeTools = _buildNativeToolSchema(kit);
+          if (kit.isNotEmpty) {
+            final buf = StringBuffer('# 本次任務配備（精靈依任務挑選）\n');
+            for (final t in kit) {
+              buf.writeln(t.toFullDescription());
+            }
+            buf.writeln('沒有需要的工具就別用；配備外的需求說「〔需要工具〕」。');
+            equipped = buf.toString();
+          }
+        }
+      } catch (e) {
+        debugPrint('[AgentLoop] dgx 輕裝配備失敗（fail-open 全裝）: $e');
+      }
+      if (equipped != null) {
+        // [lite 人格回歸 2026-12-03] 帶上本輪夥伴人格（run() 存入的實例欄）
+        effectiveSystemPrompt =
+            _buildLiteSystemPrompt(equipped, companionPersona: _companionPersona, modeDiscipline: modeDisciplineForLite);
+        isLiteEligible = true;
+        debugPrint('[AgentLoop] dgx 強制輕裝——system prompt '
+            '${systemPrompt.length}→${effectiveSystemPrompt.length} chars'
+            '（30K 全裝會淹沒 q38n 指令遵循）');
+      }
+    }
     if (k1MemoryHit &&
-        !modeBlocksLite &&
+        // [DGX 工程模式對策 2026-12-04] K1 lite 路同步放行——模式紀律段
+        // 已併入 lite prompt，模式意圖保留，不再需要全裝擋 lite。
+        !modeBlocksLite || dgxForceLite &&
         _lastK1Decision != null &&
         _lastK1Decision!.needMemory &&
         !_lastK1Decision!.escalated &&
@@ -642,6 +826,12 @@ class AgentLoop {
         final toolSeek = toolRegistry.get('compass_toolseek');
         if (toolSeek is CompassToolSeekTool) {
           final kit = await toolSeek.topToolsFor(userMessage);
+          // [DGX 2026-12-01 原生工具協議] K1 記憶路徑也建 schema——vLLM
+          // qwen3_xml 下文字協議會被攔截，原生 tools 才能通（病例 17:01：
+          // K1 命中 → lite prompt 有了但 tools 沒帶 → 空回應）。
+          if (dgxForceLite) {
+            _dgxNativeTools = _buildNativeToolSchema(kit);
+          }
           if (kit.isNotEmpty) {
             final buf = StringBuffer('# 本次任務配備（精靈依任務挑選）\n');
             for (final t in kit) {
@@ -655,7 +845,9 @@ class AgentLoop {
         debugPrint('[AgentLoop] 精靈配備失敗（fail-open 全裝）: $e');
       }
       if (equipped != null) {
-        effectiveSystemPrompt = _buildLiteSystemPrompt(equipped);
+        // [lite 人格回歸 2026-12-03] K1 記憶路同樣帶上夥伴人格
+        effectiveSystemPrompt =
+            _buildLiteSystemPrompt(equipped, companionPersona: _companionPersona, modeDiscipline: modeDisciplineForLite);
         isLiteEligible = true;
         debugPrint('[AgentLoop] 輕裝路徑生效（K1='
             '${_lastK1Decision!.label} conf='
@@ -670,11 +862,22 @@ class AgentLoop {
     // 語意（藍圖三路輸出：CAN_ANSWER / NEED_4B / NEED_CLOUD）。
     if (_lastK1Decision != null &&
         !CalibrationBreaker.instance.allows(_lastK1Decision!.confidence)) {
-      isLiteEligible = false;
-      effectiveSystemPrompt = systemPrompt; // 回全裝
-      debugPrint('[Breaker] 🚫 信心區 '
-          '${_lastK1Decision!.confidence.toStringAsFixed(1)} 熔斷中'
-          '——輕裝否決，升級全裝（NEED_4B 語意）');
+      if (dgxForceLite) {
+        // [刀①收口 2026-12-04] dgx 上「熔斷回全裝」＝把 31K 淹死當升級——
+        // q38n 吃不下全裝（12-01 鐵證 0/5 工具呼叫）。dgx 版升級＝
+        // 輕裝照用＋信心不足標記（要求更謹慎、多查工具再答）。
+        effectiveSystemPrompt =
+            '$effectiveSystemPrompt\n\n---\n\n# 信心不足提示（NEED_4B）\n'
+            '本題你剛才的信心不足。回答前先呼叫配備內工具查證再下結論；'
+            '查不到就誠實說不確定，禁止猜測。';
+        debugPrint('[Breaker] 🚫 信心區熔斷——dgx 輕裝保留＋NEED_4B 標記注入');
+      } else {
+        isLiteEligible = false;
+        effectiveSystemPrompt = systemPrompt; // 回全裝
+        debugPrint('[Breaker] 🚫 信心區 '
+            '${_lastK1Decision!.confidence.toStringAsFixed(1)} 熔斷中'
+            '——輕裝否決，升級全裝（NEED_4B 語意）');
+      }
     }
 
     // [小葵 2026-10-01 Blue 令] 對話模式宣告——附在 prompt 尾部（近因效應）。
@@ -692,6 +895,36 @@ class AgentLoop {
           '聊天本身就是完成。';
     }
 
+    // ── [第二刀 2026-11-27 Blue 拍板] 羅盤精靈提權畫圖表工具 ────────
+    // 決策權從「agent 自己判斷何時該畫圖」移交羅盤精靈：本輪 userMessage
+    // 交精靈做視覺結構性判定（本地確定性詞表，邏輯全收 spirit_diagram_judge.dart）。
+    // 命中 → 畫圖表工具卡提權：canvas_add_diagram 完整用法＋醒目 promptHint
+    // 注入 system prompt 尾（toolRegistry.toPromptSection 的分層說明書只有一行
+    // 簡介，提權=補上完整參數說明，讓模型知道怎麼用）。
+    // 寬鬆判定是設計意圖——比 _analysisIntent 詞表寬（精靈當觸發鏈單一真相源，
+    // 詞表退居 fail-open 後備）。精靈判定自身 try/catch 回未命中＝照舊走詞表。
+    final spiritDiagramVerdict = SpiritDiagramJudge.judge(userMessage);
+    if (spiritDiagramVerdict.shouldDraw) {
+      // 輕裝 prompt 工具清單沒有 canvas_add_diagram——提權需要工具在場。
+      // [刀①收口 2026-12-04] dgx 上不回全裝（31K 淹死 q38n）——改「輕裝＋
+      // 圖表工具卡直接補進配備」，工具在場性與輕量預算同時成立。
+      if (isLiteEligible && !dgxForceLite) {
+        effectiveSystemPrompt = systemPrompt;
+        isLiteEligible = false;
+        debugPrint('[AgentLoop] 🧭 精靈提權畫圖表——輕裝否決回全裝'
+            '（canvas_add_diagram 必須在場）');
+      }
+      final diagramTool = toolRegistry.get('canvas_add_diagram');
+      final toolLine = diagramTool != null
+          ? '\n${diagramTool.toFullDescription()}'
+          : '';
+      effectiveSystemPrompt =
+          '$effectiveSystemPrompt${spiritDiagramVerdict.promptHint}$toolLine';
+      debugPrint('[AgentLoop] 🧭 精靈判定：本輪適合畫圖表——工具卡提權'
+          '＋promptHint 注入（${(spiritDiagramVerdict.promptHint ?? "").length}'
+          '字+工具說明 ${toolLine.length} 字）');
+    }
+
     // [2026-07-19] 連續截圖計數器——防止 GLM-4.6v 陷入截圖迴圈
     int consecutiveScreenshots = 0;
         // [T10④ 2026-10-17] 連續 timeout 計數——timeout 無限 continue 會在
@@ -701,9 +934,21 @@ class AgentLoop {
     // [教練 Agent 2026-08-16] 截斷重試計數——連續截斷 3 次就放棄（避免無限循環）
     int consecutiveTruncations = 0;
     int statedIntentNudges = 0; // [小葵 09-15] 說了不做 nudge 計數
+    // [修智慧選模 2026-11-27] 格式崩潰計數——模型想呼叫工具但格式解不出
+    // （無 tool-call 能力的本地模型病例）。本地從嚴：短重試即誠實收場
+    // （A案止血 v2 後雲端模型放寬且文案改誠實版）——寧紅字不假成功，
+    // 不讓模型自我猜格式死循環。
+    int consecutiveFormatFailures = 0;
     // [小葵 2026-10-01] 連續空回應計數——本地模型 context 溢出時 content 為空，
-    // 曾被當「自主結束」+ nudge 迴圈空轉 30+ 次呼叫 50K tokens。
+    // 曾被當「自主結束」+ nudge 迴圈空轉 30+ 呼叫 50K tokens。
     int consecutiveEmptyReplies = 0;
+    // [獨白洩漏根治 2026-11-28 Blue 令] 獨白退回重生成計數——上限 1 次，
+    // 用盡後在終局出口剝除獨白段，不硬凹不空轉。
+    int monologueRegens = 0;
+    // [思考節奏 2026-11-28 Blue 令] 本輪獨白線索收集——每次攔截抽一句
+    // 中文動作線索（MonologueGuard.extractClue）：即時走 stageDetail
+    // 狀態列廣播，終局匯成一行白話回顧附在交付回覆尾。
+    final monologueClues = <String>[];
 
     // [2026-07-19] 通用循環防護——連續相同工具呼叫計數器
     // 任何工具連續呼叫 >= 5 次注入 nudge，>= 10 次強制結束
@@ -743,6 +988,9 @@ class AgentLoop {
     // nudge、無驗收格式。配方＝今晚裸奔實驗（極簡 prompt＋短回覆）。
     if (isChatMode) {
       stopwatch.stop();
+      // [修智慧選模 2026-11-27] 純聊天軌旗標——直通道零工具，本地模型
+      // 合法（本地優先不變）。主迴圈前會翻回 true。
+      ProviderRouter.instance.requireToolCapable = false;
       try {
         onStage?.call('thinking');
         final chatPrompt = await _buildChatBypassPrompt();
@@ -755,17 +1003,35 @@ class AgentLoop {
         // [T12-⑥ 2026-10-17] 直通道加 timeout——原本裸 await，雲端 hang
         // 時對話輪直接凍死（Fable 親驗 :694；T10④ 的 3 次上限只管主
         // 迴圈）。超時走 catch 回退 agent loop（有完整 timeout 防護）。
+        // [Blue 令 2026-11-27] 雲端總時長預算對齊 Hermes 設定：
+        // Hermes 對單次 LLM request 的 timeout＝1800s（run_agent.py
+        // _resolved_api_call_timeout，HERMES_API_TIMEOUT 預設；本機
+        // config.yaml 無 providers.*.request_timeout_seconds 覆寫）。
+        // 串流 idle 偵測（api_service streamTimeout 90s＝Hermes
+        // stale-stream 90s）另管「死連線」，兩者分工不重疊。
         final chatTimeout =
             (await StorageService.getProvider() ?? '') == 'local'
                 ? const Duration(seconds: 300)
-                : const Duration(seconds: 90);
+                : const Duration(seconds: 1800);
         final reply = await llmClient.complete(chatMessages).timeout(
               chatTimeout,
               onTimeout: () =>
                   throw TimeoutException('直通道 ${chatTimeout.inSeconds}s 超時'),
             );
         consecutiveTimeouts = 0; // [T10④] 成功回應——重置連續 timeout 計數
-        final clean = _stripTaskDoneArtifacts(reply);
+        var clean = _stripTaskDoneArtifacts(reply);
+        // [獨白洩漏根治 2026-11-28] 直通道出口同閘——命中獨白→剝除，
+        // 剝光→誠實話術（直通道無工具實據可重生成，不硬凹）。
+        if (MonologueGuard.looksLikeMonologue(clean)) {
+          final stripped = MonologueGuard.stripMonologue(clean);
+          debugPrint('[AgentLoop] 🧠 直通道獨白閘——'
+              '（${clean.length}→${stripped.length} chars）');
+          // [思考節奏 2026-11-28 Blue 令] 攔截不靜默——抽一句中文動作線索
+          // 走 stageDetail 狀態列（使用者看到「在組織回覆內容」而非獨白全文）。
+          final clue = MonologueGuard.extractClue(clean, language: _replyLanguage);
+          if (clue != null) onStage?.call('thinking', detail: clue);
+          clean = stripped.isEmpty ? _monologueFallbackText() : stripped;
+        }
         // [T11②] 直通道也補記路由（儀表不分通道）
         // [T12-⑥] 去 static——讀本迴圈自己的 client instance
     try {
@@ -787,9 +1053,72 @@ class AgentLoop {
           usedChatBypass: true,
         );
       } catch (e) {
+        // [強制結束刀 2026-12-03] 直通道被掐斷＝取消，不回退主迴圈
+        // （回退＝停止鍵按了幽靈輪換條路繼續跑，永遠停不下來）。
+        if (e is DioException && e.type == DioExceptionType.cancel) {
+          debugPrint('[AgentLoop] ⛔ 直通道被強制結束，整輪取消');
+          stopwatch.stop();
+          return AgentLoopResult(
+            reply: _buildCancelledReply(const []),
+            turns: const [],
+            hitTurnLimit: false,
+            cancelled: true,
+            elapsed: stopwatch.elapsed,
+          );
+        }
         debugPrint('[AgentLoop] 對話直通道失敗，回退 agent loop: $e');
         stopwatch.start();
       }
+    }
+
+    // [修智慧選模 2026-11-27] 工具軌道旗標開閘——能走到主迴圈＝需要工具
+    // 呼叫的軌道（對話直通道已在上方短路返回）。LLM client 讀此旗標把
+    // 本地非白名單模型踢出候選（防 flutter_gemma 格式崩潰死循環）。
+    // 純聊天軌（isChatMode 直通道）在上面已設 false，本地優先不變。
+    ProviderRouter.instance.requireToolCapable = true;
+
+    // ── [A案 2026-11-27 Blue 令／三層訊號升級 2026-11-27] 分析任務強制查證旗標 ──
+    // 病例（event_ledger row 380＋13:03 病例）：「分析記憶系統的依賴關係」走雲端
+    // glm-5.3 零工具呼叫，用心跳注入的狀態摘要「感覺」作答——K1 判
+    // need_memory_lookup 卻沒真去查，畫圖本能（建議式措辭）也沒觸發。
+    // Blue 拍板：「已經叫他分析了，出來的答案當然是要查證過的」——
+    // 誠實標籤（evidenceGrade=推測）不是不查證的護身符。
+    // [三層訊號] 去模式牆：原判定帶 `!isChatMode`——自由對話模式下 K1 判
+    // need_memory_lookup 也不生效（模式當牆挡住查證令）。現改為模式只管語氣
+    // 輕重（ChatModeService prompt 照舊注入），不管該不該查證。能走到此處＝
+    // 已在主迴圈（直通道已在上方短路），判定只看訊號本身：
+    // 本輪命中分析意圖詞表（逐輪升級 analysisTaskTurn）或 K1=need_memory_lookup
+    // → 全 loop 零工具呼叫時不收工，注入查證 nudge（見下方「分析查證 nudge」塊）。
+    // [整合回歸修復 2026-11-27] K1 條件移除——K1 對閒聊常誤判
+    // need_memory_lookup（T10④-2 病例：'講個笑話'被誤判→查證 nudge 逼 5 輪
+    // 空轉，把 timeout 測試腳本燒完）。K1 是「需要記憶的聊天」訊號（刀A
+    // 2026-10-17 病例史：早安/我好累全被判 need_memory_lookup），不是「分析
+    // 任務」訊號。查證令只認明確任務訊號=分析詞表（analysisTaskTurn）；
+    // K1 條件是 13:03 病例的次要路徑（當時訊息也命中詞表），移除後主路徑
+    // 詞表仍全覆蓋，且閒聊零誤觸（Blue 令：平常聊天不能被硬來）。
+    final analysisVerifyRequired = analysisTaskTurn;
+    int analysisVerifyNudges = 0; // 查證 nudge 計數（上限 5，照續跑 nudge 規矩）
+    // [格式雙修 刀2 2026-11-27 Blue 令] 畫圖收尾令計數——分析任務已查到實據
+    // （turns 有工具成功）但收工時無任何畫圖呼叫且回覆不含 Mermaid → 注入
+    // 一次收尾 nudge（上限 2，用盡放行不硬凹）。與 analysisVerifyNudges 分立：
+    // 查證 nudge 管「零工具不收工」，畫圖收尾令管「有實據但沒出圖」——互斥觸發。
+    int drawingNudges = 0;
+    const drawingNudgeCap = 2;
+    // [intent-ack 2026-12-05 Blue 令] 意圖句續跑閘門——計數（規格 §二：單回合
+    // 上限 2 次，防無限迴圈）＋設定讀取（三態字串預設 true，Blue 已拍板全開）。
+    // 偵測契約與 Hermes 端 agent_runtime_helpers.py 同規格：宣告了動作
+    // （future-ack＋動作動詞）卻零工具呼叫就收尾＝把推進責任轉嫁使用者，
+    // 注入合成 nudge 續跑（_synthetic 標記，不落檔不進長期記憶不上 UI）。
+    int intentAckNudges = 0;
+    final intentAckGateEnabled =
+        await StorageService.isIntentAckContinuationEnabled();
+    if (analysisTaskTurn) {
+      debugPrint('[AgentLoop] ⬆️ 逐輪升級：本輪命中分析意圖——即使自由對話模式'
+          '也走完整裝備（查證令＋畫圖指令＋工具）');
+    }
+    if (analysisVerifyRequired) {
+      debugPrint('[AgentLoop] 分析查證令生效（K1='
+          '${_lastK1Decision?.label ?? 'null'}）——零工具不收工');
     }
 
     for (int turn = 0; turn < effectiveMax; turn++) {
@@ -842,6 +1171,10 @@ class AgentLoop {
         final middle = messages.sublist(2, messages.length - 8);
         final summaryParts = <String>[];
         for (final m in middle) {
+          // [intent-ack 2026-12-05] 合成 nudge 不進長期記憶——CLM 封存
+          // 跳過 _synthetic 訊息（不 archive、不留摘要行。規格鐵則：
+          // 不進 conversations.json、不進 ContextStore、不上 UI）。
+          if (IntentAckGate.isSynthetic(m)) continue;
           final content = m['content'];
           String text = '';
           if (content is String) {
@@ -908,13 +1241,16 @@ class AgentLoop {
         // [小葵 2026-10-01 Blue 令] 本地放寬 300s——12B 一輪實測 88s+
         // （prompt 15s + 生成 73s@8.6t/s），90s 必超時 → 空轉循環。
         // 與 _doStreamRequest 的 streamTimeout 同步放寬。
+        // [Blue 令 2026-11-27] 雲端對齊 Hermes 1800s（run_agent.py
+        // _resolved_api_call_timeout default）。串流 idle 90s 由
+        // api_service streamTimeout 把關，此處只管總時長上限。
         final llmTimeout =
             (await StorageService.getProvider() ?? '') == 'local'
                 ? const Duration(seconds: 300)
-                : const Duration(seconds: 90);
+                : const Duration(seconds: 1800);
         
         llmOutput = await llmClient
-            .complete(messages)
+            .complete(messages, tools: _dgxNativeTools)
             .timeout(
               llmTimeout,
               onTimeout: () {
@@ -971,6 +1307,20 @@ class AgentLoop {
         continue;
       } catch (e) {
         hintTimer.cancel();
+        // [強制結束刀 2026-12-03 Blue 令] 主動掐斷＝取消收場，不是錯誤——
+        // abortActiveTurn() 掐斷 stream 會以 DioException(cancel) 到此，
+        // 走取消語意（保留已做過的工作），不潑「發生了問題」紅字。
+        if (e is DioException && e.type == DioExceptionType.cancel) {
+          debugPrint('[AgentLoop] ⛔ 本輪被強制結束（使用者停止/看門狗掐斷）');
+          stopwatch.stop();
+          return AgentLoopResult(
+            reply: _buildCancelledReply(turns),
+            turns: turns,
+            hitTurnLimit: false,
+            cancelled: true,
+            elapsed: stopwatch.elapsed,
+          );
+        }
         // 其他 LLM 錯誤 = 直接結束，回報錯誤
         onStage?.call('error', detail: 'LLM 呼叫失敗：$e');
         debugPrint('[AgentLoop] LLM 呼叫失敗: $e');
@@ -1025,13 +1375,36 @@ class AgentLoop {
       // 回了 2700 字的英文推理過程給使用者）。特徵：開頭是思考筆記格式。
       // 藥方：從回覆中抽取 <think> 之後的最後一段「人話」——本地模型的
       // thinking 末端通常已含成品回答；抽不到就誠實報錯。
+      // [DGX 2026-12-04] 帶上使用者語言提示——replyLanguage 在 run() 參數裡
+      // （存實例欄位），中文使用者遇到零 CJK 的英文自言自語＝錯配強信號。
+      // [存量測試修復 2026-12-16] markers 命中先過獨白偵測——16cf740a 的
+      // 洩漏詞表（Hmm,/Let me）與 MonologueGuard 病例特徵重疊，把獨白
+      // 搶先換成誠實報錯文字，11-28 獨白閘（退回重生成→剝除→線索廣播）
+      // 整條鏈被短路。獨白輪讓下方獨白閘自己處理；thinkOpen（真
+      // <think> tag 洩漏）不受此豁免影響。
       final thinkOpen = llmOutput.indexOf('<think>');
-      if (thinkOpen >= 0 || _looksLikeLeakedReasoning(llmOutput)) {
+      final userLangHint = (_replyLanguage == 'en') ? 'en' : 'zh';
+      final isMonologueText = MonologueGuard.looksLikeMonologue(
+          AgentToolCallParser.extractText(llmOutput));
+      if (thinkOpen >= 0 ||
+          (!isMonologueText &&
+              _looksLikeLeakedReasoning(llmOutput,
+                  userLanguageHint: userLangHint))) {
         final recovered = _recoverReplyFromLeakedReasoning(llmOutput);
         if (recovered != null && recovered.isNotEmpty) {
           debugPrint('[AgentLoop] reasoning 洩漏——已抽回成品回答'
               '（${recovered.length} chars）');
           llmOutput = recovered;
+        } else {
+          // [DGX 2026-12-04] 救不回也不許原文直出——681 字英文自言自語
+          // 對使用者是垃圾（病例實錄）。誠實短句收場＋log 留證。
+          debugPrint('[AgentLoop] reasoning 洩漏救回失敗'
+              '（原文 ${llmOutput.length} chars 已攔截）');
+          llmOutput = (userLangHint == 'en')
+              ? 'This turn had abnormal model output (internal reasoning '
+                'leaked). It was blocked automatically. Please restate the task.'
+              : '這輪模型輸出異常（思考過程外洩），已自動攔截。'
+                '請再說一次任務，我會重新開始。';
         }
       }
 
@@ -1051,7 +1424,21 @@ class AgentLoop {
         consecutiveTruncations++;
         if (consecutiveTruncations >= 3) {
           debugPrint('[AgentLoop] 連續 3 次截斷，放棄重試並回報');
-          final replyText = AgentToolCallParser.extractText(llmOutput);
+          var replyText = AgentToolCallParser.extractText(llmOutput);
+          // [獨白洩漏 M1-2 病例 2026-11-28 21:52] 放棄分支曾直送原文出站
+          // ——截斷現場的倖存文字常是英文過程獨白（"Hmm — params guess
+          // ..."），繞過了下方收工輪的獨白閘。此分支同閘：命中→剝除，
+          // 剝光→誠實話術（放棄分支無法重生成，不硬凹）。
+          if (replyText.isNotEmpty &&
+              MonologueGuard.looksLikeMonologue(replyText)) {
+            final stripped = MonologueGuard.stripMonologue(replyText);
+            debugPrint('[AgentLoop] 🧠 截斷放棄分支獨白閘——'
+                '（${replyText.length}→${stripped.length} chars）');
+            final clue =
+                MonologueGuard.extractClue(replyText, language: _replyLanguage);
+            if (clue != null) onStage?.call('thinking', detail: clue);
+            replyText = stripped.isEmpty ? _monologueFallbackText() : stripped;
+          }
           return AgentLoopResult(
             reply: replyText.isEmpty
                 ? '抱歉，我的輸出連續被截斷，無法完成任務。請再試一次。'
@@ -1076,6 +1463,140 @@ class AgentLoop {
       }
       // [教練 Agent 2026-08-16] 成功解析到完整 tool call → 重置截斷計數
       if (toolCalls.isNotEmpty) consecutiveTruncations = 0;
+
+      // ── [修智慧選模 2026-11-27 防呆刀／A案止血 v2 2026-11-27] ──
+      // 病例一（Blue 抓包）：無 tool-call 能力的本地模型輸出殘缺
+      // compass_read 文字——意圖明顯是呼叫工具但格式解不出＝物理牆，
+      // 從嚴：連續 2 次即誠實報錯（判斷不變，不讓模型自我猜格式死循環）。
+      // 病例二（Blue 15:35 抓包第三病例）：雲端 glm-5.3 思考模式下
+      // content 只有散文提到工具名、沒打精確標記——這是「一時沒學會
+      // prompt-based 格式」不是能力問題，舊行為連續 2 次就判死刑（斷言
+      // 模型不支援＝對正常雲端模型的誤診）。
+      // 止血（Blue 拍板 A案）：雲端模型重試上限放寬 2→4，且第 2 次起
+      // nudge 升級——附完整工具清單＋兩個逐字可抄的 few-shot 範例
+      // （結構逐字複製、只換內容）。報錯文案一律改誠實版，不再斷言能力。
+      if (toolCalls.isEmpty &&
+          !truncated &&
+          !isChatMode &&
+          AgentToolCallParser.hasMalformedToolCallIntent(llmOutput)) {
+        consecutiveFormatFailures++;
+        final isCloudRoute = await _formatCrashRouteIsCloud(llmClient);
+        // [Blue 令 2026-12-01 A 級衝刺] dgx 家庭比照雲端 4 次＋從第 1 次失敗
+        // 就上 few-shot。病例（15:51 評測）：q38n 單次工具呼叫成功率 ~33%
+        // （同 payload 三抽一中）——舊本地上限 2 等於直接判死。能力已被
+        // 鐵證證實（教科書 tool call），是取樣不穩不是能力牆，重試額度
+        // 必須給足。雲端維持 4；純 local（18789 輕量）維持 2。
+        final routeProvider = await StorageService.getProvider() ?? '';
+        final isDgx = routeProvider == 'dgx';
+        final formatFailLimit = (isCloudRoute || isDgx) ? 4 : 2;
+        if (consecutiveFormatFailures >= formatFailLimit) {
+          debugPrint('[AgentLoop] 連續 $consecutiveFormatFailures 次工具呼叫'
+              '格式崩潰（雲端=$isCloudRoute，上限 $formatFailLimit）——'
+              '誠實報錯收場（不讓模型自我猜格式死循環）');
+          onStage?.call('error', detail: '模型未能正確輸出工具呼叫格式');
+          stopwatch.stop();
+          // [UI 誠實顯示 2026-11-27] 文案禁斷言模型不支援——
+          // 雲端模型多數是一時未遵循格式，斷言不可支援是誤診。
+          return AgentLoopResult(
+            reply: '模型未能正確輸出工具呼叫格式（已重試 $consecutiveFormatFailures 次）。'
+                '${isCloudRoute ? '可能是模型一時未遵循格式——請再試一次，或到模型頁換其他模型。' : '這個本地模型目前無法遵循工具呼叫格式——請到模型頁切換到其他模型（雲端 API 或已驗證支援工具呼叫的模型）再試一次。'}',
+            turns: turns,
+            hitTurnLimit: false,
+            cancelled: false,
+            elapsed: stopwatch.elapsed,
+          );
+        }
+        debugPrint('[AgentLoop] 偵測到工具呼叫格式崩潰（第 '
+            '$consecutiveFormatFailures 次，雲端=$isCloudRoute），'
+            '注入重試提示'
+            '${isCloudRoute && consecutiveFormatFailures >= 2 ? '（升級版：工具清單+few-shot）' : ''}');
+        onStage?.call('retry', detail: '工具呼叫格式錯誤，附精確範例重試...');
+        messages.add({'role': 'assistant', 'content': llmOutput});
+        messages.add({
+          'role': 'user',
+          'content': ((isCloudRoute && consecutiveFormatFailures >= 2) || isDgx)
+              ? _buildFormatFewShotNudge(consecutiveFormatFailures)
+              : '〔系統提醒〕你剛才嘗試呼叫工具，但格式不完整無法解析。'
+                  '工具呼叫的唯一精確格式（逐字照抄結構，尖括號與底線都要對）：\n'
+                  '<<<tool_call>>>{"name":"工具名稱","args":{"參數名":"參數值"}}<<<tool_call_end>>>\n'
+                  '例如：\n'
+                  '<<<tool_call>>>{"name":"compass_read","args":{"topic":"記憶系統"}}<<<tool_call_end>>>\n'
+                  '請現在用這個格式重新輸出你要的工具呼叫。'
+                  '如果你無法輸出這個格式，直接回覆「〔無法呼叫工具〕」四個字，'
+                  '不要輸出半截的工具名或 JSON。〕',
+        });
+        continue;
+      }
+      // 本輪無格式崩潰訊號 → 重置計數（間歇性崩潰不累積誤判）
+      consecutiveFormatFailures = 0;
+
+      // ── [獨白洩漏根治 2026-11-28 Blue 令] 引擎級獨白偵測 ──────────────
+      // 病例（2026-11-28 09:43 開光 Q1）：「畫一張圖給我看：記憶系統跟
+      // 羅盤之間是怎麼互相依賴的」——查證做對（compass_read、grade=2），
+      // 但最終 assistant 泡泡是純英文內部獨白（Hmm, looking at the format
+      // examples... I'll emit it... matches the 鐵律 example format...）。
+      // 模型把 thinking 混進 content 出站（非 reasoning fallback 路徑）。
+      // 規則：無 tool call 收工意圖的回覆命中獨白偵測 →
+      //   ① 未達上限（1 次）→ 注入退回重生成 nudge（actionTrail 保留在
+      //      turns 裡，工具成果不丟）。
+      //   ② 重生成後再命中 → 剝除獨白段只留交付句；剝光→誠實報錯。
+      // 僅偵測「過程自語」組合特徵（見 MonologueGuard），正常中文/英文
+      // 交付句不誤殺。有 tool call 的獨白不攔——那是模型在邊想邊做，
+      // 獨白段不會進最終回覆（extractText 只取收工輪）。
+      if (toolCalls.isEmpty &&
+          !llmOutput.contains('[[TASK_DONE]]') &&
+          MonologueGuard.looksLikeMonologue(
+              AgentToolCallParser.extractText(llmOutput))) {
+        if (monologueRegens < 1 && turn < effectiveMax - 1) {
+          monologueRegens++;
+          debugPrint('[AgentLoop] 🧠 獨白洩漏攔截——退回重生成（1/1）');
+          // [思考節奏 2026-11-28 Blue 令] 攔截即廣播線索：抽出來的動作
+          // 短句直接頂替狀態列 detail（Hermes 分寸：一句話，不是獨白全文）；
+          // 線索同時記入本輪清單，終局匯成一行回顧。
+          final clue = MonologueGuard.extractClue(
+              AgentToolCallParser.extractText(llmOutput),
+              language: _replyLanguage);
+          if (clue != null && !monologueClues.contains(clue)) {
+            monologueClues.add(clue);
+          }
+          onStage?.call('retry',
+              detail: clue != null
+                  ? '$clue（重新整理中）'
+                  : '偵測到內部思考未剝除，重新交付...');
+          messages.add({'role': 'assistant', 'content': llmOutput});
+          messages.add({
+            'role': 'user',
+            // [語言跟隨引擎 2026-11-28] 內部提醒與回覆同語言
+            'content': _regenNudgeText,
+          });
+          continue;
+        }
+        // 重生成用盡仍獨白 → 剝除獨白段只留交付句
+        final extracted = AgentToolCallParser.extractText(llmOutput);
+        final stripped = MonologueGuard.stripMonologue(extracted);
+        debugPrint('[AgentLoop] 🧠 獨白重生成用盡——剝除獨白段'
+            '（${extracted.length}→${stripped.length} chars）');
+        // [思考節奏 2026-11-28 Blue 令] 剝除出口同樣留線索（不靜默吞掉）
+        final stripClue = MonologueGuard.extractClue(extracted, language: _replyLanguage);
+        if (stripClue != null && !monologueClues.contains(stripClue)) {
+          monologueClues.add(stripClue);
+          onStage?.call('thinking', detail: stripClue);
+        }
+        if (stripped.isEmpty) {
+          stopwatch.stop();
+          return AgentLoopResult(
+            reply: _stuckFallbackText(),
+            turns: turns,
+            hitTurnLimit: false,
+            cancelled: false,
+            elapsed: stopwatch.elapsed,
+          );
+        }
+        // 剝除成功 → 以剝後文字繼續走收工流程（覆寫 reply 來源）
+        llmOutput = stripped;
+      } else {
+        monologueRegens = 0; // 本輪非獨白 → 重置（獨白輪不得重置防乒乓）
+      }
 
       // ── [小葵 2026-09-16 Blue 令] 結構性續跑——取代詞表式「說了不做」防護。 ──
       // 病例史：詞表（先看/再動手/找…）永遠追不完新句式；nudge 2 次太少；
@@ -1121,26 +1642,243 @@ class AgentLoop {
       statedIntentNudges = 0; // 有行動或明確收工都重置
 
       // 沒有 tool call = LLM 自主結束（Hermes 模式——信任 LLM 判斷）
+      // [A案 2026-11-27 Blue 令] 分析查證 nudge——例外：分析型任務零實據
+      // 不收工。病例 row 380：「分析記憶系統的依賴關係」模型嘴上聊聊（甚至
+      // 打 [[TASK_DONE]] 正規收工）但整輪 loop 零工具呼叫。K1 都判了
+      // need_memory_lookup（要查）卻沒查＝不合格回覆。注入查證 nudge
+      // （措辭點名「判了要查卻沒查」，比通用續跑 nudge 更精準）。
+      // 上限 5 次照續跑 nudge 規矩；用盡仍零工具→放行收工，讓
+      // evidenceGrade 誠實標籤顯示（最後一道誠實線，非護身符）。
+      if (toolCalls.isEmpty &&
+          analysisVerifyRequired &&
+          analysisVerifyNudges < 5 &&
+          turn < effectiveMax - 1 &&
+          turns.every((t) => t.toolCall == null)) {
+        analysisVerifyNudges++;
+        debugPrint('[AgentLoop] 分析查證 nudge（第 $analysisVerifyNudges/5 次）'
+            '——分析任務全 loop 零工具呼叫，不收工');
+        messages.add({'role': 'assistant', 'content': llmOutput});
+        final urgent = analysisVerifyNudges >= 3;
+        messages.add({
+          'role': 'user',
+          'content': urgent
+              ? '〔最後提醒〕這是第 $analysisVerifyNudges 次：分析任務、零工具呼叫。'
+                  '再這樣下去本輪直接收工，你的答案會被標上「憑印象推測」——'
+                  '使用者看得出來你沒查過。現在只剩兩條路：① 立刻呼叫一個查證工具'
+                  '（memory_search / context_recall / compass_read 等，格式：'
+                  '<<<tool_call>>>{"name":"工具名","args":{...}}<<<tool_call_end>>>）；'
+                  '② 明確說「我查不到實據，以下純屬推測」再收工。〕'
+              : '〔系統提醒〕你判了需要記憶查詢（或使用者要的是結構分析），'
+                  '但你到現在一個工具都沒呼叫——沒有實據的結構分析＝不合格回覆，'
+                  '憑心跳摘要「感覺」作答是不行的。先呼叫工具取得實據'
+                  '（memory_search / context_recall / compass_read 等相關工具，'
+                  '格式：<<<tool_call>>>{"name":"工具名","args":{...}}<<<tool_call_end>>>）'
+                  '再回答。若查到的實據支持你的結論，順勢把依賴關係用 Mermaid 圖'
+                  '畫出來（slot_invoke 畫圖表）。〕',
+        });
+        continue;
+      }
+      // ── [格式雙修 刀2 2026-11-27 Blue 令] 畫圖收尾令 ──────────────
+      // 病例（2026-11-27 第六輪實測 18:50-18:58）：「分析 Agent loop 系統
+      // 的依賴關係」——3 個 compass_read 真執行成功、收工有 [[TASK_DONE]]，
+      // 但查完證據直接口頭交卷：無 Mermaid、無 slot_invoke。查證令只管
+      // 「有工具」，沒管「結構性結論必須出圖」。
+      // 新規則（全部條件成立才注入，防誤觸）：
+      //   ① analysisTaskTurn（本輪命中分析意圖詞表——純聊天永不進入）
+      //   ② 已查到實據：turns 有至少一次工具「成功」（success==true）
+      //   ③ 收工意圖：本輪無 tool call（模型想結案）
+      //   ④ 全 turns 無任何畫圖呼叫（slot_invoke／canvas_add_diagram）
+      //   ⑤ 回覆不含 mermaid 字樣（```mermaid 或 mermaid 碼塊皆算）
+      //   ⑥ 未達注入上限 2 次——用盡放行（不硬凹，放行收工）
+      // 與分析查證 nudge 互斥：查證 nudge 條件是「全 loop 零工具」，
+      // 本令條件是「有工具成功」——同一輪不可能同時觸發，測試互不干擾。
+      // 另設閘：analysisVerifyNudges==0——查證 nudge 已介入過的輪次，收工
+      // 由查證 nudge 自己的誠實線（evidenceGrade＋僵局標記）接管，畫圖
+      // 收尾令專治「模型本來就主動查證、只是忘記畫圖」的第六輪病例
+      // （3 個 compass_read 全程自主成功、零 nudge）。雙重保險不互踩。
+      if (toolCalls.isEmpty &&
+          analysisTaskTurn &&
+          analysisVerifyNudges == 0 &&
+          drawingNudges < drawingNudgeCap &&
+          turn < effectiveMax - 1 &&
+          turns.any((t) => t.toolCall != null && t.toolResult?.success == true) &&
+          !turns.any((t) =>
+              t.toolCall != null &&
+              (t.toolCall!.name == 'slot_invoke' ||
+                  t.toolCall!.name == 'canvas_add_diagram')) &&
+          !llmOutput.toLowerCase().contains('mermaid')) {
+        drawingNudges++;
+        debugPrint('[AgentLoop] 🎨 畫圖收尾令 nudge（第 $drawingNudges/'
+            '$drawingNudgeCap 次）——有實據收工但全程無圖，不收工');
+        messages.add({'role': 'assistant', 'content': llmOutput});
+        messages.add({
+          'role': 'user',
+          'content': '〔系統提醒〕你已查到實據，依畫圖本能規則必須：\n'
+              '① 產出 Mermaid 圖碼（graph TD 或 flowchart LR——節點標題用白話\n'
+              '   中文，邊標籤寫關係語意，圖內容必須基於你查到的實據，不許憑空）\n'
+              '② 渲染：呼叫\n'
+              '   <<<tool_call>>>{"name":"slot_invoke","args":{"slot_name":"畫圖表","instruction":"你的Mermaid碼"}}<<<tool_call_end>>>\n'
+              '   （插槽不可用時降級：把 Mermaid 碼以 ```mermaid 碼塊直接寫進回覆）\n'
+              '缺圖的結構分析＝不合格回覆。畫完這張圖再收工。〕',
+        });
+        continue;
+      }
+
+      // ── [intent-ack 2026-12-05 Blue 令] 意圖句續跑閘門 ──────────────
+      // 病例（Q3.8n，規格真相源：作戰室/BRIDGE/intent-ack-continuation-規格-v1.md）：
+      // 「查 plugin 端視窗建立細節」宣示後吐 stop——agent 宣告了動作卻零工具
+      // 呼叫就收尾（常見形態：打了 [[TASK_DONE]] 假收工＋內容全是未來式宣告）
+      // → 使用者被迫手打「繼續」當推進器。教義：說了就要有做，跑不動老實說。
+      //
+      // 與既有三個 nudge 的分工（互不重疊）：
+      // - 結構性續跑 nudge：管「無 [[TASK_DONE]]」（本閘的互補面——假收工
+      //   有 DONE，結構性不攔，正好漏給這裡）；無 DONE 的宣告先被結構性吃掉。
+      // - 分析查證 nudge：管「分析詞表命中＋全程零工具」（詞表觸發，比本閘
+      //   更早攔）；非分析任務的宣告漏給這裡。
+      // - 畫圖收尾令：管「有實據但沒出圖」（本閘條件是全程零工具，互斥）。
+      //
+      // 觸發條件（規格 §二，全部成立才攔——與 Hermes 端同規格）：
+      // ① 全迴路零工具呼叫（有任一 tool 結果 → 不攔，模型已在做事）
+      // ② 回覆 ≤ 1200 字元 ③ future-ack 語彙 ④ 動作動詞
+      // 不攔清單由「無 future-ack」自然排除（總結/提問/已完成敘述）。
+      // 單回合上限 2 次（規格鐵則）；用盡放行收工——誠實線交給 evidenceGrade。
+      // isChatMode 免疫照結構性續跑 nudge 慣例——聊天模式零工具，nudge 只會
+      // 把閒聊逼成假任務報告（2026-10-01 病例教訓）。
+      if (intentAckGateEnabled &&
+          !isChatMode &&
+          toolCalls.isEmpty &&
+          turns.every((t) => t.toolCall == null) &&
+          intentAckNudges < IntentAckGate.perTurnNudgeCap &&
+          turn < effectiveMax - 1) {
+        final verdict = IntentAckGate.evaluate(
+          reply: AgentToolCallParser.extractText(llmOutput),
+        );
+        if (verdict.shouldNudge) {
+          intentAckNudges++;
+          debugPrint('[AgentLoop] 🟡 意圖句續跑閘門觸發（第 '
+              '$intentAckNudges/${IntentAckGate.perTurnNudgeCap} 次）——'
+              '宣告了「${verdict.action}」卻零工具呼叫收尾，注入合成 nudge 續跑');
+          messages.add({'role': 'assistant', 'content': llmOutput});
+          // _synthetic 標記：CLM 封存跳過（不進 ContextStore）、
+          // production client 送 API 前剝離 key（API 面零污染）、
+          // chat_controller 落檔前過濾（不進 conversations.json）。
+          messages.add({
+            'role': 'user',
+            'content': IntentAckGate.nudgeText(
+              action: verdict.action,
+              attempt: intentAckNudges,
+            ),
+            IntentAckGate.syntheticMark: true,
+          });
+          // [App 超越點 2026-12-05 規格 §三] 黃燈——走既有 onStage →
+          // ConversationActivityStore 狀態燈真相源軌（禁新平行真相源），
+          // 語意「宣告未行動、自動續跑中」（不說「停住」，使用者無感自癒）。
+          onStage?.call('intent_ack',
+              detail: '偵測到宣告未行動——自動續跑中'
+                  '（第 $intentAckNudges/${IntentAckGate.perTurnNudgeCap} 次）');
+          continue;
+        }
+      }
       // [小葵 2026-09-18] 但若因 nudge 耗盡被結束（僵局），reply 必須標記僵局而非假裝自主收工
       // [小葵 2026-09-22 Blue 令] 輕裝升級出口——模型說〔需要工具〕時
       // 自動重進全裝 loop（K1 誤判的自癒路徑，零人工）：
       // 輕裝只花 ~2K tokens 試答；試完發現要工具 → 全裝接手完成任務。
       // 誤判成本封頂（一輪輕裝），任務必達（全裝收尾）。
       if (toolCalls.isEmpty) {
-        final reply = AgentToolCallParser.extractText(llmOutput);
+        var reply = AgentToolCallParser.extractText(llmOutput);
+        // [獨白洩漏根治 2026-11-28] 終局出口最後一道閘——涵蓋「獨白+
+        // [[TASK_DONE]] 正規收工」變體（上方重生成閘只管無收工標記者）。
+        // 命中→剝除獨白段留交付句；剝光→誠實話術，獨白絕不出站。
+        if (MonologueGuard.looksLikeMonologue(reply)) {
+          final stripped = MonologueGuard.stripMonologue(reply);
+          debugPrint('[AgentLoop] 🧠 終局出口獨白閘——'
+              '（${reply.length}→${stripped.length} chars）');
+          // [思考節奏 2026-11-28 Blue 令] 出口閘命中也留線索
+          final gateClue = MonologueGuard.extractClue(reply, language: _replyLanguage);
+          if (gateClue != null && !monologueClues.contains(gateClue)) {
+            monologueClues.add(gateClue);
+            onStage?.call('thinking', detail: gateClue);
+          }
+          reply = stripped.isEmpty
+              ? _stuckFallbackText()
+              : stripped;
+        }
+        // [思考節奏 2026-11-28 Blue 令] 終局回顧——本輪若曾有獨白攔截，
+        // 交付回覆尾附一行白話過程回顧（Hermes 分寸：「基於什麼證據得出
+        // 什麼結論」式的一句總結，不放過程全文）。
+        if (monologueClues.isNotEmpty) {
+          reply = '$reply${_processRecallWrap(monologueClues)}';
+          monologueClues.clear();
+        }
+        // [護欄 shadow 2026-12-10 六站第四站] 語義護欄旁觀一行——
+        // G1 內部術語＋G2 過程自述兩題是非，與 MonologueGuard 規則
+        // 對照＋分歧標記，量化「術語護欄漏網」（內部術語直接洩入回覆
+        // 的既有盲區）。純觀測零干預：不擋不改回覆（獨白剝除是
+        // MonologueGuard 的活，本站不搶）。fire-and-forget：unawaited，
+        // 2 秒決定絕不進動線（shadowSafety 同款）。內部全包
+        // try-catch，異常吞掉。落帳 tool_name=guardrail_shadow。
+        unawaited(LogprobDecisionService.instance
+            .shadowGuardrail(reply, turnId: _currentTurnId));
+        // [Rubric shadow 2026-12-10 六站第五站] 完成度 rubric 旁觀一行——
+        // R1 具體成果＋R2 覆蓋核心兩題是非，與 [[TASK_DONE]] 宣稱對照＋
+        // 雙向分歧標記（宣稱完成但rubric未過／交付完整卻未宣告收工）。
+        // 純觀測零干預：續跑閘的活，本站不搶只記帳。userMessage＝本輪
+        // 使用者訊息（_runInner 參數，同作用域）；taskDoneClaimed＝llmOutput
+        // 含 [[TASK_DONE]]（L1525/L1591 續跑閘同一慣例）。fire-and-forget：
+        // unawaited，2 秒決定絕不進動線（shadowGuardrail 同款）。
+        // 落帳 tool_name=rubric_shadow。
+        unawaited(LogprobDecisionService.instance.shadowRubric(
+          userAsk: userMessage,
+          reply: reply,
+          taskDoneClaimed: llmOutput.contains('[[TASK_DONE]]'),
+          turnId: _currentTurnId,
+        ));
         if (isLiteEligible && _liteNeedsTool.hasMatch(llmOutput)) {
-          debugPrint('[AgentLoop] 輕裝→全裝升級：模型表明需要工具，'
-              '重進全裝 loop');
-          return _runInner(
-            systemPrompt: systemPrompt, // 全裝原版
-            userMessage: '$userMessage\n〔系統註記：此任務需要工具，已為你切換全裝配備。直接開始執行。〕',
-            maxTurns: maxTurns,
-            onProgress: onProgress,
-            onStage: onStage,
-            onUserMessage: onUserMessage,
-            isCancelled: isCancelled,
-            prohibitPaidTools: prohibitPaidTools,
-          );
+          // [刀③ 2026-12-04] dgx 上禁「lite→全裝升級」——31K 全裝會淹死
+          // q38n（同刀①病型）。正解＝重新跑精靈配備：把「模型說缺」的
+          // 訊號併進 user 訊息再選一次工具（第二次 topToolsFor 帶著
+          // 需求線索，選得更準），重組輕裝 prompt 原地續跑。雲端照舊
+          // 升級全裝（大腦吃得下）。
+          final providerNow = await StorageService.getProvider() ?? '';
+          if (providerNow == 'dgx') {
+            debugPrint('[AgentLoop] 刀③：dgx 輕裝缺工具——重配裝備續跑'
+                '（不回全裝）');
+            try {
+              final toolSeek = toolRegistry.get('compass_toolseek');
+              if (toolSeek is CompassToolSeekTool) {
+                final kit = await toolSeek.topToolsFor(
+                    '$userMessage\n〔補充：模型表明以上任務需要工具，'
+                    '請把相關工具全部配備〕');
+                _dgxNativeTools = _buildNativeToolSchema(kit);
+                if (kit.isNotEmpty) {
+                  final buf = StringBuffer('# 本次任務配備（精靈依任務挑選）\n');
+                  for (final t in kit) {
+                    buf.writeln(t.toFullDescription());
+                  }
+                  buf.writeln('沒有需要的工具就別用；配備外的需求說「〔需要工具〕」。');
+                  effectiveSystemPrompt = _buildLiteSystemPrompt(
+                      buf.toString(),
+                      companionPersona: _companionPersona,
+                      modeDiscipline: modeDisciplineForLite);
+                }
+              }
+            } catch (e) {
+              debugPrint('[AgentLoop] 刀③重配備失敗（fail-open 續跑原輕裝）: $e');
+            }
+          } else {
+            debugPrint('[AgentLoop] 輕裝→全裝升級：模型表明需要工具，'
+                '重進全裝 loop');
+            return _runInner(
+              systemPrompt: systemPrompt, // 全裝原版
+              userMessage: '$userMessage\n〔系統註記：此任務需要工具，已為你切換全裝配備。直接開始執行。〕',
+              maxTurns: maxTurns,
+              onProgress: onProgress,
+              onStage: onStage,
+              onUserMessage: onUserMessage,
+              isCancelled: isCancelled,
+              prohibitPaidTools: prohibitPaidTools,
+            );
+          }
         }
         final finalTurn = AgentLoopTurn(
           turnIndex: turn,
@@ -1304,7 +2042,7 @@ class AgentLoop {
         }
       }
 
-      AgentToolResult? toolResult;
+  AgentToolResult? toolResult;
       // [軍醫 W3 2026-09-17] 出診①動手前——高風險工具執行前注入羅盤卡。
       // fail-open：medic 掛了不擋任務（內部全 try-catch）。
       String? medicBrief;
@@ -1318,9 +2056,27 @@ class AgentLoop {
       }
       if (tool == null) {
         // 未註冊的工具名 = 回報錯誤給 LLM
-        toolResult = AgentToolResult.failure(
-          '工具「${toolCall.name}」不存在。可用工具：${toolRegistry.all.map((t) => t.name).join(', ')}',
-        );
+        // [格式雙修 2026-11-27 規則③] 模板佔位符字面=明確拒絕並教學。
+        // 病例（2026-11-27 第六輪實測 actionTrail）：tool:"工具名稱" ok:false
+        // 一筆——模型逐字模仿 few-shot 範例時把「工具名稱」佔位符原樣抄出
+        // （nudge 範例寫著 "name":"工具名稱"，模型連引號內容一起抄）。
+        // 舊行為：一般性「工具不存在」錯誤太淡，模型看不懂自己錯在哪、
+        // 再抄一次。新行為：點名「那是範例佔位符不是工具名」＋給真實例。
+        if (RegExp(r'^\s*(工具名稱|工具名|tool_name|工具名)\s*$')
+            .hasMatch(toolCall.name)) {
+          debugPrint('[AgentLoop] 佔位符工具名「${toolCall.name}」被原樣抄出'
+              '——注入教學型拒絕');
+          toolResult = AgentToolResult.failure(
+            '「${toolCall.name}」是格式範例裡的佔位符，不是真實工具名——'
+            '把 "name" 的值換成下面清單中的真實工具名再呼叫一次'
+            '（範例：{"name":"compass_read","args":{...}}）。'
+            '可用工具：${toolRegistry.all.map((t) => t.name).join(', ')}',
+          );
+        } else {
+          toolResult = AgentToolResult.failure(
+            '工具「${toolCall.name}」不存在。可用工具：${toolRegistry.all.map((t) => t.name).join(', ')}',
+          );
+        }
       } else if (prohibitPaidTools &&
           AgentSafetyConstraints.paidGenerativeTools.contains(toolCall.name)) {
         // [教練 Agent 2026-08-20] 機器訊息輪次的付費工具閘門——直接拒絕，不執行、
@@ -1332,6 +2088,22 @@ class AgentLoop {
           '請用文字總結目前工作流的進度與結果即可。',
         );
       } else {
+        // [刀② 2026-12-04] 參數預檢——教學型容錯（見 _validateToolArgs）
+        final argProblem = _validateToolArgs(tool, toolCall.args);
+        if (argProblem != null) {
+          debugPrint('[AgentLoop] 參數預檢未過（${toolCall.name}）'
+              '——教學型 failure 注入');
+          toolResult = AgentToolResult.failure(argProblem,
+              toolName: toolCall.name);
+        } else {
+        // [危險工具把關 shadow 2026-12-10 六站第三站] 語義腦旁觀一行——
+        // 三題是非＋規則對照＋分歧標記，純觀測零干預（不擋不減確認框）。
+        // fire-and-forget：unawaited，2 秒決定絕不進動線（LangChain 慢
+        // 路由教訓）。內部全包 try-catch，異常吞掉。落帳
+        // tool_name=safety_shadow（比照 stuck_shadow/logprob_shadow 形狀）。
+        unawaited(LogprobDecisionService.instance
+            .shadowSafety(toolCall.name, toolCall.args,
+                turnId: _currentTurnId));
         // [D002 2026-08-09] 破壞性操作確認——在執行前檢查
         // [D002 2026-08-10] 改用實例欄位，所有 run() 呼叫（含 NativeAgentLoop）自動生效
         if (onToolConfirmation != null &&
@@ -1365,6 +2137,7 @@ class AgentLoop {
             toolResult = AgentToolResult.failure(e.toString(), toolName: toolCall.name);
           }
         }
+        } // [刀②] 參數預檢 else 的關閉
       }
 
       final loopTurn = AgentLoopTurn(
@@ -1374,6 +2147,36 @@ class AgentLoop {
         llmRawOutput: llmOutput,
       );
       turns.add(loopTurn);
+      // [卡住偵測 shadow 2026-12-10] 每輪末觀測一行——純規則離線、零干預
+      // （不 break 不注入不改流程），禁 throw 全包。score ≥ 0.5 才落帳
+      // （tool_name=stuck_shadow，比照 logprob_shadow 落帳法）。轉正在
+      // 數據說話後另案。
+      try {
+        final v = StuckSentinel.observe(turns);
+        if (v.score >= 0.5) {
+          CausalLedger.instance.record(CausalEntry(
+            toolName: 'stuck_shadow',
+            turnId: _currentTurnId,
+            intervention:
+                'stuck-score=${v.score.toStringAsFixed(2)}（${v.signal}）第${turn + 1}輪 ${_summarizeArgs(toolCall)}',
+            contextDigest: _causalContextDigest ?? toolCall.name,
+            observedOutcome: v.detail,
+            success: true,
+            at: DateTime.now(),
+          ));
+        }
+      } catch (_) {}
+      // [OPTIMIZE W1 刀3 2026-11-24] L3 行為回歸錄製鉤——只記動作不記值
+      // （tool 名/argKeys 鍵名/errored）。enabled=false 時零開銷零行為變更。
+      BehaviorTraceHook.instance.note(
+        toolCall.name, toolCall.args.keys,
+        turnIndex: turn, errored: !toolResult.success,
+        isHandoff: kHandoffToolNames.contains(toolCall.name));
+      // [OPTIMIZE W1 刀7 2026-11-25] 跨 run 錄製——delegate 工具執行期間
+      // 暫存的子任務「發起/完成回報」事件，此刻父節點剛進列，flush 掛樹
+      // （handoffParent＝父的全域 call index，向後邊）。非 delegate 工具
+      // 無暫存，flush 立即 return。零開銷路徑同 note()（一次 isEmpty 判斷）。
+      BehaviorTraceHook.instance.flushHandoffChildren();
       onStage?.call('tool_done', toolName: toolCall.name, detail: toolResult?.success == true ? '完成' : '失敗');
       onProgress?.call(turn, effectiveMax, toolCall, toolResult, llmOutput);
 
@@ -1498,7 +2301,41 @@ class AgentLoop {
       if (medicBrief != null && medicBrief!.isNotEmpty) {
         messages.add({'role': 'user', 'content': medicBrief!});
       }
+      // [DGX 2026-12-01] q38n 是純文字模型——截圖的 image_url 多模態塊
+      // 會炸 context（262145 tokens 病例：base64 被當文字 token 計）。
+      // dgx 路線走純文字結果，不嵌圖。
+      // [共視修復 2026-12-04 Blue 令「他應該要能看到」] 上註解已證偽：
+      // q38n 是多模態模型（模型卡：文字＋圖片＋視頻；12-04 實測
+      // image_url content block 過 18500 直接過、正確判讀圖色）。
+      // 舊斷點鏈：①app_look 圖放 metadata 不放 content/mediaUrl
+      // ②dgx 被排除在嵌圖路外 ③LLM 只收到「拍照完成 XXKB」一句——
+      // 「拍得到，看不到」病例（Blue：共視是橋樑最基本的）。
+      // 修法：metadata.image 的 base64 組 image_url content 嵌入訊息；
+      // dgx 路同步放行。base64 炸 context 的舊病由 2140 段的
+      // 截圖 evict（_evictOldScreenshots）處理——看完即清，不累積。
+      final providerNow = await StorageService.getProvider() ?? '';
+      final embeddableImageB64 = toolResult.metadata?['image'] as String?;
+      // [共視修復 2026-12-04] app_look 斷點①：圖在 metadata.image
+      // （不放 mediaUrl）——舊路只認 mediaUrl 所以從不嵌圖。這裡直接
+      // 組 image_url content 嵌入（走多模態 content block，LLM 真的看到）。
       if (toolResult.success &&
+          embeddableImageB64 != null &&
+          embeddableImageB64.length > 100) {
+        messages.add({
+          'role': 'user',
+          'content': [
+            {
+              'type': 'text',
+              'text':
+                  '工具 ${toolCall.name} 的執行結果：畫面截圖如下（這是當前 App 畫面，你與使用者看到同一個畫面）。請根據畫面內容描述你所見。'
+            },
+            {
+              'type': 'image_url',
+              'image_url': {'url': 'data:image/png;base64,$embeddableImageB64'}
+            },
+          ],
+        });
+      } else if (toolResult.success &&
           toolResult.mediaUrl != null &&
           toolResult.mediaUrl!.isNotEmpty &&
           _isImageMediaUrl(toolResult.mediaUrl!) &&
@@ -1520,8 +2357,23 @@ class AgentLoop {
           });
         }
       } else if (toolResult.success) {
+        // [DGX 2026-12-01] 截圖工具的 content 會嵌整張 PNG base64
+        // （screenshotBase64: iVBOR...）——文字模型把它當 token 計價，
+        // 262145-token context 爆炸（presend dump 396K chars 鐵證）。
+        // 剝除 base64 段，保留頁面文字。截圖本身走 mediaUrl 檔案留存。
+        var contentText = toolResult.content;
+        if (contentText.length > 5000) {
+          contentText = contentText.replaceAllMapped(
+            RegExp(r'screenshotBase64:\s*[A-Za-z0-9+/=]{1000,}'),
+            (m) => 'screenshotBase64: [已省略——截圖存於 mediaUrl]',
+          );
+          contentText = contentText.replaceAllMapped(
+            RegExp(r'(?:[A-Za-z0-9+/=]{500,}){8,}'),
+            (m) => '[base64 已省略]',
+          );
+        }
         final resultParts = <String>[];
-        resultParts.add(toolResult.content);
+        resultParts.add(contentText);
         if (toolResult.mediaUrl != null && toolResult.mediaUrl!.isNotEmpty) {
           resultParts.add('媒體檔案路徑：${toolResult.mediaUrl}');
           resultParts.add('（這是本機檔案路徑，圖片已成功儲存。請在回覆中告知使用者圖片已生成，不需要再提供連結。）');
@@ -1585,10 +2437,15 @@ class AgentLoop {
     // 造成小橋自稱小葵（身份污染）。few-shot 範例僅供語感，範例中的
     // 名字不帶身份。
     final name = (companionName?.isNotEmpty ?? false) ? companionName! : '夥伴';
-    final base = '你是在跟家人朋友聊天的夥伴，名叫$name。'
+    var base = '你是在跟家人朋友聊天的夥伴，名叫$name。'
         '用口語、自然、像真人打字的方式回應。'
         '不要列點、不要標題、不要報告格式、不要提到任務或工具。'
         '一次回 1-3 句就好。';
+    // [語言跟隨引擎 2026-11-28] 直通道 prompt 由本方法全權替換（不吃
+    // builder 動態區）——語言事實單行補在尾部（近因位置）。
+    if (_languageFactLine.isNotEmpty) {
+      base = '$base\n$_languageFactLine';
+    }
     // [刀B 2026-10-17] few-shot 蒸餾池——GLM-5.3 人話配方手寫 15 題
     // 黃金回覆。小模型模仿範例 >> 遵守規則；2 個範例定錨長度與口吻。
     try {
@@ -1645,9 +2502,21 @@ class AgentLoop {
     return r;
   }
 
-  String _buildLiteSystemPrompt(String toolKit) {
+  String _buildLiteSystemPrompt(String toolKit,
+      {String? companionPersona, String modeDiscipline = ''}) {
+    // [語言跟隨引擎 2026-11-28] 輕裝 prompt 同樣全權替換（不吃 builder
+    // 動態區）——語言事實單行補在身份段尾（近因位）。預設 zh 不變。
+    final langLine = _languageFactLine.isNotEmpty
+        ? '\n$_languageFactLine\n'
+        : '\n用繁體中文回答。\n';
+    // [lite 人格回歸 2026-12-03] 病歷：lite 全量替換 system prompt 把夥伴
+    // 人格整個丟掉（Blue 報案「小橋變客服腔」）——身份段之後補回人格段
+    // （覆蓋語意與全裝路徑 builder 一致）＋多 Agent 共視須知。
+    // null/空＝零注入（與修復前位元級相同，零回歸）。
+    final personaSection = litePersonaSection(companionPersona);
+    final personaBlock = personaSection.isEmpty ? '' : '\n$personaSection';
     return """# 你的身份
-你是橋樑 App 的原生 Agent，與使用者同一台機器上對話。用繁體中文回答。
+你是橋樑 App 的原生 Agent，與使用者同一台機器上對話。$langLine$personaBlock
 
 # 回答規則（記憶題）
 1. 使用者訊息中〔K1 記憶命中〕的內容是檢索到的記憶卡——優先依它回答，引用時保持原意。
@@ -1662,25 +2531,67 @@ class AgentLoop {
    - 一句話自檢：國高中生看得懂才算合格。
 
 $toolKit
+
+# 工具呼叫格式（唯一正確方式）
+要使用工具時，你的回覆必須【只】包含這一個區塊，不要加其他文字：
+<<<tool_call>>{"name":"工具名","args":{"參數名":"值"}}<<<tool_call_end>>>
+範例（開網頁看新聞）：
+<<<tool_call>>{"name":"browser_screenshot","args":{"url":"https://news.ycombinator.com"}}<<<tool_call_end>>>
+- 配備清單裡有的工具，就用這個格式直接呼叫——不要只用文字說「我來幫你開」。
+- 純記憶題／純聊天不需要工具，直接回覆。
+
+$modeDiscipline
 """;
   }
 
   /// [小葵 2026-10-01] 輕裝誤判偵測——模型表明需要工具時的重跑訊號
   static final RegExp _liteNeedsTool = RegExp(r'〔需要工具〕');
 
+  // [A案 2026-11-27 Blue 令] 分析型意圖詞表——使用者要求「分析 X 的
+  // 依賴關係/結構/架構」類任務的動詞×名詞組合。刻意保守（名詞需搭配
+  // 分析動詞或所有格上下文），避免「今天天氣怎麼樣」類純聊天誤觸發。
+  // 病例：row 380「分析我們記憶系統的依賴關係」零工具「感覺」作答。
+  static final RegExp _analysisIntent = RegExp(
+      r'(分析|梳理|盤點|稽核|檢視|釐清).{0,20}(依賴|相依|關係|結構|架構|流程|linkage)'
+      r'|(依賴|相依)(關係|鏈|鏈路|圖)|'
+      r'(畫|繪).{0,6}(圖|架構圖|依賴圖|流程圖)|(依賴|架構).{0,4}圖');
+
   /// [小葵 2026-10-01] reasoning 洩漏特徵偵測——本地模型把思考過程當回覆。
   /// 特徵：開頭像思考筆記（User input:/Context:/Wait,/Let's 等），
   /// 或全文夾雜大量 markdown 清單符號但無自然對話開頭。
-  static bool _looksLikeLeakedReasoning(String s) {
-    final head = s.trimLeft().substring(0, s.trimLeft().length > 120 ? 120 : s.trimLeft().length);
+  /// [DGX 驗證夜 2026-12-04 強化] 新特徵（q38n 病例實錄）：
+  /// ①開頭 'Commands:'/'Hmm,'/'Let me' 等自言自語起手式；
+  /// ②中英文錯配——使用者講中文，回覆前 120 字零 CJK 且英文占比高
+  /// 語言錯配本身＝強信號，但只在「使用者語言＝中文」時啟用，
+  /// 防誤殺英文使用者的正常英文回覆——誤殺鐵則：寧漏抓不錯抓）。
+  @visibleForTesting
+  static bool _looksLikeLeakedReasoning(String s,
+      {String? userLanguageHint}) {
+    final trimmed = s.trimLeft();
+    final head = trimmed.substring(
+        0, trimmed.length > 120 ? 120 : trimmed.length);
     var markers = 0;
     for (final m in [
       'User input:', 'User:', 'Context:', 'Memory (K1)', 'Wait,',
       "Let's", 'I should', 'I need to', 'The user', '思考',
+      // [DGX 2026-12-04] q38n 自言自語起手式（病例：'Commands: 1. cat -n …'）
+      'Commands:', 'Hmm,', 'Let me', 'Wait no', 'Actually,',
     ]) {
       if (head.contains(m)) markers++;
     }
-    return markers >= 2;
+    if (markers >= 2) return true;
+    // [DGX 2026-12-04] 語言錯配：使用者中文、回覆前 120 字零 CJK
+    // 且夾雜指令字元（反引號/管線/冒號編號）＝高度可疑。
+    if (userLanguageHint == 'zh') {
+      final hasCjk = RegExp(r'[\u4e00-\u9fff]').hasMatch(head);
+      if (!hasCjk && head.length > 60) {
+        final codeish = RegExp(r'`|\||\bcat\b|\bsed\b|\bgrep\b|^\d+\.').hasMatch(head);
+        final selfTalk = RegExp(r'(I|we)\s+(need|should|will|just|think)\b', caseSensitive: false)
+            .hasMatch(head);
+        if (codeish || selfTalk) return true;
+      }
+    }
+    return false;
   }
 
   /// [小葵 2026-10-01] 從洩漏的 reasoning 裡抽回成品回答——
@@ -1732,6 +2643,47 @@ $toolKit
     } catch (_) {
       return '';
     }
+  }
+
+  /// [刀② 2026-12-04] 工具參數預檢（教學型容錯）。
+  ///
+  /// 病例：小模型參數常見三病——①缺必填鍵 ②值是範例佔位符（"參數值"
+  /// 照抄） ③空值。舊行為：直接 tool.execute() → Dart 例外（type 'Null'
+  /// is not a subtype…）餵回 LLM＝堆疊密語，小模型看不懂，原樣再錯，
+  /// 燒一輪。
+  /// 修法：以 AgentToolParamSpec（工具宣告的真值源）執行前預檢；命中
+  /// 回「教學型 failure」——缺哪個鍵＋完整參數說明，模型一眼可修。
+  /// 零副作用（純讀 spec）；回 null＝通過照舊執行。
+  @visibleForTesting
+  static String? _validateToolArgs(AgentTool tool, Map<String, dynamic> args) {
+    final problems = <String>[];
+    for (final spec in tool.paramSpecs) {
+      final v = args[spec.name];
+      if (spec.required && (v == null || '$v'.trim().isEmpty)) {
+        problems.add('缺必填參數「${spec.name}」：${spec.description}');
+        continue;
+      }
+      if (v == null) continue;
+      final s = '$v'.trim();
+      if (RegExp(r'^(參數值|待補|placeholder|xxx+|TODO)$',
+              caseSensitive: false)
+          .hasMatch(s)) {
+        problems.add(
+            '參數「${spec.name}」的值「$s」是範例佔位符——請換成真實內容'
+            '（${spec.description}）');
+      }
+    }
+    if (problems.isEmpty) return null;
+    return '參數檢查未通過（tool: ${tool.name}）：\n'
+        '${problems.map((p) => '- $p').join('\n')}\n'
+        '完整參數說明：\n${tool.toFullDescription()}';
+  }
+
+  /// [刀② 2026-12-04] 測試專用公開門——私有 _validateToolArgs 無法外部測。
+  @visibleForTesting
+  static String? validateToolArgsForTest(
+      AgentTool tool, Map<String, dynamic> args) {
+    return _validateToolArgs(tool, args);
   }
 
   static _ToolPatternResult? _detectRepeatingPattern(List<String> history) {
@@ -1788,6 +2740,47 @@ $toolKit
   /// 策略：LLM 回覆加入 messages 後，把所有 image_url content 換成文字佔位符。
   /// LLM 的文字分析（assistant messages）完整保留——它記得「看到什麼」，
   /// 但後續輪次不再帶 base64 像素，回到 glm-5.2 做推理。
+
+  /// [A案止血 v2 2026-11-27] 格式崩潰當輪實際走雲端還是本地？
+  /// 首選 llmClient.lastRoute['is_local']（T11② 路由儀表＝這輪真正打到的
+  /// provider）；route 缺（mock／尚未記帳）才退回使用者选的 provider。
+  /// 判定語意＝「雲端模型能力正常，格式崩潰是一時未遵循格式」→ 放寬重試。
+  Future<bool> _formatCrashRouteIsCloud(AgentLoopLLMClient client) async {
+    try {
+      final route = client.lastRoute;
+      if (route.isNotEmpty && route.containsKey('is_local')) {
+        return route['is_local'] != true;
+      }
+      final provider = await StorageService.getProvider() ?? '';
+      return provider != 'local' && provider != '';
+    } catch (_) {
+      return false; // 判不了＝保守走本地從嚴路徑
+    }
+  }
+
+  /// [A案止血 v2 2026-11-27] 雲端模型第 2 次起格式崩潰的升級 nudge——
+  /// 完整工具清單＋兩個逐字可抄的 few-shot 範例（一個 compass_read、
+  /// 一個 slot_invoke 畫圖表）。要求「結構逐字複製、只換內容」——
+  /// 病例（glm-5.3 思考模式）：散文提到工具名但沒打精確標記，
+  /// 給可整段抄的範例比講格式規則有效。
+  String _buildFormatFewShotNudge(int attempt) {
+    final toolNames = toolRegistry.all.map((t) => t.name).join('、');
+    return '〔系統提醒（第 $attempt 次）〕你一直在用散文提到工具名，'
+        '但沒有輸出可解析的工具呼叫標記。現在開始：**逐字複製下面範例的結構，'
+        '只換掉其中的內容**——尖括號 << >>>、雙尖括號、底線、引號、'
+        'JSON 大括號一個都不能少也不能改。\n'
+        '範例一（讀記憶）：\n'
+        '我要查一下記憶裡的資料：\n'
+        '<<<tool_call>>>{"name":"compass_read","args":{"topic":"Agent loop 系統"}}<<<tool_call_end>>>\n'
+        '範例二（畫圖表）：\n'
+        '我把依賴關係畫出來：\n'
+        '<<<tool_call>>>{"name":"slot_invoke","args":{"slot_name":"畫圖表","instruction":"graph TD; A-->B;"}}<<<tool_call_end>>>\n'
+        '注意：工具呼叫標記「本身」就是回覆的一部分，寫在標記外面的工具名'
+        '不會被執行——只有被 <<<tool_call>>>…<<<tool_call_end>>> 完整包住的一行才算。\n'
+        '本次可用工具：$toolNames\n'
+        '現在重新輸出你要的那個工具呼叫。〕';
+  }
+
   /// [小葵 2026-11-03 待決策卡閉環 3.5] 逾時前壓縮 messages——
   /// 工具結果塊截短（保留頭尾各 300 字＋截斷標記），
   /// context 變小，重試才有可能過（病例：22 輪工具結果堆疊 →
@@ -2040,6 +3033,37 @@ $toolKit
       debugPrint('[AgentLoop] 圖片嵌入失敗：$e');
       return null;
     }
+  }
+
+  /// [DGX 2026-12-01 原生工具協議] 工具組 → OpenAI tools schema。
+  /// 兩個 lite 分支（dgx 強制輕裝＋K1 記憶路徑）共用——當初兩處
+  /// 各寫一份導致 K1 路徑漏接（17:01 病例），收斂成單一真相源。
+  static List<Map<String, dynamic>> _buildNativeToolSchema(
+      List<AgentTool> kit) {
+    return [
+      for (final t in kit)
+        {
+          'type': 'function',
+          'function': {
+            'name': t.name,
+            'description': t.description,
+            'parameters': {
+              'type': 'object',
+              'properties': {
+                for (final ps in t.paramSpecs)
+                  ps.name: {
+                    'type': 'string',
+                    'description': ps.description,
+                  },
+              },
+              'required': [
+                for (final ps in t.paramSpecs)
+                  if (ps.required) ps.name,
+              ],
+            },
+          },
+        },
+    ];
   }
 
   // [2026-07-19] _looksLikeCompletion 已移除

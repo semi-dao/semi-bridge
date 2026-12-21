@@ -1,4 +1,4 @@
-platform :osx, '11.0'
+platform :osx, '12.0'
 
 # CocoaPods analytics sends network stats synchronously affecting flutter build latency.
 ENV['COCOAPODS_DISABLE_STATS'] = 'true'
@@ -73,6 +73,12 @@ end
 post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_macos_build_settings(target)
+    # [小葵 2026-12-06] Xcode 27 不再接受 <12.0 部署目標（range 12.0~27.2.x）
+    # ——各 pod 規格檔自報 10.13~11.0 全數抬高到 12.0。
+    target.build_configurations.each do |c|
+      d = c.build_settings['MACOSX_DEPLOYMENT_TARGET']
+      c.build_settings['MACOSX_DEPLOYMENT_TARGET'] = '12.0' if d.nil? || d.to_f < 12.0
+    end
   end
 
   # 嘗試複製 companion dylibs（Debug + Release 兩種 configuration）

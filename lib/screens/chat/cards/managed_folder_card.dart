@@ -11,9 +11,15 @@ import '../../../theme/tier_style.dart';
 class ManagedFolderRulePickerCard extends StatelessWidget {
   final ManagedFolderRulePickerCardData card;
   final void Function(ManagedFolderRulePickerItem rule) onApplyRule;
+  // [缺陷#11修法 2026-11-29] 拒絕钮——拒绝事件必須落進對話史（事件可見），
+  // 不然 agent 上下文根本不知道「被拒絕過」（M1-5 實證：UI 擋住了，
+  // agent 層卻以為還在進行中，靜默掛著）。守 $33 防迴路鐵則：只落史實
+  // 不喚醒 loop。
+  final void Function()? onReject;
   final void Function(String rulePath) onOpenRulePath;
 
   const ManagedFolderRulePickerCard({
+    this.onReject,
     super.key,
     required this.card,
     required this.onApplyRule,
@@ -124,6 +130,23 @@ class ManagedFolderRulePickerCard extends StatelessWidget {
                   ),
               ],
             ),
+          // [缺陷#11修法 2026-11-29] 一卡一拒絕＝拒絕整個受管區寫入請求。
+          // 按了必定落一則史實訊息（见 message_bubble onReject），agent
+          // 下一輪讀對話史就知道被拒，不再靜默等待。
+          if (onReject != null) ...[
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                key: const Key('managed-folder-rule-reject'),
+                onPressed: onReject,
+                icon: const Icon(Icons.block_outlined, size: 15),
+                label: const Text('拒絕這次匯出'),
+                style: TextButton.styleFrom(
+                    foregroundColor: AppTheme.warning),
+              ),
+            ),
+          ],
         ],
       ),
     );

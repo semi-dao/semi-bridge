@@ -225,7 +225,14 @@ class CompanionStatusHelper {
     for (final entry in companion.stateAnimationPaths.entries) {
       if (candidates.contains(normalizeStateKey(entry.key))) {
         final value = entry.value.trim();
-        if (value.isNotEmpty && value.endsWith('.mp4')) return value;
+        // [小葵 2026-12-15] .mov（ProRes 4444 alpha 直通）與 .mp4 皆可
+        // [小葵 2026-12-15 v9] .apng（alpha 預焼，懸浮窗零 keying）加入候選
+        if (value.isNotEmpty &&
+            (value.endsWith('.mp4') ||
+                value.endsWith('.mov') ||
+                value.endsWith('.apng'))) {
+          return value;
+        }
       }
     }
     return null;

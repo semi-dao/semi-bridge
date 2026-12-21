@@ -181,6 +181,14 @@ class WorkflowNodeAdapters {
           success: false,
           errorMessage: '素材池請使用畫布原生執行器（採用互動需要人）',
         );
+      case WorkflowNodeType.diagram: // [畫圖本能 Phase 2.1 2026-11-27] 結構圖
+        // 無頭路徑：碼=本體真相源，直接把 Mermaid 碼作為 text 輸出給下游
+        // （渲染需要 mermview 插槽 WebView，無頭環境不做假渲染）。
+        return NodeExecutionResult(
+          nodeId: nodeId,
+          success: true,
+          output: params['mermaid']?.toString() ?? '',
+        );
       case WorkflowNodeType.schedule:
         // 排程節點本身不執行，只傳遞排程設定
         return NodeExecutionResult(
@@ -334,7 +342,10 @@ class WorkflowNodeAdapters {
     }
 
     final prompt = params['prompt']?.toString() ?? '';
-    final model = params['model']?.toString();
+    // [小葵 2026-10-24 修復] 空字串不是 null——空 model 直接送 API 會 1211 Unknown Model。
+    // 空字串轉 null，讓 ApiService 走 _defaultModelFor(provider)。
+    final rawModel = params['model']?.toString();
+    final model = (rawModel == null || rawModel.trim().isEmpty) ? null : rawModel;
     final temperature = (params['temperature'] as num?)?.toDouble();
     final maxTokens = (params['maxTokens'] as num?)?.toInt();
 
@@ -578,11 +589,12 @@ class WorkflowNodeAdapters {
         errorMessage: '找不到招式：${moveId ?? moveName ?? "（未指定）"}',
       );
     }
-    final res = await SystemRoutinePlayer.instance.replay(move.events);
+    final res = await SystemRoutinePlayer.instance.replay(move.events,
+        channelMap: move.channelMap);
     return NodeExecutionResult(
       nodeId: nodeId,
       success: true,
-      output: '招式「${move.name}」完成：${res.played} 步執行、${res.skipped} 步跳過',
+      output: '招式「${move.name}」完成：${res.summary}',
     );
   }
 

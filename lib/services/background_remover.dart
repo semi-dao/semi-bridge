@@ -24,6 +24,105 @@ class BackgroundRemover {
     return _removeBackground(imageBytes, darknessThreshold: darknessThreshold);
   }
 
+  /// [小葵 2026-12-18 Blue 令·綠幕原生] 移除 chroma green 綠幕背景。
+  /// 電影標準三步：① 硬二值 keying（無漸層寬容帶——純綠才死，杜絕髒邊）
+  /// ② despill（邊緣帶綠偏移的像素把綠分量壓回 G=(R+B)/2）
+  /// ③ 事後 feather（alpha 3x3 揉邊，硬切轉柔邊）。
+  /// 硬切在前、柔化在後＝Blue 拍板的「最乾淨然後柔」順序。
+  static Uint8List? removeGreenBackground(
+    Uint8List imageBytes, {
+    int keyThreshold = 200, // G 通道高於此且 R/B 低 → 判綠幕
+    int spillWidth = 2, // despill 只作用於邊界外側 2px 帶
+  }) {
+    try {
+      final decoded = img.decodeImage(imageBytes);
+      if (decoded == null) return null;
+      final image = decoded.convert(
+        format: img.Format.uint8,
+        numChannels: 4,
+        alpha: 255,
+      );
+      final w = image.width;
+      final h = image.height;
+
+      // ① 硬二值 keying：純綠（G 高、R/B 低）→ alpha 直接 0，無漸層
+      final keyed = List<bool>.filled(w * h, false);
+      for (final pixel in image) {
+        final r = pixel.r.toInt();
+        final g = pixel.g.toInt();
+        final b = pixel.b.toInt();
+        final isGreen =
+            g >= keyThreshold && r <= 90 && b <= 90 && (g - r) > 60 && (g - b) > 60;
+        if (isGreen) {
+          keyed[pixel.y * w + pixel.x] = true;
+          pixel.a = 0;
+        }
+      }
+
+      // 邊界帶：與透明區相鄰的實心像素（despill 目標區）
+      final edgeBand = List<bool>.filled(w * h, false);
+      for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+          final idx = y * w + x;
+          if (keyed[idx]) continue;
+          var near = false;
+          for (final n in _neighbors4(x, y, w, h)) {
+            if (keyed[n]) {
+              near = true;
+              break;
+            }
+          }
+          edgeBand[idx] = near;
+        }
+      }
+      // 膨脹 2px
+      var band = edgeBand;
+      for (var step = 1; step < spillWidth; step++) {
+        final grown = List<bool>.filled(w * h, false);
+        for (int y = 0; y < h; y++) {
+          for (int x = 0; x < w; x++) {
+            final idx = y * w + x;
+            if (band[idx]) continue;
+            for (final n in _neighbors4(x, y, w, h)) {
+              if (band[n]) {
+                grown[idx] = true;
+                break;
+              }
+            }
+          }
+        }
+        for (int i = 0; i < w * h; i++) {
+          if (grown[i]) band[i] = true;
+        }
+      }
+
+      // ② despill：邊界帶內 G 超過 (R+B)/2 的溢光，把 G 拉回 (R+B)/2
+      for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+          final idx = y * w + x;
+          if (!band[idx] || keyed[idx]) continue;
+          final pixel = image.getPixel(x, y);
+          final r = pixel.r.toDouble();
+          final g = pixel.g.toDouble();
+          final b = pixel.b.toDouble();
+          final avg = (r + b) / 2.0;
+          if (g > avg) {
+            pixel.g = avg.round().clamp(0, 255);
+          }
+        }
+      }
+
+      // ③ 事後 feather（硬切 → 柔邊；只動 alpha 不動 RGB）
+      _featherAlpha(image, w, h);
+
+      final cropped = _trimTransparent(image);
+      final result = img.encodePng(cropped ?? image);
+      return Uint8List.fromList(result);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 統一去背引擎：支援白底 + 黑底，flood fill from edges
   /// [教練 Agent 2026-08-12] v3 合併版——預設同時啟用白底和黑底去除
   static Uint8List? _removeBackground(

@@ -123,7 +123,7 @@ class _RoutinePanelState extends State<_RoutinePanel> {
     );
     if (confirmed != true) return;
 
-    final routine = SystemRoutineStore.instance.fromRecorder(
+    final routine = await SystemRoutineStore.instance.fromRecorderOverwriting(
       nameCtrl.text.trim().isEmpty
           ? '示範 ${DateTime.now().month}/${DateTime.now().day}'
           : nameCtrl.text.trim(),
@@ -157,7 +157,8 @@ class _RoutinePanelState extends State<_RoutinePanel> {
     );
     if (go != true) return;
 
-    final result = await SystemRoutinePlayer.instance.replay(routine.events);
+    final result = await SystemRoutinePlayer.instance.replay(routine.events,
+        channelMap: routine.channelMap);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(

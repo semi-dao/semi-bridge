@@ -135,7 +135,14 @@ class MobileBridgeClient with ChangeNotifier {
     _autoReconnect = true;
     _reconnectAttempts = 0;
     _stickyTried = false; // [2026-11-20 sticky 端點直攻] 新連線週期重設
+    _v6DeadHost = null; // [2026-11-29 v6 刀] 新週期——舊前綴可能已换新，再給一次機會
     _viaRelay = false; // [§6.3] 配對在家進行——直連優先，失敗爬樓梯
+    // [12-03 綠燈秒斷刀] 新連線週期作廢舊重連計時器——配對 fallback 場景：
+    // host[0] 失敗排了 2s timer，host[1] 成功後孤兒 timer 照醒、對活著
+    // 的連線硬打第二發 _doConnect（狀態被打回 connecting→握手失敗變斷線
+    // →自動重連「救回」）。Blue 12-03 報案「綠燈馬上斷、第二次才成功」病根。
+    _reconnectTimer?.cancel();
+    _slowRetryArmed = false;
 
     return _doConnect();
   }
@@ -156,6 +163,10 @@ class MobileBridgeClient with ChangeNotifier {
     _autoReconnect = true;
     _reconnectAttempts = 0;
     _stickyTried = false; // [2026-11-20 sticky 端點直攻] 新連線週期重設
+    _v6DeadHost = null; // [2026-11-29 v6 刀] 新週期——舊前綴可能已换新，再給一次機會
+    // [12-03 綠燈秒斷刀] 同 connect()：新週期作廢舊重連計時器（孤兒 timer 病根同源）
+    _reconnectTimer?.cancel();
+    _slowRetryArmed = false;
     // [2026-11-20 sticky 端點直攻] 標記本發可直攻 last-good 端點（若在其候選集內）。
     _stickyPreferred = true;
     // [§6.3 爬樓梯] 重連優先直連（回家快）；失敗自動翻中繼（出門）
@@ -254,7 +265,7 @@ class MobileBridgeClient with ChangeNotifier {
     if (!c.isCompleted) c.complete(false);
   }
 
-  Future<bool> _doConnect() async {
+  Future<bool> _doConnect({bool v6Retried = false}) async {
     // [S1] 兩條路：pairingCode（首次）或 deviceToken（重連）——至少一項
     if (_host == null || _port == null || (_pairingCode == null && _deviceToken == null)) {
       _setError('連線參數不完整');
@@ -272,17 +283,25 @@ class MobileBridgeClient with ChangeNotifier {
     if (stickyEligible) {
       _stickyPreferred = false; // 一次性：僅認 reconnectWithToken 那一發
       final sticky = await StickyEndpointMemory.loadLastGoodHost();
-      final alreadyCurrent = sticky != null && sticky == _host;
-      final inAlts = sticky != null && _altHosts.contains(sticky);
+      var stickyEffective = sticky;
+      final alreadyCurrent = stickyEffective != null && stickyEffective == _host;
+      final inAlts = stickyEffective != null && _altHosts.contains(stickyEffective);
       // 計時器路：一輪一發（_stickyTried）；bootstrap 路：每輪都是第一發。
-      if (sticky != null && (alreadyCurrent || inAlts) &&
+      // [2026-11-29 v6→v4 fallback 刀] sticky==已判定死 v6 → 不直攻（跳過此發，
+      // 直接進輪替）——11-25 sticky bug 同族：死位址不給第二次直攻機會。
+      if (stickyEffective != null && stickyEffective == _v6DeadHost) {
+        debugPrint('[MobileBridge] sticky $stickyEffective 已被 errno 51 判定死位址'
+            '——本輪不直攻，退回輪替');
+        stickyEffective = null;
+      }
+      if (stickyEffective != null && (alreadyCurrent || inAlts) &&
           (_reconnectAttempts == 0 || !_stickyTried)) {
         _stickyTried = true;
         stickyAttack = true;
-        stickyHostTried = sticky;
-        if (!alreadyCurrent) {
-          debugPrint('[MobileBridge] sticky 直攻上次成功端點: $sticky');
-          _host = sticky;
+        stickyHostTried = stickyEffective;
+        if (stickyEffective != _host) {
+          debugPrint('[MobileBridge] sticky 直攻上次成功端點: $stickyEffective');
+          _host = stickyEffective;
         }
       }
     }
@@ -291,7 +310,14 @@ class MobileBridgeClient with ChangeNotifier {
     // 在家 LAN IP 先通就停；出門 4G 時 LAN 不通，幾輪後輪到 IPv6 直連。
     // [2026-11-20 sticky 端點直攻] sticky 直攻那一輪跳過輪替，順序保留為 fallback。
     if (!stickyAttack && _reconnectAttempts > 0 && _altHosts.isNotEmpty) {
-      final next = _altHosts[_altIndex % _altHosts.length];
+      // [2026-11-29 v6→v4 自動 fallback 刀] 輪替跳過已判定死的 v6（errno 51
+      // 記帳）——前綴過期的 v6 每發都是白吃一轮，跳過它讓 v4 早點上桌。
+      var next = _altHosts[_altIndex % _altHosts.length];
+      if (next == _v6DeadHost && _altHosts.length > 1) {
+        _altIndex++;
+        next = _altHosts[_altIndex % _altHosts.length];
+        debugPrint('[MobileBridge] 輪替跳過死 v6（errno 51 記帳）→ $next');
+      }
       _altIndex++;
       if (next != _host) {
         debugPrint('[MobileBridge] 輪替候選端點: $next');
@@ -317,10 +343,22 @@ class MobileBridgeClient with ChangeNotifier {
         message: _relayHost != null ? '中繼連線中…' : '連線中…');
 
     try {
+      // [12-03 綠燈秒斷刀] 開新 socket 前澈底關舊的——舊版直接覆蓋 _socket，
+      // 舊 socket 的 listener 未 cancel：舊線之後被桌面閘門踢掉（未配對 5s）
+      // 時，其 onDone 照樣觸發 _onDisconnect，把一條活著的新連線標成斷線
+      // （幽靈 socket 假斷線）。Blue 12-03 報案「綠燈馬上斷」病根之二。
+      _socketSub?.cancel();
+      if (_socket != null) {
+        try {
+          _socket!.close();
+        } catch (_) {}
+      }
+      _socket = null;
+      _socketSub = null;
       // [11-16 輪替] connect 8s 硬逾時——iOS 對不可達位址的系統級 timeout 長達 75s，
       // 沒有自己的逾時的話 LAN IP 卡一次就把輪替鎖死（Blue 4G 實測 errno 60 卡死）。
-      _socket = await WebSocket.connect(endpoint,
-              headers: relayHeaders)
+      _socket = await (connectorOverrideForTest?.call(endpoint, headers: relayHeaders) ??
+              WebSocket.connect(endpoint, headers: relayHeaders))
           .timeout(const Duration(seconds: 8), onTimeout: () {
         throw TimeoutException('connect 逾時（8s）：$endpoint');
       });
@@ -358,6 +396,13 @@ class MobileBridgeClient with ChangeNotifier {
       _socketSub = _socket!.listen(
         _onMessage,
         onError: (e) {
+          // [2026-11-29 v6 刀] 握手中/連上後才爆 errno 51（連上瞬间路由已死）
+          // ——一樣記帳死 v6，後續重連輪替直接跳過它。
+          if (_isNetworkUnreachable(e) && _host != null && _isIPv6Host(_host!)) {
+            _v6DeadHost = _host;
+            unawaited(StickyEndpointMemory.invalidateIfSticky(_host!));
+            debugPrint('[MobileBridge] onError errno 51：記帳死 v6 $_host（錯誤僅留 log）');
+          }
           if (!helloDone.isCompleted) helloDone.complete(false);
           _onDisconnect('WebSocket error: $e');
         },
@@ -372,6 +417,11 @@ class MobileBridgeClient with ChangeNotifier {
       // hello 回應（ok）到齊才算成功——_onMessage hello 分支會 complete
       final helloOk = await helloDone.future;
       if (helloOk) {
+        // [12-03 綠燈秒斷刀] hello 成功＝真成功——滅掉本輪所有待發重連
+        // 計時器＋清嘗試計數（成功之後不該有任何東西再對這條連線出手）。
+        _reconnectTimer?.cancel();
+        _reconnectAttempts = 0;
+        _slowRetryArmed = false;
         // [2026-11-20 sticky 端點直攻] hello 成功＝真成功，記下這個端點。
         await StickyEndpointMemory.recordSuccess(_host!);
       } else if (stickyHostTried != null) {
@@ -385,6 +435,33 @@ class MobileBridgeClient with ChangeNotifier {
       // 連敗達封頂自動失效，之後退回既有輪替順序。
       if (stickyHostTried != null) {
         await StickyEndpointMemory.recordFailure(stickyHostTried);
+      }
+      // [2026-11-29 v6→v4 自動 fallback 刀] errno 51（Network is unreachable）
+      // ＝ISP 換了 v6 前綴、此 v6 位址已死（Blue 11-29 凌晨手機實錘：
+      // d360→973b 換前綴，手機拿舊 v6 硬撞）。此時：
+      // ①該 v6 host 記帳為死位址（輪替/sticky 之後都跳過它）
+      // ②sticky 若是它→立即失效清除（11-25 sticky bug 同族防呆——不給它
+      //   第二次直攻死門牌的機會）
+      // ③同輪零等待直換 v4 候選重連（UI 走 connecting→connected，error
+      //   只進 debugPrint log，不上 UI）。
+      // ⚠️ errno 60（timeout）不走這裡——維持既有輪替行為不動。
+      if (!_viaRelay &&
+          !v6Retried &&
+          _isNetworkUnreachable(e) &&
+          _isIPv6Host(_host!)) {
+        final deadV6 = _host!;
+        _v6DeadHost = deadV6;
+        await StickyEndpointMemory.invalidateIfSticky(deadV6);
+        final v4 = _firstV4Candidate();
+        if (v4 != null) {
+          debugPrint('[MobileBridge] errno 51：v6 $deadV6 已失效（前綴過期？）'
+              '→ 同輪直換 v4 $v4 重連（錯誤僅留 log 不上 UI）');
+          debugPrint('[MobileBridge] errno 51 原始錯誤：$e');
+          _host = v4;
+          _setState(BridgeConnectionState.connecting, message: '切換連線通道中…');
+          return _doConnect(v6Retried: true);
+        }
+        debugPrint('[MobileBridge] errno 51：v6 $deadV6 失效且無 v4 候選可退');
       }
       // [SPEC §6.3 第三哩 爬樓梯] 直連失敗且有中繼可用 → 切中繼再試一次
       // （出門場景：區網 IP 不通，翻第 3 層）
@@ -521,6 +598,12 @@ class MobileBridgeClient with ChangeNotifier {
           type == 'vaultFile' ||
           type == 'vaultSearch' ||
           type == 'vaultTags' ||
+          // [手機寫入端② 2026-11-26] vaultTagUpdate 同步回應——⚠️ 鐵則：
+          // 新 request type 的回應 type 必掛此白名單，漏掛＝completer 永不
+          // 完成＝10s timeout（11-14/11-21 兩案教訓）。
+          type == 'vaultTagUpdate' ||
+          // [手機寫入端① 2026-11-26] conversationCreate 同款鐵則。
+          type == 'conversationCreate' ||
           type == 'conversationList' ||
           type == 'conversationHistory' ||
           type == 'conversationAppend' ||
@@ -529,7 +612,17 @@ class MobileBridgeClient with ChangeNotifier {
           // （實際已刪）。補上後 sendConversationDelete 收得到 ok:true。
           type == 'conversationDelete' ||
           // [SPEC §8.3 2026-11-14] 任務面板
-          type == 'taskList') {
+          type == 'taskList' ||
+          // [SPEC §9.5 按鈕③地基 2026-11-24] 同教訓：taskToggle/taskRunNow
+          // 的同步回應必掛白名單，漏掛 = completer 永不完成 = 10s timeout。
+          type == 'taskToggle' ||
+          type == 'taskRunNow' ||
+          // [2026-11-22 陀飛輪+夢磚] dreamList 同步回應——⚠️ 11-14 教訓：
+          // 回應 type 不加這裡的白名單 = completer 永不完成 = 10s timeout null。
+          type == 'dreamList' ||
+          // [SPEC §9.2-1 殘項清償 2026-11-24] 同教訓：必掛白名單
+          type == 'projectDoorList' ||
+          type == 'companionList') {
         // [2026-11-14 Blue 報案「載入中卡死/無回應」] 同步回應白名單漏了
         // search/tags/conversation*——completer 永不完成→10s timeout→null。
         // 修：全部同步回應統一走 _pendingVault 完成。
@@ -566,10 +659,13 @@ class MobileBridgeClient with ChangeNotifier {
       // push 訊息沒有 requestId 和 ok 欄位，只有 type + payload
       // [小隊動態 2026-11-17] squadChanged 同為 push（桌面→手機）——經
       // pushStream 廣播，頁面 listen 後重抓對話清單（接線留給指揮官）。
+      // [手機發送喚醒agent 刀B 2026-11-22] conversationChanged 同為 push：
+      // 對話寫入新訊息（append/agent 回應）→ 廣播 → 頁面重抓。
       if (type == 'taskProgress' ||
           type == 'taskComplete' ||
           type == 'taskAwaitingConfirmation' ||
-          type == 'squadChanged') {
+          type == 'squadChanged' ||
+          type == 'conversationChanged') {
         final msgType = DesktopBridgeGatewayMessageType.values.firstWhere(
           (m) => m.name == type,
           orElse: () => DesktopBridgeGatewayMessageType.error,
@@ -754,6 +850,23 @@ class MobileBridgeClient with ChangeNotifier {
         const {},
       );
 
+  /// [手機寫入端② 2026-11-26] vault 標籤寫回（最小寫回面＝tag 增刪）。
+  /// payload: {path, add?, remove?}；回 payload: {path, tags}（寫後最新集）。
+  /// 回 null=離線/逾時。桌面端 path 白名單＝vault manifest，不在池內回紅。
+  Future<Map<String, dynamic>?> sendVaultTagUpdate({
+    required String path,
+    List<String> add = const [],
+    List<String> remove = const [],
+  }) =>
+      _requestVaultResponse(
+        DesktopBridgeGatewayMessageType.vaultTagUpdate,
+        {
+          'path': path,
+          if (add.isNotEmpty) 'add': add,
+          if (remove.isNotEmpty) 'remove': remove,
+        },
+      );
+
   /// 讀單一檔案（預覽器）。
   /// payload: {kind: text|image|binary, text?, base64?, size, truncated?}
   Future<Map<String, dynamic>?> sendVaultFile(
@@ -777,6 +890,52 @@ class MobileBridgeClient with ChangeNotifier {
         const {},
       );
 
+  /// [手機寫入端① 2026-11-26] 新建對話回流——桌面（真相源）落盤後回傳
+  /// 真 conversation（同 conversationList item 欄位格式）。
+  /// [clientConversationId] 冪等鍵：手機臨時 id（重試不雙生）。
+  /// 回 null=離線/逾時；回 {ok:true, payload:{conversation}}＝桌面已建。
+  Future<Map<String, dynamic>?> sendConversationCreate({
+    String title = '',
+    String? projectDoorId,
+    String? groupId,
+    String? clientConversationId,
+  }) =>
+      _requestVaultResponse(
+        DesktopBridgeGatewayMessageType.conversationCreate,
+        {
+          if (title.isNotEmpty) 'title': title,
+          'projectDoorId': ?projectDoorId,
+          'groupId': ?groupId,
+          if (clientConversationId != null)
+            'clientConversationId': clientConversationId,
+        },
+      );
+
+  /// [2026-11-22 陀飛輪+夢磚] 時刻磚夢列：最近夢境結論卡。
+  /// 回 null=離線/逾時；payload: {dreams: [{conclusion, decision, createdAt}]}
+  Future<Map<String, dynamic>?> sendDreamList({int limit = 2}) =>
+      _requestVaultResponse(
+        DesktopBridgeGatewayMessageType.dreamList,
+        {'limit': limit},
+      );
+
+  /// [SPEC §9.2-1 殘項清償 2026-11-24] 專案門清單（對話 tab L1 工作區列
+  /// 名稱糧道——取代「暫以 id 前 8 碼顯示」妥協）。
+  /// 回 null=離線/逾時；payload: {total, doors: [{id, name, createdAt}]}
+  Future<Map<String, dynamic>?> sendProjectDoorList({int limit = 100}) =>
+      _requestVaultResponse(
+        DesktopBridgeGatewayMessageType.projectDoorList,
+        {'limit': limit},
+      );
+
+  /// [SPEC §9.2-1 殘項清償 2026-11-24] 夥伴清單（頭像/名稱糧道）。
+  /// 回 null=離線/逾時；payload: {total, companions: [{id, name, avatar?}]}
+  Future<Map<String, dynamic>?> sendCompanionList({int limit = 100}) =>
+      _requestVaultResponse(
+        DesktopBridgeGatewayMessageType.companionList,
+        {'limit': limit},
+      );
+
   /// [SPEC §8.2] 單一對話歷史。
   Future<Map<String, dynamic>?> sendConversationHistory(
     String conversationId, {
@@ -788,17 +947,11 @@ class MobileBridgeClient with ChangeNotifier {
       );
 
   /// [SPEC §8.6 2026-11-14] 軟刪除對話。
+  /// [總體檢丁6 2026-11-25] 清掉舊裸 send——同一刪除曾發兩遍 request
+  /// （裸 send＋下方 _requestVaultResponse 正規路各一次，冪等無害但桌面
+  /// 收雙 request）。正規路自帶 id／payload，刪裸 send 零行為損失。
   Future<bool> sendConversationDelete(String conversationId) async {
     if (_socket == null || !isConnected) return false;
-
-    final id = 'delete-${DateTime.now().millisecondsSinceEpoch}';
-    _socket!.add(jsonEncode(
-      DesktopBridgeGatewayRequest(
-        id: id,
-        type: DesktopBridgeGatewayMessageType.conversationDelete,
-        payload: {'conversationId': conversationId},
-      ).toJson(),
-    ));
 
     // 同步回應會在 _onMessage 處理
     try {
@@ -829,10 +982,28 @@ class MobileBridgeClient with ChangeNotifier {
       );
 
   /// [SPEC §8.3 2026-11-14] 手機任務面板：列出排程任務
+  /// [SPEC §9.5 按鈕③地基 2026-11-24] payload 每 task 多兩欄：
+  /// enabled（下架不再消失，顯示下架態）＋ artifacts（[{name,time}] ≤3）。
   Future<Map<String, dynamic>?> sendTaskList() =>
       _requestVaultResponse(
         DesktopBridgeGatewayMessageType.taskList,
         const {},
+      );
+
+  /// [SPEC §9.5 按鈕③地基 2026-11-24] 上線/下架排程任務（改 jobs.json enabled）。
+  /// 回 {ok, payload:{enabled:新值}, error}；下線失敗必 ok:false（誠實）。
+  Future<Map<String, dynamic>?> sendTaskToggle(String id, bool enabled) =>
+      _requestVaultResponse(
+        DesktopBridgeGatewayMessageType.taskToggle,
+        {'id': id, 'enabled': enabled},
+      );
+
+  /// [SPEC §9.5 按鈕③地基 2026-11-24] 立即執行一次（hermes cron run 觸發）。
+  /// 回 {ok, payload:{started:true}, error}——觸發通道不存在時 ok:false。
+  Future<Map<String, dynamic>?> sendTaskRunNow(String id) =>
+      _requestVaultResponse(
+        DesktopBridgeGatewayMessageType.taskRunNow,
+        {'id': id},
       );
 
   /// 主動斷線
@@ -865,7 +1036,23 @@ class MobileBridgeClient with ChangeNotifier {
   void _scheduleReconnect() {
     if (!_autoReconnect) return;
     if (_reconnectAttempts >= _maxReconnectAttempts) {
-      _setError('已達最大重連次數（$_maxReconnectAttempts），請手動重連');
+      // [2026-11-23 Blue 報案「關 WiFi 後回 WiFi 也連不上」] 30 次上限後
+      // 不再死透——改降頻慢連（60s 一發）。原版 _setError 停機等人工是
+      // 狀態機對「網路恢復」全聾：出門 5G 輪完 30 次 → WiFi 回來沒人再試
+      // → 永遠離線（除非重殺 App）。慢連不清 attempts（誠實顯示曾達上限），
+      // _onDisconnect 偵測到網路變化會 reset——兩條喚醒路互相備援。
+      if (!_slowRetryArmed) {
+        _slowRetryArmed = true;
+        _setState(BridgeConnectionState.disconnected,
+            message: '已達最大重連次數（$_maxReconnectAttempts），降頻慢連中（60 秒一發）——網路恢復後自動重連');
+        debugPrint('[MobileBridge] 達重連上限——啟動 60s 慢連模式');
+      }
+      _reconnectTimer?.cancel();
+      _reconnectTimer = Timer(const Duration(seconds: 60), () {
+        if (_autoReconnect && _host != null) {
+          _doConnect();
+        }
+      });
       return;
     }
 
@@ -882,6 +1069,23 @@ class MobileBridgeClient with ChangeNotifier {
     });
   }
 
+  // [2026-11-23] 慢連模式旗標（達上限後 60s 一發；網路變化/手動重連解除）
+  bool _slowRetryArmed = false;
+
+  /// [2026-11-23 網路變化喚醒] App 生命週期復活（resume）或網路路徑變化時
+  /// 由上層呼叫。條件：本來有 autoReconnect 意願但不在線上 →
+  /// 重置 attempts + 解除慢連 + 立刻重連。修「WiFi 關→開後永遠連不回」：
+  /// 原狀態機只認自己的 timer 鏈，網路恢復事件沒有任何喚醒路徑。
+  void onNetworkReachableAgain() {
+    if (!_autoReconnect) return;
+    if (isConnected) return;
+    debugPrint('[MobileBridge] 網路恢復喚醒——重置重連計數');
+    _reconnectAttempts = 0;
+    _slowRetryArmed = false;
+    _reconnectTimer?.cancel();
+    _scheduleReconnect();
+  }
+
   // [11-16 出門直連] 候選位址（含 IPv6）——host 連不上時輪替。
   List<String> _altHosts = [];
   int _altIndex = 0;
@@ -893,6 +1097,38 @@ class MobileBridgeClient with ChangeNotifier {
   // [2026-11-20 sticky 端點直攻] reconnectWithToken 路標記「這一發是直攻」——
   // bootstrap 逐 host 呼叫時 attempts=0，靠此旗標讓 _doConnect 認得第一發。
   bool _stickyPreferred = false;
+
+  // [2026-11-29 v6→v4 自動 fallback] 已判定「死掉的 v6」—— errno 51（Network
+  // is unreachable＝ISP 換了 v6 前綴，位址已失效）的 host。作用：①輪替跳過它
+  // ②sticky 不直攻它。新連線週期（connect/reconnectWithToken）清空——ISP 可能
+  // 已發新前綴，值得再給一次機會。
+  String? _v6DeadHost;
+
+  // [2026-11-29 v6→v4 自動 fallback] 測試注入點：非 null 時取代
+  // WebSocket.connect（同簽名）。正式路徑永遠 null——零行為改動。
+  @visibleForTesting
+  static Future<WebSocket> Function(String url,
+      {Map<String, String>? headers})? connectorOverrideForTest;
+
+  static bool _isIPv6Host(String host) => host.contains(':');
+
+  /// [2026-11-29 v6→v4 自動 fallback] errno 51（ENETUNREACH）偵測——
+  /// SocketException.osError.errorCode==51 或訊息含 Network is unreachable。
+  /// ⚠️ errno 60（timeout）不是——維持既有輪替行為，此函數務必只認 51。
+  static bool _isNetworkUnreachable(Object e) {
+    if (e is SocketException) {
+      if (e.osError?.errorCode == 51) return true;
+    }
+    return e.toString().contains('Network is unreachable');
+  }
+
+  /// 候選集裡第一個 v4（非 IPv6）位址——errno 51 同輪 fallback 用。
+  String? _firstV4Candidate() {
+    for (final h in _altHosts) {
+      if (!_isIPv6Host(h) && h != _v6DeadHost) return h;
+    }
+    return null;
+  }
 
   /// [11-17] 斷線時從 PairedDesktopStore 重新載入候選（含當下最新的 v6）。
   Future<void> _reloadAltHostsFromStore() async {

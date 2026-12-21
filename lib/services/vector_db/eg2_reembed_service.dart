@@ -101,8 +101,12 @@ class Eg2ReembedService {
         if (result.modelVersion == 'mock-fallback') continue; // 引擎不可用
 
         db.execute(
+          // [小葵 2026-12-11 blade7 狀態機修復] 嵌入成功 → 一併轉 indexed
+          //（定讞根因同款防呆：所有「寫 embedding 的寫入點」都必須宣告
+          // 轉態，pending 列不得有向量活著卻隱形）。
           "UPDATE asset_index SET embedding = vector_as_f32(?), "
-          "  embed_model_version = ?, indexed_at = ? WHERE file_path = ?",
+          "  embed_model_version = ?, index_status = 'indexed', "
+          "  indexed_at = ? WHERE file_path = ?",
           [jsonEncode(result.vector), result.modelVersion,
            DateTime.now().millisecondsSinceEpoch, relPath],
         );

@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "outcome": "final_reply",
+  "turns": [
+    {
+      "turnIndex": 0,
+      "calls": [
+        {
+          "tool": "canvas_look",
+          "argKeys": [
+            "include"
+          ],
+          "errored": false,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "turnIndex": 1,
+      "calls": [
+        {
+          "tool": "delegate_batch",
+          "argKeys": [
+            "tasks"
+          ],
+          "errored": false,
+          "handoffKind": "delegate_batch",
+          "outcome": "ok"
+        },
+        {
+          "tool": "delegate_batch.spawn",
+          "argKeys": [
+            "tasks"
+          ],
+          "errored": false,
+          "handoffParent": 1,
+          "outcome": "ok"
+        },
+        {
+          "tool": "delegate_batch.return",
+          "argKeys": [
+            "task_1"
+          ],
+          "errored": false,
+          "handoffParent": 1,
+          "outcome": "ok"
+        },
+        {
+          "tool": "delegate_batch.return",
+          "argKeys": [
+            "task_2"
+          ],
+          "errored": true,
+          "handoffParent": 1,
+          "outcome": "fail"
+        }
+      ]
+    }
+  ]
+}

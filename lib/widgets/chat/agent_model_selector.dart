@@ -6,6 +6,7 @@
 // [教練 Agent 2026-07-30] 重構——改用 ProviderRegistry 取代硬編碼的
 // _allProviderInfos / _defaultGatewayUrl / _findProviderInfo。
 
+import 'dart:io' as io;
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 
@@ -91,6 +92,16 @@ class _AgentModelSelectorState extends State<AgentModelSelector> {
   static String? _cachedCurrentProvider;
   static bool _localProbeDone = false;
   static bool _localProbeResult = false;
+  // [DGX 消失修復 2026-12-04] dgx 探測結果 static 化——cache 未就緒的
+  // race 期先存這裡，階段 1 完成後補播（病根①配套）。
+  static bool _localProbeDgxRunning = false;
+  // [DGX 消失修復第三刀 2026-12-04] 探測結果廣播——病根②：
+  // 探測完成時掛著的 selector（快取 7 項版）如果 mounted=false 錯過
+  // setState，之後 cache 更新到 9 項也沒有任何人通知它重讀——
+  // 選單永遠渲染 7 項（Blue 兩次實測選單無 DGX 的真病根）。
+  // 修法：cache 版本號 ValueNotifier——所有 selector build 監聽，
+  // cache 一變全部重讀。
+  static final ValueNotifier<int> _cacheVersion = ValueNotifier(0);
 
   @override
   void initState() {
@@ -127,8 +138,11 @@ class _AgentModelSelectorState extends State<AgentModelSelector> {
       final List<ProviderMeta> available = [];
       final allMetas = ProviderRegistry.instance.allMetas();
 
+      // [DGX 2026-12-01] token-less 本地家庭（ollama/dgx）跳過 token 檢查
+      // ——dgx 由背景探測決定顯示（同 local 模式）。
+      const tokenlessLocalFamily = {'local', 'ollama', 'dgx'};
       for (final meta in allMetas) {
-        if (meta.id == 'local') continue;
+        if (tokenlessLocalFamily.contains(meta.id)) continue;
         try {
           final token = await StorageService.getToken(provider: meta.id);
           if (token != null && token.trim().isNotEmpty) {
@@ -167,6 +181,22 @@ class _AgentModelSelectorState extends State<AgentModelSelector> {
 
       // 階段 2：背景偵測 local model（不卡 UI）
       _probeLocalInBackground();
+      // [DGX 消失修復 2026-12-04 病根①配套] 階段 2 可能早已跑完
+      // （cache 未就緒 race）——探測結果存 static flag 了，這裡補播：
+      // 探測過且 dgx 活著但清單沒有 → 直接補進 cache＋UI。
+      if (_localProbeDone && _localProbeDgxRunning &&
+          !_cachedProviders!.any((p) => p.id == 'dgx')) {
+        final dgxMeta = ProviderRegistry.metaOf('dgx');
+        if (dgxMeta != null) {
+          _cachedProviders = [..._cachedProviders!, dgxMeta];
+          _cacheVersion.value++; // [DGX 消失修復③] 廣播：cache 變了
+          if (mounted) {
+            setState(() {
+              _availableProviders = _cachedProviders!;
+            });
+          }
+        }
+      }
     } catch (e) {
       debugPrint('[AgentModelSelector] _detectProviders failed: $e');
       if (mounted) {
@@ -190,17 +220,70 @@ class _AgentModelSelectorState extends State<AgentModelSelector> {
       localRunning = false;
     }
 
+    // [DGX 2026-12-01 Blue 令] DGX-Q3.8n 探測——隧道 18500 → DGX vLLM。
+    // 便宜本地大模型替代雲端 API 的訓練品質實證入口。
+    bool dgxRunning = false;
+    try {
+      final dgxUrl = ProviderRegistry.baseUrlOf('dgx');
+      if (dgxUrl != null) {
+        final dio = Dio(BaseOptions(
+          connectTimeout: const Duration(milliseconds: 1500),
+          receiveTimeout: const Duration(milliseconds: 1500),
+        ));
+        final resp = await dio.get('$dgxUrl/v1/models');
+        dio.close();
+        dgxRunning = resp.statusCode == 200;
+      }
+    } catch (_) {
+      dgxRunning = false;
+    }
+
     _localProbeDone = true;
     _localProbeResult = localRunning;
+    _localProbeDgxRunning = dgxRunning;
+    // [診斷 2026-12-04] 探測結果落盤（~/bridge_probe.log）——
+    // DGX 消失案的第二階段診斷：Blue 實測 race 修復後仍不見 DGX。
+    try {
+      final log = io.File(
+          '${io.Platform.environment['HOME']}/Library/Application Support/'
+          'bridge_app/probe_diagnostics.log');
+      log.writeAsStringSync(
+        '${DateTime.now().toIso8601String()} localRunning=$localRunning '
+        'dgxRunning=$dgxRunning mounted=$mounted '
+        'cacheNull=${_cachedProviders == null} '
+        'cacheIds=${(_cachedProviders ?? const []).map((p) => p.id).join(",")}\n',
+        mode: io.FileMode.append,
+      );
+    } catch (_) {}
 
-    if (localRunning && _cachedProviders != null) {
-      final localMeta = ProviderRegistry.metaOf('local');
-      if (localMeta != null && !_cachedProviders!.any((p) => p.id == 'local')) {
-        _cachedProviders = [..._cachedProviders!, localMeta];
+    // [DGX 消失修復 2026-12-04 Blue 報案] 病根①：mounted=true 但
+    // _cachedProviders 尚為 null（階段 1 未完成、階段 2 先跑完）→
+    // 舊碼 `_cachedProviders!` 在此 null assertion 崩潰、被上層 catch 吞掉
+    // → dgx/local 永遠不進清單（Blue：「Q3.8n 消失在選型清單」病例）。
+    // 修法：cache 未就緒時先把探測結果存 static flag，等階段 1 完成
+    // （_detectProviders 尾端）再補播；cache 就緒則照舊補。
+    final cache = _cachedProviders;
+    if (cache != null) {
+      final additions = <ProviderMeta>[];
+      if (localRunning) {
+        final localMeta = ProviderRegistry.metaOf('local');
+        if (localMeta != null && !cache.any((p) => p.id == 'local')) {
+          additions.add(localMeta);
+        }
+      }
+      if (dgxRunning) {
+        final dgxMeta = ProviderRegistry.metaOf('dgx');
+        if (dgxMeta != null && !cache.any((p) => p.id == 'dgx')) {
+          additions.add(dgxMeta);
+        }
+      }
+      if (additions.isNotEmpty) {
+        _cachedProviders = [...cache, ...additions];
+        _cacheVersion.value++; // [DGX 消失修復③] 廣播：cache 變了
         if (mounted) {
           setState(() {
             _availableProviders = _cachedProviders!;
-            _localRunning = true;
+            _localRunning = localRunning;
           });
         }
       }
@@ -257,6 +340,15 @@ class _AgentModelSelectorState extends State<AgentModelSelector> {
 
   @override
   Widget build(BuildContext context) {
+    // [DGX 消失修復③] 監聽 cache 版本——探測補項後（mounted 錯過
+    // setState 的 selector）靠這裡被喚醒重讀快取。
+    return ValueListenableBuilder<int>(
+      valueListenable: _cacheVersion,
+      builder: (context, _, __) => _buildBody(context),
+    );
+  }
+
+  Widget _buildBody(BuildContext context) {
     if (_isLoading) {
       // 載入中不顯示
       return const SizedBox.shrink();

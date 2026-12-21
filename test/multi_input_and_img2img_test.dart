@@ -71,15 +71,30 @@ void main() {
   });
 
   test('vision 輸出也可接 imageGen——看圖→改圖工作流', () {
+    // [2026-11-25 測試清雷隊] 4d734d89（2026-09-22/23 修 bug，Blue 實測抓包）
+    // 後 vision 有兩個輸出埠：'original'（原圖直通，image 型）+ 'output'（分析
+    // 文字，text 型）。本測試驗證的是「文字輸出埠不能硬接 image 輸入」，
+    // 故明確取 name=='output'（原本 .where(isOutput).first 會先命中較早宣告的
+    // 'original' 埠 → 型別匹配為 true 屬預期行為，非 bug）。
+    // 圖生圖正道是 original→image（另測於 imageGen port 測試）。
     final visionOut = NodeTypePorts.portsFor(WorkflowNodeType.vision)
-        .where((p) => p.isOutput)
+        .where((p) => p.isOutput && p.name == 'output')
+        .first;
+    final visionOriginal = NodeTypePorts.portsFor(WorkflowNodeType.vision)
+        .where((p) => p.isOutput && p.name == 'original')
         .first;
     final imageGenIn = NodeTypePorts.portsFor(WorkflowNodeType.imageGen)
         .where((p) => p.name == 'image')
         .first;
-    // vision 輸出是 text——不能直接接 image 輸入（型別不匹配是正確的）
+    // vision 文字輸出是 text——不能直接接 image 輸入（型別不匹配是正確的）
     expect(NodeConnection.isPortTypeMatch(visionOut.dataType, imageGenIn.dataType),
         isFalse,
         reason: 'vision 輸出 text 不能硬接 image 輸入——型別系統把關');
+    // 原圖直通埠 original 可接 image 輸入（真·圖生圖鏈路，4d734d89 設計目的）
+    expect(
+        NodeConnection.isPortTypeMatch(
+            visionOriginal.dataType, imageGenIn.dataType),
+        isTrue,
+        reason: 'vision original（原圖）接 imageGen image 輸入＝圖生圖正道');
   });
 }

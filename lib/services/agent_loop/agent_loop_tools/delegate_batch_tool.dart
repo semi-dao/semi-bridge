@@ -33,6 +33,7 @@ import '../../storage_service.dart';
 import '../agent_provider_profile.dart';
 import '../agent_profile_store.dart';
 import '../agent_tool.dart';
+import '../eval/behavior_trace_hook.dart';
 import '../../sovereignty/data_path_gate.dart';
 import '../../sovereignty/data_path_interceptor.dart';
 import '../../collab/swarm_campaign.dart'; // [TRIO M4] 開戰閘門守衛
@@ -164,6 +165,12 @@ class DelegateBatchTool extends AgentTool {
 
     debugPrint('[DelegateBatch] 收到 ${taskList.length} 個子代理任務，開始平行派發');
 
+    // [OPTIMIZE W1 刀7 2026-11-25] 跨 run 錄製——批次「發起」事件（一個
+    // spawn 節點，引數只記鍵名）。逐兵 outcome 在 Future.wait 後各自
+    // noteHandoffReturn（taskKey='task_i'，errored 記 ok/fail）。
+    // fail-open：錄製器任何例外絕不影響委派。
+    BehaviorTraceHook.instance.noteHandoffSpawn(name, args.keys);
+
     // [TRIO M5b 2026-09-23 Blue 令] 時時成本紀錄——作戰成敗數據至關重要：
     // 每兵 spawn 即記、完成即記成敗（帶當下累積 token——cost_tick 原料）
     final campaign = SwarmCommand.instance.active;
@@ -198,6 +205,11 @@ class DelegateBatchTool extends AgentTool {
       );
     } on TimeoutException {
       // 整批 timeout——但 Future.wait 會丟出，已完成的結果無法取得
+      // [刀7] 全兵記 fail 回報（outcome 誠實：整批逾時＝逐兵無完成證據）
+      for (var i = 0; i < taskList.length; i++) {
+        BehaviorTraceHook.instance.noteHandoffReturn(name,
+            errored: true, taskKey: 'task_${i + 1}');
+      }
       if (recorder != null) {
         unawaited(recorder.log('end',
             data: {'outcome': 'timeout', 'troops': taskList.length}));
@@ -205,6 +217,12 @@ class DelegateBatchTool extends AgentTool {
       return AgentToolResult.failure(
         '批次執行逾時（300 秒）。部分子代理可能仍在執行中。',
       );
+    }
+
+    // [刀7] 逐兵「完成回報」——errored 起於結果前綴 '[錯誤'（ok/fail only）
+    for (var i = 0; i < results.length; i++) {
+      BehaviorTraceHook.instance.noteHandoffReturn(name,
+          errored: results[i].startsWith('[錯誤'), taskKey: 'task_${i + 1}');
     }
 
     // [M5b] 成敗紀錄＋時時成本（當下 ApiUsageTracker 讀數）

@@ -63,6 +63,15 @@ class ProviderRouter {
   RoutedProvider? _current;
   RoutedProvider? get current => _current;
 
+  /// [修智慧選模 2026-11-27] 工具軌道旗標——AgentLoop 在進入主迴圈（需要
+  /// 工具呼叫的軌道）時設 true，純聊天直通道設 false。
+  /// ProductionAgentLoopLLMClient 的 default_local_first 分支讀此旗標：
+  /// true 且本地模型不在 tool-call 白名單 → 禁路由本地，落雲端階梯。
+  /// 病例（Blue 抓包 2026-11-27）：預設直連把需要工具的對話路由到
+  /// flutter_gemma（無 tool-call 能力）→ 工具呼叫格式崩潰自我修正死循環。
+  /// 白名單單一真相源：tool_call_capability.dart。
+  bool requireToolCapable = false;
+
   /// [小葵 2026-10-20 修復] billing 感知 URL——glm 有 Coding Plan（z.ai）
   /// 與按量（bigmodel.cn）兩個端點；BillingModes.getBaseUrl 會按使用者
   /// 選的計費模式回正確 URL。病例： setCurrent 用 ProviderRegistry 的
@@ -201,6 +210,22 @@ class ProviderRouter {
     // 現在：只有「自動模式」(provider == 'local' 或沒設) 才允許 Router 自己判斷；
     //   使用者明確選了非 local 的 provider 時，一律走使用者選的雲端。
     final storedProvider = await StorageService.getProvider();
+
+    // [DGX 2026-12-01] 使用者明選 dgx（本地 runtime 家庭）——直連 18500。
+    // 舊碼不認 dgx：cloudProvider(glm)≠stored(dgx)→非明選→自動模式
+    // 路由到 glm（z.ai 死鑰匙）→ 401（14:28 病例：考題三度 401）。
+    if (storedProvider == 'dgx') {
+      final dgxUrl = ProviderRegistry.baseUrlOf('dgx');
+      final r = RoutedProvider(
+        target: RoutedTarget.local,
+        providerId: 'dgx',
+        reason: '使用者明選 dgx（DGX-Q3.8n）——直連本地 vLLM',
+      );
+      _current = r;
+      _routedBaseUrl = dgxUrl;
+      return r;
+    }
+
     final userExplicitlyPickedCloud = storedProvider != null &&
         storedProvider.isNotEmpty &&
         storedProvider != 'local' &&

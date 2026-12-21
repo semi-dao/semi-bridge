@@ -281,13 +281,13 @@ class AgentSaveMemoryTool extends AgentTool {
         }
       }
 
-      final id = AgentKnowledgeService.instance.createMemory(
+      final id = await AgentKnowledgeService.instance.createMemory(
         title: title,
         content: content,
         tags: tags,
         memoryType: memoryType,
       );
-      // [T3] 非 L6 預設層：補 UPDATE layer（createMemory 不帶 layer）
+      // [T3] 非 L6 預設層：補 UPDATE layer（createMemory 落 L8 預設）
       if (layerCode != 'L6' && layerCode != null) {
         AgentKnowledgeService.instance.setMemoryLayer(id, layerCode);
       }

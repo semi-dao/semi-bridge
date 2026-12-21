@@ -232,6 +232,16 @@ class ProviderProfile {
       suggestedTaskChunkSize: 7,
       promptNudge: '收到工具結果後，請直接分析並用 patch_source_file 修復，不要先做額外確認。',
     ),
+    // [DGX 2026-12-01] DGX vLLM——隧道 18500。q38n 262k context、原生多模態。
+    'dgx': ProviderProfile(
+      provider: 'dgx',
+      model: 'qwen3.8-flash-next',
+      tier: ProviderTier.tier2,
+      apiParams: {'temperature': 0.3},
+      suggestedMaxTurns: 20,
+      suggestedTaskChunkSize: 7,
+      promptNudge: '收到工具結果後，請直接分析並執行下一步，不要先做額外確認。',
+    ),
     'local': ProviderProfile(
       provider: 'local',
       model: 'llama3.1:8b',

@@ -185,13 +185,18 @@ class ThemePackService {
   }
 
   /// 列出所有已安裝主題（內建 + 官方 + 第三方）
+  /// [12-18 Blue 令] 淺色整包下架——內建 light 不再列入。淺色復活時把
+  /// `_builtinLightPack()` 加回本方法即可（本體保留在檔案內，runtime 不可達）。
   Future<List<ThemePack>> listInstalled() async {
     final packs = <ThemePack>[];
 
     // 內建 dark
     packs.add(_builtinDarkPack());
-    // 內建 light
-    packs.add(_builtinLightPack());
+    // [12-18 Blue 令] 淺色模式視覺編排老舊雜亂——整包下架。
+    // 內建 light 自 listInstalled 移除（不再出現在輪播/設定頁可選清單）；
+    // 「即將上線」佔位卡由 ThemeSettingsPage 渲染。舊 prefs 曾選淺色者
+    // 由 ThemeProvider init fallback 回 dark。_builtinLightPack 本體保留
+    // 供日後淺色重做復活（檔案層歸檔，runtime 不可達）。
 
     // 第三方
     final prefs = await SharedPreferences.getInstance();
@@ -266,6 +271,11 @@ class ThemePackService {
   /// 測試用：取得內建 dark ThemePack
   @visibleForTesting
   ThemePack builtinDarkPackForTest() => _builtinDarkPack();
+
+  /// [12-18 淺色下架] 本體保留供日後淺色重做復活（加回 listInstalled 即復活），
+  /// 當前 runtime 不可達——掛 visibleForTesting 防 analyzer unused 警告。
+  @visibleForTesting
+  ThemePack builtinLightPackForTest() => _builtinLightPack();
 
   ThemePack _builtinLightPack() {
     return ThemePack(

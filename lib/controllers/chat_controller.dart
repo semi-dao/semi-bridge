@@ -27,7 +27,8 @@ import '../models/task_evidence.dart'; // P0.5 對話任務證據
 import '../services/tasks/task_dispatcher.dart'; // [隊友訊息流 C2]
 import '../services/chat_modes.dart'; // [聊天模式 B 線 2026-10-20 Blue 拍板]
 import '../services/compass/decision_card_store.dart'; // [小葵 2026-11-03] 待決策卡
-import '../services/memory_layer_service.dart'; // [H2/M3 2026-10-07] 記憶2域10層分層注入
+import '../services/search/memory_search_facade.dart'; // [記憶收斂刀4] 注入軌/檢索統一入口（R1 砍除後 layer_service 直呼退役）
+import '../services/search/chat_injection_route.dart'; // [C4 2026-12-20] 注入軌意圖分派（凍結法唯一觸點背後的實作本體）
 import '../services/collab/meeting_layer.dart'; // [TRIO M3.5 2026-09-22] 會議接線
 import '../services/collab/intel_pool.dart'; // [TRIO M3.5] 情報池（會議紀錄入池）
 import '../services/tasks/task_session.dart'; // [隊友訊息流 C2]
@@ -42,6 +43,7 @@ import '../models/second_brain_file_index.dart';
 import '../models/second_brain_trace.dart';
 import '../models/transurfing_brain.dart';
 import '../services/agent_activity_store.dart'; // [以利沙 Sprint 8 Step 5 2026-06-24]
+import '../services/conversation_activity_store.dart'; // [切對話思考狀態 2026-11-27]
 import '../widgets/bridge_cards/companion_status_helper.dart'; // [教練 Agent 2026-07-03] 關鍵字觸發
 import '../services/agent_motivation_engine.dart';
 import '../services/api_service.dart'; // [以利沙 Sprint 8 Step 6 2026-06-24]
@@ -106,6 +108,8 @@ import 'package:shared_preferences/shared_preferences.dart'; // [以利沙 修�
 
 // [教練 Agent S21] Agent Loop
 import '../services/agent_loop/agent_loop.dart';
+// [語言跟隨引擎 2026-11-28 Blue 令] 語言偵測＋對話層屬性解析
+import '../services/agent_loop/language_follow.dart';
 import '../services/agent_loop/agent_tool_registry.dart';
 import '../services/agent_loop/mcp_canvas_tools.dart'; // [Phase 0 Track A 2026-07-17]
 import '../widgets/canvas/v2/canvas_mcp_registry.dart'; // [教練 Agent 2026-07-20] 渲染感應器
@@ -114,6 +118,7 @@ import '../services/agent_loop/agent_loop_tools/delegate_subagent_tool.dart' as 
 import '../services/agent_loop/agent_loop_tools/entity_graph_canvas_place_executor.dart';
 import '../services/agent_loop/agent_loop_tools/open_setting_field_tool.dart';
 import '../services/canvas_store.dart';
+import '../services/canvas_mirror.dart'; // [A案鏡像制 2026-12-01 Blue 令]
 import '../services/entity_graph/entity_graph_service.dart';
 import '../services/agent_loop/agent_loop_tools/flutter_self_capture_executor.dart';
 import '../services/agent_loop/agent_loop_tools/mac_screen_capture_executor.dart'; // 保留 import 避免 breaking，但不再使用
@@ -130,6 +135,7 @@ import '../widgets/policy_confirm_dialog.dart';
 // [教練 Agent S20] Skills 系統
 import '../services/skills/skill_prompt_injector.dart';
 import '../services/paid_action_gate.dart';
+import '../services/budget_ledger.dart';
 import '../services/causal/causal_ledger_service.dart'; // [因果引擎 L2] 證據等級
 import '../services/causal/time_sense_service.dart'; // [時間感 L2] 相遇時間軸
 import '../services/life_tree/life_tree_store.dart'; // [2026-10-05] 對話自動裁決夢卡
@@ -137,9 +143,11 @@ import '../services/agent_loop/agent_loop_tools/tool_seek_tool.dart'
     show CompassToolSeekTool; // [小葵 2026-10-01] 本地士兵配備
 import '../services/correction_catcher.dart'; // [小葵 2026-10-14 M3] 修正捕手
 import '../services/squad_orchestrator.dart'; // [小葵 2026-11-17 §9.2 步驟3] 開小隊
+import '../services/response_router/response_router.dart'; // [W3 A案 第九刀 2026-11-25] 「誰回」路由接縫
 import '../services/squad_push_hook.dart'; // [pushSquadChanged 觸發線 2026-11-17] 小隊動態推播（fail-open 旁路）
 import '../services/calibration_breaker.dart'; // [小葵 2026-10-14 M3] 校準熔斷
 import '../services/brain_container/event_ledger.dart'; // [小葵 2026-10-14 M3] reaction 落盤
+import '../services/decision/logprob_decision_service.dart'; // [logprob shadow 12-09] 決策腦影子判斷
 
 /// [以利沙 Sprint 8 Step 1 2026-06-24]
 /// ChatController 骨架。
@@ -187,8 +195,210 @@ class ChatController extends ChangeNotifier {
   Conversation? _currentConversation;
   // [以利沙 Sprint 8 Step 1 2026-06-24]
   bool _isLoading = false;
+  // [切對話思考狀態 2026-11-27 Blue 抓包] 本輪 loop 綁定的對話 id——
+  // loading 從「全域單一旗標」升級為 per-conversation：UI 判斷「目前這個
+  // 對話在不在思考」用 isCurrentConversationLoading，不再被別的對話的
+  // loop 污染。start 時快照，finish 清（_activityStart/_activityFinish）。
+  String? _loadingConversationId;
   // [教練 Agent 2026-07-22] Phase H — 回覆指定訊息的目標
   Message? _replyTarget;
+
+  // ── [跨 controller 即時刷新 2026-12-04 Blue 報案] 訂閱 save 廣播 ──
+  // 病例：背景 controller（persistent/MCP 打入）落檔，前景面板綁的另一個
+  // ChatController 實例不知道，Blue 要切對話再切回來才刷新。
+  // 修法：訂閱 ConversationStore.onSaved；不是自己寫的對話更新（指紋≠
+  // 本實例）、且自己當前對話正是它 → syncCurrentConversationFromDisk()
+  // 對帳磁碟。自己的寫入指紼註冊進 registeredWriters 供排除。
+  // isLoading 中不搶（loop 正在跑，回合結束自有 notify）——防讀到中間態。
+  StreamSubscription<MapEntry<String, int>>? _storeSyncSub;
+
+  void _initStoreSync() {
+    if (_storeSyncSub != null) return;
+    ConversationStore.registeredWriters.add(identityHashCode(this));
+    _storeSyncSub = ConversationStore.onSaved.listen((event) {
+      final (convId, writer) = (event.key, event.value);
+      // 只排除「本實例剛寫的」——其他 controller 寫的要對帳。
+      if (writer != 0 && writer == identityHashCode(this)) return;
+      if (_loadingConversationId == convId) return; // 本對話 loop 跑中
+      if (_currentConversation?.id != convId) return; // 非我當前對話
+      // 自己寫的 save（save 內帶 0 指紋）也會到這——訊息數沒變就 no-op
+      syncCurrentConversationFromDisk();
+    });
+  }
+
+  // ── [切對話思考狀態 2026-11-27] ConversationActivityStore 掛鉤 ──
+  // 真相源在 services 層單例（11-05 泡泡防斷流同款思路）：本 controller 的
+  // loop 生命週期寫入 store（按對話 id），panel 重建／切對話都能接續顯示。
+  void _activityStart() {
+    final id = _currentConversation?.id;
+    if (id == null) return;
+    _loadingConversationId = id;
+    ConversationActivityStore.instance.start(id, this);
+    // 停止鍵直擊登記：panel 重建後新 controller 按停止→打到真正在跑的 controller。
+    ConversationActivityStore.instance.registerStop(id, stopAgent);
+  }
+
+  void _activityStage(String stage, {String? detail}) {
+    final id = _loadingConversationId;
+    if (id == null) return;
+    ConversationActivityStore.instance.setStage(id, stage, detail: detail);
+  }
+
+  void _activityLog(String line) {
+    final id = _loadingConversationId;
+    if (id == null || line.isEmpty) return;
+    ConversationActivityStore.instance.log(id, line);
+  }
+
+  void _activityFinish() {
+    // [泡泡消化制 2026-11-29] 收尾補吐：暫存區殘量（<3 則的餘數）整理成
+    // 最後一則思考鏈泡泡，並封鏈（chainId 重開，下一回合新鏈）。
+    // 必在熄燈前吐——所有收尾路徑（正常回覆／stop／錯誤／ApiService）
+    // 都過這道閘，一處鉤全部路徑。
+    _flushObservationChain();
+    _observationChainId = null;
+    ConversationActivityStore.instance.finish(_loadingConversationId, owner: this);
+    _loadingConversationId = null;
+    _cancelTurnStartWatchdog();
+  }
+
+  // ── [回合啟動看門狗 2026-11-30 缺陷#14 刀] ──
+  // 病例（11-30 兩度實錘）：訊息落檔 → _isLoading=true → 之間某個 await
+  // 無聲掛起（budget_ledger 零新條目＝LLM 從未被呼叫）→ 14 分鐘對人已讀不回，
+  // 靠使用者 ping 才踢活。對策：turn 開始後起看門狗——3 分鐘內 ledger
+  // 沒有任何新 LLM 條目＝回合啟動掛死，對話內落紅字系統訊息＋自動重發一次。
+  // 判準用 BudgetLedger（真相源），不看 CPU（CPU 判讀已被證偽兩次）。
+  Timer? _turnStartWatchdog;
+  DateTime? _turnStartAt;
+  int _turnStartRetryCount = 0;
+  String? _watchdogConversationId;
+  String? _turnStartMessageId; // [缺陷#14b] 本輪使用者訊息 id——靜默死亡判準錨點
+
+  void _startTurnStartWatchdog() {
+    _cancelTurnStartWatchdog();
+    _turnStartAt = DateTime.now();
+    _watchdogConversationId = _currentConversation?.id?.toString();
+    // 錨點＝本輪最後一則 user 訊息 id（回合有沒有產出以此對帳）
+    final ms = _currentConversation?.messages;
+    if (ms != null) {
+      for (final m in ms.reversed) {
+        if (m.role == 'user') {
+          _turnStartMessageId = m.id;
+          break;
+        }
+      }
+    }
+    _turnStartWatchdog = Timer.periodic(const Duration(seconds: 30), (_) {
+      _checkTurnStartWatchdog();
+    });
+  }
+
+  void _cancelTurnStartWatchdog() {
+    _turnStartWatchdog?.cancel();
+    _turnStartWatchdog = null;
+    _turnStartAt = null;
+  }
+
+  Future<void> _checkTurnStartWatchdog() async {
+    if (_turnStartWatchdog == null || _turnStartAt == null) return;
+    // [缺陷#14b 2026-11-30 三度實錾] 靜默回合死亡：17:10 案例＝訊息落檔後
+    // 回合在中途死掉（_isLoading 已被某條 catch 清掉），既無回覆也無錯誤
+    // 訊息——「沒回應＋沒紅字＋loading 熄」三無。舊狗只看 _isLoading 會被
+    // 這種死法繞過。新判準：本輪使用者訊息之後，對話裡沒有任何新訊息
+    // （assistant/系統都沒有）＝回合沒有產出 → 照樣咬。
+    final convCheck = _currentConversation;
+    final turnMsgId = _turnStartMessageId;
+    if (convCheck != null && turnMsgId != null) {
+      final idx = convCheck.messages.indexWhere((m) => m.id == turnMsgId);
+      if (idx >= 0 && idx == convCheck.messages.length - 1) {
+        // [缺陷#14b-fix 2026-12-02] 零產出狀態**不分 loading 態**——舊碼要求
+        // !_isLoading 才進咬分支，其餘 falls through 到下方「!_isLoading 清狗」，
+        // 靜默死亡若在 3 分鐘內清掉 loading，看門狗就自我繳械（00:32 案例
+        // 8 分鐘零紅字的機制）。正確語意：使用者訊息仍是末則＝零產出，
+        // 一律留守盯到 3 分鐘節點才判。
+        final elapsedSilent = DateTime.now().difference(_turnStartAt!);
+        if (elapsedSilent >= const Duration(minutes: 3)) {
+          // 咬前對帳 ledger：本輪開始後有無新 LLM 條目——有＝合法長輪
+          // （LLM 在跑只是還沒产出訊息），退哨不誤殺。
+          try {
+            final entries = await BudgetLedger.instance.snapshot();
+            final hasNewLlm = entries.any((e) =>
+                e.at.isAfter(_turnStartAt!) && e.kind == PaidActionKind.llm);
+            if (hasNewLlm) {
+              _cancelTurnStartWatchdog();
+              return;
+            }
+          } catch (_) {
+            return; // ledger 讀不到時不誤咬——fail-open
+          }
+          await _watchdogBite(elapsedSilent);
+        }
+        return;
+      } else if (idx >= 0 && idx < convCheck.messages.length - 1) {
+        // 有新訊息落地（回覆或紅字）＝本輪有產出——正常清狗。
+        _cancelTurnStartWatchdog();
+        return;
+      }
+    }
+    if (!_isLoading) {
+      // 回合已正常結束（快取路徑可能沒走 _activityFinish）——清狗。
+      _cancelTurnStartWatchdog();
+      return;
+    }
+    final elapsed = DateTime.now().difference(_turnStartAt!);
+    if (elapsed < const Duration(minutes: 3)) return;
+    // 狗咬前先對帳 ledger：本輪開始後有沒有任何新條目（LLM 發起過＝不是啟動掛死）
+    try {
+      final entries = await BudgetLedger.instance.snapshot();
+      final hasNewLlm = entries.any((e) =>
+          e.at.isAfter(_turnStartAt!) && e.kind == PaidActionKind.llm);
+      if (hasNewLlm) {
+        // LLM 已在跑（可能是長輪中段）——不是啟動掛死，退哨。
+        _cancelTurnStartWatchdog();
+        return;
+      }
+    } catch (_) {
+      // ledger 讀不到時不誤咬——fail-open（寧可漏抓不可誤殺正在跑的輪）。
+      return;
+    }
+    // 咬了：對話內紅字＋自動重發一次。
+    await _watchdogBite(elapsed);
+    return;
+  }
+
+  /// [缺陷#14b] 狗咬統一出口——掛死與靜默死亡兩路共用。
+  Future<void> _watchdogBite(Duration elapsed) async {
+    _cancelTurnStartWatchdog();
+    debugPrint('[TurnStartWatchdog] ⚠️ 回合無回應 ${elapsed.inMinutes} 分'
+        '（掛死或靜默死亡），重發 conv=$_watchdogConversationId');
+    final conv = _currentConversation;
+    String retry = '';
+    if (conv != null) {
+      for (final m in conv.messages.reversed) {
+        if (m.role == 'user') {
+          retry = m.content;
+          break;
+        }
+      }
+    }
+    _appendSystemError('這輪卡住了：${elapsed.inMinutes} 分鐘內沒有任何回應'
+        '（回合掛死或靜默死亡）。我自動重發一次。');
+    // [強制結束刀 2026-12-03 Blue 令] 解掛先掐斷殭屍輪的 LLM 連線——
+    // 只清 loading 態會留一條幽靈 stream 在背後燒錢跟新輪搶資源。
+    ApiService.abortActiveTurn();
+    if (_turnStartRetryCount < 1 && retry.isNotEmpty) {
+      _turnStartRetryCount++;
+      // 解掛：結束殭屍輪的 loading 態，讓重發走完整新輪。
+      _isLoading = false;
+      _activityFinish();
+      await sendDirectMessage(retry);
+    } else {
+      _isLoading = false;
+      _activityFinish();
+      _appendSystemError('重發也沒能叫醒本輪。請再送一次訊息，或重啟 App。');
+    }
+    _turnStartRetryCount = 0;
+  }
 
   /// [教練 Agent 2026-08-03] 公開 getter — UI 讀取目前回覆目標用於 banner
   Message? get replyTarget => _replyTarget;
@@ -381,6 +591,7 @@ class ChatController extends ChangeNotifier {
   /// [教練 Agent P0.5b-fix 2026-08-07] 確保 default executor 也訂閱 progressStream。
   /// Desktop Chat Panel 不注入 executor，用 default instance 時也需要進度事件。
   void ensureProgressSubscription() {
+    _initStoreSync(); // [跨 controller 即時刷新 2026-12-04] 與進度訂閱同梯隊掛上
     if (_imageProgressSub == null) {
       _subscribeImageProgress(_bridgeActionExecutor);
     }
@@ -495,6 +706,60 @@ class ChatController extends ChangeNotifier {
   /// loop_observation 泡泡用（原在 desktop_chat_panel，頁面切走即丟）。
   String? _lastBubbleSnippet;
 
+  /// [2026-11-22 雙寫驗屍] 泡泡注入決策——純函數可測。
+  /// 只有在「工具執行輪」（hasToolCall）且旁白够長且與上一條不同時才注入。
+  /// 收尾輪（無 tool call）的輸出＝最終回覆本體，由 sendMessage 主鏈入列，
+  /// 泡泡不得重複收（雙寫病例根因）。
+  static bool shouldInjectLoopBubble(
+          {required bool hasToolCall,
+          required String snippet,
+          String? lastSnippet}) =>
+      hasToolCall && snippet.length > 24 && snippet != lastSnippet;
+
+  // ── [Blue 拍板 2026-11-29 泡泡消化制「積三吐一＋收尾摺疊」] ──
+  // 病例：工具輪旁白每輪各落一則泡泡 → 結尾短時間內爆量噴泡泡，且未過濾
+  // 容易失焦（Blue 抓包）。修法：旁白先進暫存區，滿 3 則整理成一則
+  // 「思考鏈泡泡」吐出（陸續消化）；收尾補吐餘數。UI 端對思考鏈泡泡
+  // 收合渲染——結論留畫面、過程摺疊可點開。
+  // 真相源仍在訊息檔（messages 照落檔），panel 只是渲染器——
+  // 切對話思考狀態同款架構，不另立第二真相源。
+  final List<String> _pendingObservations = [];
+  String? _observationChainId;
+
+  /// 一則旁白入暫存區；滿 3 則自動整理吐一則。
+  void _noteObservation(String snippet) {
+    _observationChainId ??= 'chain-${DateTime.now().microsecondsSinceEpoch}';
+    _pendingObservations.add(snippet);
+    if (_pendingObservations.length >= 3) _flushObservationChain();
+  }
+
+  /// 把暫存區整理成一則思考鏈泡泡吐出（冪等：吐完清空，重複呼叫無害）。
+  /// 「整理一遍」的最小確定性實現：去空行、去相鄰重複。
+  void _flushObservationChain() {
+    if (_pendingObservations.isEmpty) return;
+    final chain = <String>[];
+    for (final s in _pendingObservations) {
+      final line = s.replaceAll('\n', ' ').trim();
+      if (line.isNotEmpty && (chain.isEmpty || line != chain.last)) {
+        chain.add(line);
+      }
+    }
+    _pendingObservations.clear();
+    if (chain.isEmpty) return;
+    final merged = chain.join('\n');
+    // fire-and-forget 不擋 loop（舊行為同款時序）
+    Future.microtask(() {
+      injectAssistantMessage(
+        merged,
+        metadata: {
+          'kind': 'loop_observation_chain',
+          'chainId': _observationChainId,
+          'entries': chain.length,
+        },
+      );
+    });
+  }
+
   /// [教練 Agent 2026-08-07] 即時階段回饋——Agent Loop 的 thinking/tool_start/timeout 等
   void Function(
     String stage, {
@@ -528,10 +793,30 @@ class ChatController extends ChangeNotifier {
   /// P0b: Agent 導航回調 — 讓 Agent 能帶使用者到設定頁
   /// UI 層（DesktopChatPanel / ChatScreen）設定此回調來接收導航請求。
   OnNavigateToSetting? onNavigateToSetting;
+  /// [T2-4 瀏覽器代操開光 2026-11-30 Blue 令] 注入 BrowserAutomationService——
+  /// 病例：browser 三件組（navigate/screenshot/click）只在 registry 註冊條件
+  /// service != null 才掛，但 chat_controller 的 withDefaults 從未傳入
+  /// → agent loop 工具面零瀏覽器工具（00:21 它誠實回報「沒有可開網頁的
+  /// 工具」——觀測正確，引擎側接線缺口）。
+  dynamic browserAutomationService;
+
+  /// [T2-4 補刀2 2026-12-01] 晚到接線重組——browserAutomationService 在
+  /// App 啟動後期（gateway 初始化）才注入，但 _agentToolRegistry 可能已
+  /// 在更早的第一則訊息懶建並快取（00:29 病例：registry 無 browser 工具
+  /// → agent 收「工具不存在」）。setter 到位時作廢快取，下則訊息重建。
+  set browserAutomationServiceLate(dynamic service) {
+    browserAutomationService = service;
+    _agentToolRegistry = null;
+    _agentLoopInited = false;
+  }
 
   /// [Phase 0 Track A 2026-07-17] MCP 畫布執行器 — 讓 Agent Loop 能操作畫布
   /// 由 UI 層設定，傳入 McpCanvasExecutor 實作。
   McpCanvasExecutor? mcpCanvasExecutor;
+
+  /// [A案鏡像制 2026-12-01 Blue 令] 當前前景畫布 ID getter——UI 層注入
+  /// （同 activeCanvasIdGetter 邏輯）。鏡像日誌用它找「痕跡該跟著走」的畫布。
+  String? Function()? currentCanvasIdProvider;
 
   // ──────────────────────────────────────────────
   // 專案門 / Bridge Action
@@ -1526,6 +1811,7 @@ class ChatController extends ChangeNotifier {
         screenCaptureExecutor: screenCaptureExecutor,
         onNavigateToSetting: onNavigateToSetting,
         mcpCanvasExecutor: mcpCanvasExecutor, // [Phase 0 Track A 2026-07-17]
+        browserAutomationService: browserAutomationService,
       );
 
       _agentLoop = AgentLoop(
@@ -1606,6 +1892,28 @@ class ChatController extends ChangeNotifier {
   /// - `<<ALL_DONE>>` → 全部完成
   ///
   /// 回傳過濾後的乾淨文字（標記移除）。
+  /// [2026-11-29 泡泡元資料洩漏刀] LLM 內部元資料標籤清淨器——從
+  /// _processStepMarkers 抽出成共用函式：最終回覆與 onProgress 旁白 snippet
+  /// 兩條出站河道共用一支掃帚（出口閘盤點原則：一条清淨器只掛一条河道＝
+  /// 換河道再犯）。
+  String _stripLLMMetadataTags(String text) {
+    if (!text.contains('<')) return text; // 快速路徑
+    final cleaned = text
+        .replaceAll(
+          RegExp(r'<emotion>\s*\w*\s*</emotion>\s*', caseSensitive: false),
+          '',
+        )
+        .replaceAll(
+          RegExp(
+            r'<confidence>\s*[\d.]*\s*</confidence>\s*',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .trim();
+    return cleaned.isEmpty ? text : cleaned; // 清空後回傳原文防消失
+  }
+
   Future<String> _processStepMarkers(String reply) async {
     String cleaned = reply;
 
@@ -1764,6 +2072,25 @@ class ChatController extends ChangeNotifier {
     return cleaned;
   }
 
+  /// [語言跟隨引擎 2026-11-28 Blue 令] 解析本輪回覆語言（對話層屬性）：
+  /// 偵測本則訊息 → 明確就用它（中途換語言即時跟隨）並寫回對話屬性；
+  /// 偵測不出（other）→ 維持對話已儲存的語言（第一則錨定效應）。
+  /// 回傳 'zh'|'en'（無任何資訊時預設 zh，行為與現行寫死中文零差異）。
+  String resolveReplyLanguage(String userMessage) {
+    final conv = _currentConversation;
+    final detected = LanguageFollow.detect(userMessage);
+    if (detected == 'other') {
+      return conv?.replyLanguage ?? 'zh';
+    }
+    if (conv != null && conv.replyLanguage != detected) {
+      debugPrint('[LanguageFollow] 對話 ${conv.id} 回覆語言 → $detected'
+          '（原 ${conv.replyLanguage ?? '未設定'}）');
+      _currentConversation = conv.copyWith(replyLanguage: detected);
+      unawaited(ConversationStore.save(_currentConversation!));
+    }
+    return detected;
+  }
+
   Future<AgentLoopResult?> _runAgentLoopIfNeeded({
     required String userMessage,
     String? companionPersona,
@@ -1785,9 +2112,11 @@ class ChatController extends ChangeNotifier {
 
     // [2026-07-20] 如果上層沒帶 contextMemory（shouldDeferBrainInstrumentation 跳過了），
     // 用 BrainContainerService 做語意搜尋注入。對齊 Hermes——記憶是自動的，不需原生 Agent主動 memory_search。
-    contextMemory ??= await BrainContainerService.instance.getFormattedContext(
-      userMessage,
-    );
+    // [C4 向量庫補完計劃 2026-12-20] 注入前先過意圖路由器（fact=直通原體零漂移，
+    // decision_history/blind_spot=換召回策略；strategy 本體在 ChatInjectionRoute，
+    // 意圖層任何炸裂 fail-quiet 降回現行 getFormattedContext，比照下方 L2136 先例）。
+    contextMemory ??= await ChatInjectionRoute.instance
+        .assemble(userMessage: userMessage);
     if (contextMemory.isNotEmpty) {
       debugPrint('[AgentLoop] 記憶注入: ${contextMemory.length} 字');
     }
@@ -1796,9 +2125,13 @@ class ChatController extends ChangeNotifier {
     // 語意檢索（上面）管「相關性」，分層快照管「身分連續」：
     // L1 鐵則＋L2 身分＋L3 專案熱每次隨身（窗口 ~8K tokens），
     // L4-L10 永不全量注入、只走上面檢索引用。超窗口走升降溫不刪除。
+    // [記憶收斂戰線・刀4 2026-11-26] 注入軌入口收口：呼叫改經
+    // MemorySearchFacade.workingInjection()（檢索統一入口的注入側；
+    // 內部照舊 MemoryLayerService.buildInjectionSection——注入軌非
+    // search，report §4 保持獨立，只做入口收口不做合併）。
     try {
       final (layerSection, overCap) =
-          MemoryLayerService.instance.buildInjectionSection();
+          MemorySearchFacade.instance.workingInjection();
       if (layerSection.isNotEmpty) {
         contextMemory = layerSection + (contextMemory.isEmpty ? '' : '\n$contextMemory');
         debugPrint(
@@ -1987,8 +2320,17 @@ class ChatController extends ChangeNotifier {
           '自稱「$companionName」或「我」，絕不自稱小葵、絕不借用其他夥伴的名字。';
     }
 
+    // [語言跟隨引擎 2026-11-28 Blue 令] 本輪回覆語言＝對話層屬性解析
+    // （第一則錨定、中途換語言即時跟隨；偵測不出維持已存值）。
+    // 單一咽喉點：builder 注入、run() 直通道/輕裝補注入都吃這一個值。
+    final replyLanguage = resolveReplyLanguage(userMessage);
+
     final systemPrompt = AgentLoopPromptBuilder.build(
       budgetEye: budgetEyeText,
+      replyLanguage: replyLanguage, // [語言跟隨引擎] 每輪語言事實注入
+      // [W2 提示詞減重 2026-12-10] 本輪訊息進案例庫檢索——
+      // 病例教訓按需注入（命中 trigger 才帶，不命中零注入）
+      userMessage: userMessage,
       timelineSection: await _buildTimelineSection(),
       companionPersona: personaWithTone,
       toolRegistry: _agentToolRegistry!,
@@ -2013,6 +2355,11 @@ class ChatController extends ChangeNotifier {
       // [聊天模式 B 線 2026-10-20 Blue 拍板] 每輪注入當前模式的紀律 prompt
       // （自由對話模式 prompt 為 null＝不注入，零回歸）
       chatModePrompt: ChatModeService.instance.currentPrompt,
+      // [總體檢第三波 2026-11-25 Blue 拍板] 動機引擎回灌行為——
+      // 每輪現取快照渲染成狀態感摘要（引擎掛→null→整段不注入，fail-open）
+      motivationSection: await AgentMotivationEngine.promptSectionForAgent(
+        _activeCompanion?.name,
+      ),
     );
 
     final sanitizedMessage = AgentToolCallParser.sanitize(userMessage);
@@ -2039,6 +2386,10 @@ class ChatController extends ChangeNotifier {
       systemPrompt: systemPrompt,
       userMessage: fullUserMessage,
       conversationId: _currentConversation?.id, // [T12-④] 對話歸屬落輪
+      // [語言跟隨引擎 2026-11-28] 直通道/輕裝等替換式 prompt 路徑的語言事實
+      replyLanguage: replyLanguage,
+      // [lite 人格回歸 2026-12-03] 活躍夥伴人格全文——lite 路徑補回人格段
+      companionPersona: _activeCompanion?.systemPrompt,
       maxTurns: AgentLoop.hardMaxTurns, // [2026-09-18] Hermes 模式——無輪數限制（Blue 拍板對齊小葵）
       prohibitPaidTools: prohibitPaidTools, // [教練 Agent 2026-08-20] 機器輪次禁用付費工具
       onProgress: (turnIndex, maxTurns, toolCall, toolResult, llmOutput) {
@@ -2049,19 +2400,28 @@ class ChatController extends ChangeNotifier {
         // 吃掉，切走期間的觀察永久丟失、回來不補。
         // 落點：controller 永遠活著，inject 直接落檔；UI 訂閱
         // onAgentLoopProgress 只做渲染（loop log、回合數）。
-        final snippet = AgentToolCallParser.extractText(llmOutput).trim();
-        if (snippet.length > 24 && snippet != _lastBubbleSnippet) {
+        var snippet = AgentToolCallParser.extractText(llmOutput).trim();
+        // [Blue 抓包 2026-11-29 泡泡元資料洩漏] <emotion>/<confidence> 標籤
+        // 清淨器只掛最終回覆出口（_processStepMarkers）；工具輪旁白走
+        // onProgress snippet 另一條河道——同款「多條出站河道」病，泡泡每則
+        // 開頭帶著 <emotion>neutral</emotion><confidence>0.9</confidence>
+        // 出站。同一支清淨器補上（出口閘盤點所有提前 return/旁路河道）。
+        snippet = _stripLLMMetadataTags(snippet);
+        // [2026-11-22 雙寫驗屍] 收尾輪（toolCall==null）的 llmOutput＝最終回覆
+        // 本體——它稍後由 sendMessage 主鏈以正式 assistant 訊息入列（含
+        // provenance metadata）。泡泡若再收一份＝同內容雙寫（病例：assistant
+        // 回覆出現 tutorial- 前綴雙份，11-12 既有、非刀A引入——老病老藥）。
+        // 泡泡語意＝「工具執行中的中間觀察」，只收 tool 輪（toolCall!=null）。
+        if (shouldInjectLoopBubble(
+          hasToolCall: toolCall != null,
+          snippet: snippet,
+          lastSnippet: _lastBubbleSnippet,
+        )) {
           _lastBubbleSnippet = snippet;
-          // 每輪第一次有旁白就落——fire-and-forget 不擋 loop
-          Future.microtask(() {
-            injectAssistantMessage(
-              snippet,
-              metadata: {
-                'kind': 'loop_observation',
-                'turn': turnIndex + 1,
-              },
-            );
-          });
+          // [泡泡消化制 2026-11-29 Blue 拍板] 不再每輪直接落泡泡（結尾爆量
+          // 病例）——改入暫存區，滿 3 則整理吐一則；收尾由 _activityFinish
+          // 補吐餘數。
+          _noteObservation(snippet);
         }
         onAgentLoopProgress?.call(
           turnIndex,
@@ -2072,9 +2432,23 @@ class ChatController extends ChangeNotifier {
               : (toolResult?.success == false ? 'failed' : null),
           snippet,
         );
+        // [切對話思考狀態 2026-11-27] 近況日誌同步寫真相源（panel 重建後
+        // 切回來接續顯示）——💭 旁白行；🔧 工具行由 panel 端渲染同款格式，
+        // 這裡以 tool 成敗記錄，兩者語意與 _pushLoopLog 對齊。
+        final logSnippet = snippet.trim();
+        if (logSnippet.isNotEmpty) {
+          _activityLog('💭 ${logSnippet.replaceAll('\n', ' ')}');
+        } else if (toolCall != null) {
+          _activityLog(
+            '🔧 ${toolCall.name}${toolResult?.success == false ? ' ✗' : ' ✓'}',
+          );
+        }
       },
       onStage: (stage, {toolName, detail}) {
         // [教練 Agent 2026-08-07] 即時進度回饋——讓使用者看到 Agent 在幹嘛
+        // [切對話思考狀態 2026-11-27] 同時寫真相源——切走再回來，panel
+        // 重建後直接從 store 接續顯示目前 stage（不依賴舊 panel 欄位）。
+        _activityStage(stage, detail: detail);
         onAgentLoopStage?.call(stage, toolName: toolName, detail: detail);
       },
       isCancelled: () => _isLoading == false, // 如果 loading 被取消
@@ -2097,7 +2471,72 @@ class ChatController extends ChangeNotifier {
       },
     );
 
+    // [A案鏡像制 2026-12-01 Blue 令] 回合收尾——本輪碰過畫布就把痕跡鏡像進
+    // 畫布綁定對話（「同一件事的痕跡要跟著那件事走」）。fail-open：鏡像
+    // 屬痕跡增益，失敗只留日誌，絕不擋主對話回覆。
+    await _mirrorCanvasTouch(result, userMessage);
+
     return result;
+  }
+
+  /// [A案鏡像制 2026-12-01 Blue 令] 把本回合的畫布工作鏡像進畫布綁定對話。
+  ///
+  /// 觸發條件（全部成立才鏡像，零噪音）：
+  /// ① 來源對話不是畫布對話本尊（畫布頁自己工作不需要抄給自己——自我鏡像防呆）
+  /// ② 有前景畫布 id（currentCanvasIdProvider）
+  /// ③ 本回合有「成功的畫布寫入工具」呼叫（唯讀 canvas_* 不算）
+  ///
+  /// 鏡像形態（兩則，人話完整）：
+  /// - user 角色：觸發這次工作的人類原文（截斷）——畫布頁看得到「為什麼做」
+  /// - assistant 角色：操作軌跡條列＋agent 結論——畫布頁看得到「做了什麼」
+  Future<void> _mirrorCanvasTouch(
+    AgentLoopResult? result,
+    String userMessage,
+  ) async {
+    if (result == null) return;
+    try {
+      final conv = _currentConversation;
+      if (conv == null || conv.isProjectCanvas) return; // ①
+      final canvasId = currentCanvasIdProvider?.call();
+      if (canvasId == null || canvasId.isEmpty) return; // ②
+      final touched = result.turns
+          .where((t) =>
+              t.toolCall != null &&
+              t.toolResult?.success == true &&
+              CanvasMirror.isCanvasTouch(t.toolCall!.name))
+          .toList();
+      if (touched.isEmpty) return; // ③
+      final trail = touched
+          .map((t) {
+            final args = t.toolCall!.args.entries
+                .take(3)
+                .map((e) => '${e.key}=${e.value}')
+                .join(', ');
+            return '· ${t.toolCall!.name}'
+                '${args.isEmpty ? '' : '（${CanvasMirror.clipped(args, max: 120)}）'} ✓';
+          })
+          .join('\n');
+      // 自我鏡像防呆由 appendToCanvasConversation 內部再擋一層（來源 id）
+      await CanvasMirror.appendToCanvasConversation(
+        canvasId: canvasId,
+        fromConversationId: conv.id,
+        role: 'user',
+        content:
+            '〔來自對話「${conv.title}」的畫布工作〕\n'
+            '人類指令：${CanvasMirror.clipped(userMessage)}',
+      );
+      await CanvasMirror.appendToCanvasConversation(
+        canvasId: canvasId,
+        fromConversationId: conv.id,
+        role: 'assistant',
+        content:
+            '我在這個畫布上做了 ${touched.length} 個操作：\n$trail\n\n'
+            '結論：${CanvasMirror.clipped(result.reply)}',
+        speakerId: _activeCompanion?.id ?? 'native-agent',
+      );
+    } catch (e) {
+      debugPrint('[CanvasMirror] 鏡像失敗（fail-open，不影響主對話）：$e');
+    }
   }
 
   /// [2026-07-19] 使用者插嘴——AgentLoop 運行中注入訊息
@@ -2177,6 +2616,32 @@ class ChatController extends ChangeNotifier {
     await _maybeEmitSquadReportCard();
     notifyListeners();
     onScrollToBottom?.call();
+  }
+
+  /// [UI 誠實顯示 2026-11-27 Blue 抓包病2] 從磁碟重載「當前對話」到記憶體。
+  /// 病例：loop 跑在舊 ChatController（panel 以 ValueKey(convId) 掛載，
+  /// 中途重建→新 controller 從磁碟載入開跑前快照）。舊 controller 終局
+  /// 落檔後 notify 的是舊實例，活著的 panel 訂閱的是新 controller 的過期
+  /// 記憶體清單→錯誤回覆寫進 conversations.json 了但泡泡永不出現
+  /// （15:38 病例，Blue 完全沒看到）。
+  /// 修法：panel 偵測「本對話 running→stopped」邊緣時呼叫本方法對帳——
+  /// 磁碟是各 controller 共寫的單一真相源，以它為準刷新顯示。
+  Future<void> syncCurrentConversationFromDisk() async {
+    final id = _currentConversation?.id;
+    if (id == null) return;
+    try {
+      final onDisk = await ConversationStore.getById(id);
+      if (onDisk != null &&
+          onDisk.messages.length >
+              (_currentConversation?.messages.length ?? 0)) {
+        _currentConversation = onDisk;
+        notifyListeners();
+        debugPrint('[ChatController] 磁碟對帳：對話 $id 刷新為 '
+            '${onDisk.messages.length} 則');
+      }
+    } catch (e) {
+      debugPrint('[ChatController] 磁碟對帳失敗（fail-quiet）: $e');
+    }
   }
 
   /// [教練 Agent 2026-07-22] Phase 5 互動式教學
@@ -2279,7 +2744,12 @@ class ChatController extends ChangeNotifier {
   void stopAgent() {
     if (_isLoading) {
       debugPrint('[ChatController] 使用者按下停止鍵，AgentLoop 將在下一輪取消');
+      // [強制結束刀 2026-12-03 Blue 令] 不只等下一輪——直接掐斷進行中的
+      // LLM 請求（App 自體強制結束，停止鍵即刻生效回到待命聽資訊狀態）。
+      ApiService.abortActiveTurn();
+      _cancelTurnStartWatchdog();
       _isLoading = false;
+      _activityFinish(); // [切對話思考狀態 2026-11-27] 停止＝運行燈熄滅
       _thoughtStage = null;
       _thoughtPulse = false;
       notifyListeners();
@@ -3763,6 +4233,7 @@ class ChatController extends ChangeNotifier {
   void stopThinking() {
     _thoughtPulseTimer?.cancel();
     _isLoading = false;
+    _activityFinish(); // [切對話思考狀態 2026-11-27]
     _thoughtStage = null;
     _thoughtPulse = false;
     _thoughtTelemetry = const AgentActivityTelemetry();
@@ -4026,6 +4497,7 @@ class ChatController extends ChangeNotifier {
     _thoughtPulseTimer?.cancel();
     AgentActivityStore.instance.idle();
     _isLoading = false;
+    _activityFinish(); // [切對話思考狀態 2026-11-27]
     _thoughtStage = null;
     _thoughtPulse = false;
     _thoughtTelemetry = const AgentActivityTelemetry();
@@ -4044,6 +4516,7 @@ class ChatController extends ChangeNotifier {
     required AgentActivityTelemetry thoughtTelemetry,
   }) {
     _isLoading = true;
+    _activityStart(); // [切對話思考狀態 2026-11-27] bridge action 同軌
     _thoughtStage = stage;
     _activeBridgeActionLabel = activeBridgeActionLabel;
     _lastBridgeActionLabel = activeBridgeActionLabel;
@@ -4082,6 +4555,20 @@ class ChatController extends ChangeNotifier {
   // ── 新增 getters ──────────────────────────────────
   // [以利沙 Sprint 8 Step 6 2026-06-24]
   bool get isLoading => _isLoading;
+  /// [切對話思考狀態 2026-11-27 Blue 抓包] per-conversation loading——
+  /// 「目前這個對話」是否正在思考。切到別的對話（迴圈還在上個對話跑）→
+  /// 回 false，UI 顯示正常；切回跑 loop 的對話 → 回 true 恢復思考中顯示。
+  /// 跨 controller 實例（panel 重建）的真相補查走 ConversationActivityStore。
+  bool get isLoadingForCurrentConversation {
+    if (_isLoading &&
+        (_loadingConversationId == null ||
+            _loadingConversationId == _currentConversation?.id)) {
+      return true;
+    }
+    // panel 重建後的沉默 loop（舊 controller 還跑著）：查真相源。
+    final id = _currentConversation?.id;
+    return id != null && ConversationActivityStore.instance.isRunning(id);
+  }
   // [教練 Agent 2026-08-08] 教練模式 debug 暴露
   bool get isLoadingForDebug => _isLoading;
   dynamic get agentLoopForDebug => _agentLoop;
@@ -6942,6 +7429,9 @@ class ChatController extends ChangeNotifier {
         final result = await _agentLoop!.run(
           systemPrompt: merged,
           userMessage: meetingPrompt,
+          // [lite 人格回歸 2026-12-03] 發言者是該 agentId 的夥伴（非前台活躍
+          // 夥伴）——人格原料取本輪真正發言者 companion，避免身份錯置。
+          companionPersona: companion?.systemPrompt,
           maxTurns: 6, // 會議發言短輪——不需要 30 輪
         );
         return result.reply;
@@ -6956,6 +7446,8 @@ class ChatController extends ChangeNotifier {
         systemPrompt: '你是會議主持人。只輸出會議紀錄與 RESOLUTION| 決議行，'
             '格式嚴格：\nRESOLUTION|執行者id或ME|決議內容\n沒有決議寫 NONE',
         userMessage: transcript,
+        // [lite 人格回歸 2026-12-03] 統一带上活躍夥伴人格（null 零回歸）
+        companionPersona: _activeCompanion?.systemPrompt,
         maxTurns: 1, // 主持人不呼叫工具
       );
       return result.reply;
@@ -7031,6 +7523,9 @@ class ChatController extends ChangeNotifier {
       final result = await _agentLoop!.run(
         systemPrompt: systemPrompt,
         userMessage: session.instruction,
+        // [lite 人格回歸 2026-12-03] 與 _buildTaskSystemPrompt 的人格原料
+        // 同源（_activeCompanion）——派工走 lite 路徑時人格不再消失。
+        companionPersona: _activeCompanion?.systemPrompt,
         maxTurns: AgentLoop.hardMaxTurns,
         onProgress: (turnIndex, maxTurns, toolCall, toolResult, llmOutput) {
           if (toolCall == null) return;
@@ -7173,6 +7668,19 @@ class ChatController extends ChangeNotifier {
 
     final base = AgentLoopPromptBuilder.build(
       budgetEye: budgetEyeText,
+      // [W2 提示詞減重 2026-12-10] 派工軌同享案例庫按需注入——
+      // 任務指令當檢索源（聊天/派工兩軌行為一致）
+      userMessage: session.instruction,
+      // [語言跟隨引擎 2026-11-28] 派工軌語言跟隨——以任務指令偵測；
+      // 偵測不出維持所綁對話的對話層語言（fail-open zh 零回歸）。
+      replyLanguage: LanguageFollow.resolve(
+        stored: session.conversationId != null
+            ? _conversations
+                .where((c) => c.id == session.conversationId)
+                .firstOrNull?.replyLanguage
+            : _currentConversation?.replyLanguage,
+        latestMessage: session.instruction,
+      ),
       timelineSection: await _buildTimelineSection(),
       companionPersona: personaWithTone, // [T12-⑧] M2 語氣層
       toolRegistry: _agentToolRegistry!,
@@ -7181,6 +7689,11 @@ class ChatController extends ChangeNotifier {
       // [聊天模式 B 線 2026-10-20 Blue 拍板] 派工路徑也吃模式紀律
       // （自主長跑模式與派工場景天然重疊；自由對話不注入零回歸）
       chatModePrompt: ChatModeService.instance.currentPrompt,
+      // [總體檢第三波 2026-11-25 Blue 拍板] 動機引擎回灌行為——
+      // 派工（自主長跑）同樣帶狀態感（引擎掛→null→不注入，fail-open）
+      motivationSection: await AgentMotivationEngine.promptSectionForAgent(
+        _activeCompanion?.name,
+      ),
     );
 
     return '''
@@ -7271,7 +7784,31 @@ $base
       for (final sq in squads) {
         await ConversationStore.save(sq);
       }
+      // [2026-11-22 桌面側欄樹狀歸位] 刀2：母對話自動命名接線——本路徑直存
+      // ConversationStore，繞過 _maybeAutoTitle（這正是「分支出小隊後母仍
+      // (未命名)」的病根）。母仍「未命名對話/空」時取首則使用者訊息前 12 字
+      // （extractTitleFromText 同款 12 字政策＋助詞前綴/問句詞尾過濾＝敏感
+      // 過濾照舊）；母無任何舊訊息時退回「開小隊：」後的隊名列表。
+      String? parentAutoTitle;
+      if (parent.title == '未命名對話' || parent.title.isEmpty) {
+        final firstUserMsg = parent.messages
+            .where((m) => m.role == 'user' && m.content.trim().isNotEmpty)
+            .map((m) => m.content)
+            .firstOrNull;
+        // 素材優先序：①首則一般使用者訊息（正常聊天過的路徑，理應已被
+        // _maybeAutoTitle 命名過，走到這代表內容全空）②本指令剝掉「開小隊」
+        // 前綴後的隊名列表（開場即開小隊→「菜單、採買、預算」當標題素材）
+        final firstUserDirective =
+            firstUserMsg != null && SquadOrchestrator.parseDirective(firstUserMsg) != null;
+        final sourceText = firstUserMsg != null && !firstUserDirective
+            ? firstUserMsg
+            : text.replaceFirst(
+                RegExp(r'^開(小隊|(\d+)個小隊|幾個小隊)\s*[:：]?\s*'), '');
+        final t = extractTitleFromText(sourceText);
+        if (t != '未命名對話' && t.isNotEmpty) parentAutoTitle = t;
+      }
       final updated = parent.copyWith(
+        title: parentAutoTitle, // null → copyWith 保留原標題
         messages: [...parent.messages, userMsg, spawnCard],
         updatedAt: DateTime.now(),
       );
@@ -7367,6 +7904,38 @@ $base
       );
     } catch (e) {
       debugPrint('[ChatController] 小隊回報卡失敗（fail-open 不影響聊天）: $e');
+    }
+  }
+
+  /// [W3 A案 第九刀 2026-11-25] 「誰回」路由接縫——群組對話的 assistant 回覆
+  ///  speakers 決策點（比照 [BehaviorTraceHook] 一行級 hook pattern）。
+  ///
+  /// 零回歸契約：
+  /// - [ResponseRouter] 總開關 `enabled=false`（專案預設關慣例）→ 直接回原值；
+  /// - 對話無 groupId（[Conversation.groupId] null＝非群組對話，現況 100%）
+  ///   → 直接回原值，路由層從不被觸碰；
+  /// - 有 groupId 但無 membership（現況：無任何寫入端，load() 亦未接線）
+  ///   → decideResponder 回 noMembership（respondent=null 不表態）→ 原值；
+  /// - 有 membership 時：@mention 單命中→該成員；其餘 fail-open→leadId。
+  ///
+  /// fail-quiet：路由層任何異常＝回原值，絕不擋對話主鏈。
+  /// 指紋定律相容：回傳值必為非空字串，直接餵 Message.speakerId，UI 零改動。
+  String routedResponder(Conversation conv, String userMessage) {
+    final fallback = _activeCompanion?.id ?? 'native-agent'; // [指紋定律 2026-10-16 Blue]
+    if (!ResponseRouter.instance.enabled) return fallback;
+    final groupId = conv.groupId;
+    if (groupId == null) return fallback;
+    try {
+      final d = ResponseRouter.instance.decideResponder(groupId, userMessage);
+      developer.log(
+        '[W3 Router] group=$groupId src=${d.source.name} '
+        'respondent=${d.respondent ?? '（不表態→原companion）'}',
+        name: 'ChatController',
+      );
+      return d.respondent ?? fallback;
+    } catch (e) {
+      debugPrint('[W3 Router] 路由異常 fail-quiet（主鏈不受影響）: $e');
+      return fallback;
     }
   }
 
@@ -7661,6 +8230,10 @@ $base
     onClearMessageInput?.call();
     clearSpeechInsertionState();
     _isLoading = true;
+    // [切對話思考狀態 2026-11-27] 本輪 loop 綁對話 id 寫入真相源——切走
+    // 再回來（panel 重建、新 controller）也能看到「正在思考」＋近況接續。
+    _activityStart();
+    _startTurnStartWatchdog(); // [回合啟動看門狗 2026-11-30] #14——掛死自動紅字＋重發
     notifyListeners();
     onScrollToBottom?.call();
 
@@ -7699,6 +8272,21 @@ $base
       await _pendingBridgeTaskStore.clear(taskId: _pendingBridgeTask!.id);
       _pendingBridgeTask = null;
       notifyListeners();
+    }
+
+    // [logprob shadow 12-09] 決策腦影子判斷——僅落帳觀察，不影響任何路由決策。
+    // 🔴 不 await（fire-and-forget）——2 秒延遲絕不加進使用者動線；
+    // 🔴 不改任何既有 if 分支——shadow 期間行為 100% 不變（換腦不換政策）。
+    // 系統事件訊息（節點結果等機器輸出）不觸發——同 IntentClassifier 前置鐵則。
+    if (!_systemEventMessage) {
+      String? shadowTurnId;
+      try {
+        // [T12-④ 慣例] 本對話最新一輪——與 event_ledger/correction_events 可 join
+        shadowTurnId = EventLedger.instance.lastTurnId(
+            conversationId: _currentConversation?.id);
+      } catch (_) {}
+      unawaited(LogprobDecisionService.instance
+          .shadowClassify(text, turnId: shadowTurnId));
     }
 
     final autoIntent = IntentClassifier.classify(text);
@@ -8046,8 +8634,10 @@ $base
       final brain = BrainContainerService.instance;
       for (final memory in extractedMemories) {
         // P5 修復：向量去重 — 若已有相似記憶則跳過
+        // [讀側收流 2026-11-26] 改走檢索統一入口 MemorySearchFacade.retrieve()
+        // （R2 直呼退役——結果與直呼版一致：facade 直通同一 retrieveMemories）
         if (brain.isInitialized && brain.isModelAvailable) {
-          final existing = await brain.retrieveMemories(
+          final existing = await MemorySearchFacade.instance.retrieve(
             query: memory,
             limit: 3,
           );
@@ -8442,6 +9032,11 @@ $base
         prohibitPaidTools: _lastMessageWasSystemEvent, // [教練 Agent 2026-08-20] 機器輪次禁用付費工具
       );
 
+      // [泡泡消化制 2026-11-29] 收尾補吐提前到最終回覆入列「之前」——
+      // 餘數思考鏈泡泡排在結論前面（過程→結論的時序）；_activityFinish
+      // 的補吐因冪等變成 no-op，雙閘不雙寫。
+      _flushObservationChain();
+
       if (agentLoopReply != null) {
         // Agent Loop 路線
         setThoughtStage(AgentActivityStage.composing);
@@ -8539,15 +9134,12 @@ $base
           content: cleanReplyText,
           timestamp: DateTime.now(),
           model: textReceipt?.model, // P0.5：僅顯示這輪實際 LLM receipt
-          speakerId: _activeCompanion?.id ?? 'native-agent', // [指紋定律 2026-10-16 Blue] 原生 Agent 也有指紋，永不匿名
+          // [W3 A案 第九刀 2026-11-25] 「誰回」——群組對話走 ResponseRouter，
+          //   其餘（groupId null／無 membership／開關關）＝原指紋定律值，零回歸
+          speakerId: routedResponder(conv, text),
           imagePath: mediaUrl,
           mediaAssets: allMediaAssets, // [教練 Agent 2026-08-21] 死命令——全部資產送出
           metadata: assistantMetadata,
-        );
-
-        updatedConv = updatedConv.copyWith(
-          messages: [...updatedMessages, assistantMsg],
-          updatedAt: DateTime.now(),
         );
 
         // [2026-07-20] 渲染感應器——AgentLoop 回覆也要通知 MCP /get_latest_messages
@@ -8561,8 +9153,31 @@ $base
         CanvasMcpRegistry.instance.onAgentReply?.call(cleanReplyText);
 
         _thoughtPulseTimer?.cancel();
+        // [UI 誠實顯示 2026-11-27 Blue 抓包病2] 終局入列前與磁碟現況對帳：
+        // 本輪 loop 期間（逐輪升級＋格式崩潰重試可達數分鐘），其他
+        // controller 實例（panel 重建後的替身）可能已把 loop_observation
+        // 等訊息直接落檔——本實例的 updatedConv 是開跑前快照，直接覆寫
+        // 會把期間落檔的訊息挤出列表（15:38 錯誤泡泡「寫進了檔但 UI
+        // 永遠看不到」的磁碟面根因）。以磁碟為基準 merge，本輪回覆
+        // （含錯誤收場）必定入列。
+        var finalMessages = updatedMessages;
+        try {
+          final onDisk = await ConversationStore.getById(conv.id);
+          if (onDisk != null && onDisk.messages.length > updatedMessages.length) {
+            final knownIds = updatedMessages.map((m) => m.id).toSet();
+            final foreignNew =
+                onDisk.messages.where((m) => !knownIds.contains(m.id));
+            finalMessages = [...updatedMessages, ...foreignNew];
+            debugPrint('[AgentReply] 磁碟對帳：併入期間落檔的 ${foreignNew.length} 則');
+          }
+        } catch (_) {}
+        updatedConv = updatedConv.copyWith(
+          messages: [...finalMessages, assistantMsg],
+          updatedAt: DateTime.now(),
+        );
         _currentConversation = updatedConv;
         _isLoading = false;
+        _activityFinish(); // [切對話思考狀態 2026-11-27] 回覆落檔＝運行燈熄滅
         _thoughtStage = null;
         _thoughtPulse = false;
         _thoughtTelemetry = const AgentActivityTelemetry();
@@ -8613,7 +9228,9 @@ $base
         tokens: response.totalTokens,
         model: response.model,
         bridgeActions: response.bridgeActions,
-        speakerId: _activeCompanion?.id ?? 'native-agent', // [指紋定律 2026-10-16 Blue] 原生 Agent 也有指紋，永不匿名（原以利沙 P0）
+        // [W3 A案 第九刀 2026-11-25] 「誰回」——群組對話走 ResponseRouter，
+        //   其餘（groupId null／無 membership／開關關）＝原指紋定律值，零回歸
+        speakerId: routedResponder(conv, text),
         quickReplies: response.quickReplies, // [教練 Agent 2026-06-29] 快速選項
       );
 
@@ -8642,6 +9259,7 @@ $base
       _currentConversation = updatedConv;
       _totalTokens += response.totalTokens;
       _isLoading = false;
+      _activityFinish(); // [切對話思考狀態 2026-11-27] ApiService 路徑同軌
       _thoughtStage = null;
       _thoughtPulse = false;
       _thoughtTelemetry = const AgentActivityTelemetry();
@@ -8860,6 +9478,7 @@ $base
     Future<void> Function(BridgeActionResult result)? onCompleted,
   }) async {
     _isLoading = true;
+    _activityStart(); // [切對話思考狀態 2026-11-27]
     _thoughtStage = AgentActivityStage.bridge;
     _activeBridgeActionLabel = bridgeInsightLabel(action);
     _lastBridgeActionLabel = _activeBridgeActionLabel;
@@ -9065,6 +9684,8 @@ $base
   /// 釋放 Timer 資源。
   @override
   void dispose() {
+    _storeSyncSub?.cancel();
+    ConversationStore.registeredWriters.remove(identityHashCode(this));
     _memoryFlashTimer?.cancel();
     _thoughtPulseTimer?.cancel();
     super.dispose();

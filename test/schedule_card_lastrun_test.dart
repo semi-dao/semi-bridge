@@ -1,8 +1,26 @@
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:bridge_app/services/app_schedule_store.dart';
 import 'package:bridge_app/services/schedule_registry.dart';
 import 'package:bridge_app/models/conversation.dart';
 
 void main() {
+  // [J1 2026-11-27] 真相源已搬 App store——fixture 同 registry test：
+  // store 指暫存檔、Hermes 來源指真 jobs.json（bootstrap 搬入），不寫真檔。
+  setUpAll(() {
+    final tmp = Directory.systemTemp.createTempSync('j1_lastrun');
+    AppScheduleStore.storePathOverride = '${tmp.path}/store.json';
+    AppScheduleStore.hermesPathOverride =
+        '<HOME>/.hermes/cron/jobs.json';
+    AppScheduleStore.instance.resetForTest();
+    addTearDown(() {
+      AppScheduleStore.storePathOverride = null;
+      AppScheduleStore.hermesPathOverride = null;
+      AppScheduleStore.instance.resetForTest();
+      tmp.deleteSync(recursive: true);
+    });
+  });
+
   test('ScheduleRegistry 讀真 jobs.json：前次成敗有值', () async {
     final cards = await ScheduleRegistry.instance.loadAll(forceReload: true);
     expect(cards, isNotEmpty);

@@ -153,6 +153,41 @@ class WikiLinkInfo {
   }
 }
 
+/// [總體檢第三波 乙6 2026-11-25] 相連資產——wiki_links 圖邊走一跳的對端摘要。
+///
+/// 供 vault 詳情面板「相連資產」區塊顯示（取代只有 linkText 的裸連結列表，
+/// 讓圖邊可漫遊：點對端 id 可再深入）。
+class ConnectedAsset {
+  /// 對端記憶 id（可再喂給 getConnectedAssets 繼續漫遊）
+  final String id;
+
+  /// 對端內容標籤（前 20 字）
+  final String label;
+
+  /// 對端房間
+  final String room;
+
+  /// 邊方向：out=我指向它，in=它指向我
+  final String direction;
+
+  /// 連結文字（[[原文]]）
+  final String linkText;
+
+  const ConnectedAsset({
+    required this.id,
+    required this.label,
+    required this.room,
+    required this.direction,
+    required this.linkText,
+  });
+
+  bool get isOutgoing => direction == 'out';
+
+  @override
+  String toString() =>
+      'ConnectedAsset($id, $direction, "$linkText" → $label)';
+}
+
 /// 圖譜節點
 class VaultGraphNode {
   final String id;
@@ -554,6 +589,56 @@ class VaultService {
       return rows.map((r) => WikiLinkInfo.fromMap(r)).toList();
     } catch (e) {
       debugPrint('[VaultService] getBacklinks 失敗: $e');
+      return [];
+    }
+  }
+
+  /// 相連資產一跳查詢（雙向：out+in）。抽成常數供回歸測試在臨時庫上
+  /// 直接執行 production SQL 本體（比照 contradiction_resolution_test 手法）。
+  /// 參數順序：memoryId ×5, limit。
+  static const String connectedAssetsQuery =
+      'SELECT w.link_text AS link_text, w.created_at AS created_at, '
+      "  CASE WHEN w.source_memory = ? THEN 'out' ELSE 'in' END AS dir, "
+      '  m.id AS peer_id, m.content AS peer_content, m.room AS peer_room '
+      'FROM wiki_links w '
+      'JOIN memories m ON m.id = CASE WHEN w.source_memory = ? '
+      '  THEN w.target_memory ELSE w.source_memory END '
+      'WHERE (w.source_memory = ? OR w.target_memory = ?) '
+      '  AND m.id != ? AND m.archived = 0 '
+      'ORDER BY w.created_at DESC '
+      'LIMIT ?';
+
+  /// [總體檢第三波 乙6 2026-11-25] 取得某條目的「相連資產」——
+  /// wiki_links 圖邊的漫遊端：沿出向+入向邊走一跳，回傳對端資產摘要。
+  ///
+  /// 背景：wiki_links 先前只被數 count（link_count/backlink_count 徽章），
+  /// 無人沿邊走。本 API 讓 vault 詳情面板能直接顯示相連資產清單。
+  /// 排除自己的邊（source=target 自環），跳過已封存對端。
+  Future<List<ConnectedAsset>> getConnectedAssets(
+    String memoryId, {
+    int limit = 10,
+  }) async {
+    if (!_initialized) return [];
+
+    try {
+      final db = BrainDatabase.instance.db;
+      // 雙向一跳：out（我指向誰）+ in（誰指向我）
+      final rows = db.select(
+        connectedAssetsQuery,
+        [memoryId, memoryId, memoryId, memoryId, memoryId, limit],
+      );
+      return rows.map((r) {
+        final content = r['peer_content'] as String? ?? '';
+        return ConnectedAsset(
+          id: r['peer_id'] as String? ?? '',
+          label: _extractLabel(content),
+          room: r['peer_room'] as String? ?? '',
+          direction: r['dir'] as String? ?? 'out',
+          linkText: r['link_text'] as String? ?? '',
+        );
+      }).toList();
+    } catch (e) {
+      debugPrint('[VaultService] getConnectedAssets 失敗: $e');
       return [];
     }
   }

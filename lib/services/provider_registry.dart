@@ -119,8 +119,10 @@ class ProviderRegistry {
 
   /// [教練 Agent 2026-07-30] 所有 provider 元數據（含 local）
   /// 取代 agent_model_selector 的 _allProviderInfos
+  /// [DGX 2026-12-01 補刀] 含整個本地 runtime 家庭（local/ollama/dgx）——
+  /// 舊版只回 _localMeta（第一個），ollama/dgx 永遠進不了選擇器。
   List<ProviderMeta> allMetas() {
-    return [..._providerMeta, _localMeta];
+    return [..._providerMeta, ..._localRuntimeMetas];
   }
 
   /// local 模型元數據（不在 _providerMeta 中，因為 local 不是雲端 provider）
@@ -139,6 +141,15 @@ class ProviderRegistry {
       baseUrl: 'http://127.0.0.1:11434',
       displayName: 'Ollama',
       emoji: '🦙',
+    ),
+    // [DGX 2026-12-01 Blue 令] DGX vLLM 家庭成員——走 SSH 隧道 18500 →
+    // DGX 18400（q38n 主力）。開光訓練品質考試用：便宜本地大模型能否靠
+    // 訓練達商品級水準。
+    ProviderMeta(
+      id: 'dgx',
+      baseUrl: 'http://127.0.0.1:18500',
+      displayName: 'DGX-Q3.8n',
+      emoji: '🧠',
     ),
   ];
 

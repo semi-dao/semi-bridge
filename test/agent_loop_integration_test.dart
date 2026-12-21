@@ -63,9 +63,9 @@ void main() {
     );
     final result = await loop.run(
       systemPrompt: '你是測試助手。',
-      userMessage: '生命的意義是什麼？',
+      userMessage: '講個笑話來聽聽',
     );
-    expect(result.reply, contains('42'));
+    expect(result.reply, contains('42')); // [A案整合] 訊息改中性句——原句被 K1 判 need_memory_lookup 觸發查證 nudge 消耗腳本（2026-11-27）
     expect(result.hitTurnLimit, isFalse);
   });
 

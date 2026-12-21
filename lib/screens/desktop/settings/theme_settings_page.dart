@@ -149,8 +149,14 @@ class _ThemeSettingsPageState extends State<ThemeSettingsPage> {
             // 已安裝主題清單
             Expanded(
               child: ListView.builder(
-                itemCount: packs.length,
+                // +1 = 淺色「即將上線」佔位卡（12-18 Blue 令：淺色整包下架，
+                // 視覺編排重做中，先以佔位示人）
+                itemCount: packs.length + 1,
                 itemBuilder: (context, index) {
+                  // 淺色佔位卡放最後
+                  if (index == packs.length) {
+                    return const _LightComingSoonCard();
+                  }
                   final pack = packs[index];
                   final isActive = pack.id == activeId;
                   final isBuiltin = pack.id == ThemePackService.builtinDarkId ||
@@ -365,4 +371,57 @@ class _ColorPreview extends StatelessWidget {
           border: Border.all(color: Colors.black26, width: 0.5),
         ),
       );
+}
+
+/// [12-18 Blue 令] 淺色「即將上線」佔位卡——淺色模式整包下架，
+/// 視覺編排重做中。不可點擊、不參與啟用，純展示狀態。
+class _LightComingSoonCard extends StatelessWidget {
+  const _LightComingSoonCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final ds = BridgeDSColors.of(context);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: ds.surface,
+        borderRadius: BorderRadius.circular(BridgeDS.roundComfortable),
+        border: Border.all(color: ds.borderDefault),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.light_mode_outlined, color: ds.textMuted, size: 24),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '淺色',
+                  style: ds.headingS.copyWith(color: ds.textMuted),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '視覺編排重做中',
+                  style: ds.caption.copyWith(color: ds.textMuted),
+                ),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: ds.accentYellow.withValues(alpha: 0.18),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              '即將上線',
+              style: ds.caption.copyWith(color: ds.accentYellow),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

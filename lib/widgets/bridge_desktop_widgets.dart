@@ -4,6 +4,7 @@
 
 import 'package:flutter/material.dart';
 import '../theme/bridge_design_system.dart';
+import '../theme/bridge_motion.dart'; // [Blue 12-16 令] BridgeBreathClock 小卡群紫框常態呼吸
 import '../theme/tier.dart';
 import '../theme/tier_style.dart';
 
@@ -124,6 +125,11 @@ class BridgeCard extends StatefulWidget {
   final bool isBrain; // 大腦卡片用紫調邊框 + 藍調陰影
   final VoidCallback? onTap;
   final BorderRadius? borderRadius;
+  // [Blue 12-12 令] 底色覆寫（首頁卡群=陀飛輪夜色 06070F）；null=預設 surface
+  final Color? color;
+  // [Blue 12-12 五刷令] hover 底色覆寫：滑鼠移上→底色加深（首頁卡群
+  // 65%→90%＝0xE606070F），與紫亮框同時亮起。null=hover 不改底色。
+  final Color? hoverColor;
 
   const BridgeCard({
     super.key,
@@ -133,6 +139,8 @@ class BridgeCard extends StatefulWidget {
     this.isBrain = false,
     this.onTap,
     this.borderRadius,
+    this.color,
+    this.hoverColor,
   });
 
   @override
@@ -149,12 +157,10 @@ class _BridgeCardState extends State<BridgeCard> {
           widget.isBrain ? BridgeDS.roundWide : BridgeDS.roundComfortable,
         );
 
-    // 所有圖卡邊框統一用紫色（與第一張召喚夥伴一致），hover 加粗
-    final borderColor = _hovering
-        ? BridgeDSColors.of(context).accentPurple
-        : BridgeDSColors.of(context).accentPurple.withValues(alpha: 0.3);
-    final borderWidth = _hovering ? 2.0 : 1.0;
-
+    // [Blue 12-16 令] 小卡群紫框同步常態呼吸（同此刻牆 BridgeBreathClock
+    // 共用時鐘）：谷 0.30↔峰 0.95——「像大腦圖譜的線一樣亮」；hover＝鎖亮
+    // 全紫（同款）。框粗細 hover 1→2 邏輯維持原樣（歷史抓包過擠內容，不動）。
+    // 外包 AnimatedBuilder 共用單一時鐘——整牆＋左卡群同頻同相位。
     return MouseRegion(
       cursor: widget.onTap != null
           ? SystemMouseCursors.click
@@ -163,16 +169,29 @@ class _BridgeCardState extends State<BridgeCard> {
       onExit: (_) => setState(() => _hovering = false),
       child: GestureDetector(
         onTap: widget.onTap,
-        child: AnimatedContainer(
+        child: AnimatedBuilder(
+          animation: BridgeBreathClock.instance,
+          builder: (context, _) {
+            final borderColor = _hovering
+                ? BridgeDSColors.of(context).accentPurple
+                : BridgeDSColors.of(context).accentPurple.withValues(
+                    alpha: bridgeBreathLerp(BridgeBreathClock.instance.value,
+                        min: 0.30, max: 0.95));
+            final borderWidth = _hovering ? 2.0 : 1.0;
+            return AnimatedContainer(
           duration: BridgeDS.durationFast,
           width: widget.width,
           padding: widget.padding ?? const EdgeInsets.all(BridgeDS.spaceLG),
           decoration: BoxDecoration(
-            color: BridgeDSColors.of(context).surface,
+            color: (_hovering && widget.hoverColor != null)
+                ? widget.hoverColor
+                : (widget.color ?? BridgeDSColors.of(context).surface),
             borderRadius: radius,
             border: Border.all(color: borderColor, width: borderWidth),
           ),
           child: widget.child,
+        );
+          },
         ),
       ),
     );
@@ -459,6 +478,9 @@ class BridgeChip extends StatefulWidget {
   final IconData? icon;
   final VoidCallback? onTap;
   final bool active;
+  // [Blue 12-12 令] 深玻璃樣式（頂欄按鈕）——底色更暗不透光（夜色 06070F
+  // 45%，純 color 無 blur＝零耗能），hover 亮紫框與左側卡片組同款。
+  final bool deepGlass;
 
   const BridgeChip({
     super.key,
@@ -466,6 +488,7 @@ class BridgeChip extends StatefulWidget {
     this.icon,
     this.onTap,
     this.active = false,
+    this.deepGlass = false,
   });
 
   @override
@@ -523,31 +546,53 @@ class _BridgeChipState extends State<BridgeChip>
                 : 0.0;
             return AnimatedContainer(
               duration: BridgeDS.durationFast,
-              curve: BridgeDS.transitionSpring,
+              // [Blue 12-12 三抓包] 眨眼病＝彈簧曲線回彈：外暈 spread 0→1
+              //  overshoot 再收回＝亮框「關掉又開啟」。decoration 過渡改純
+              // easeOut（零 overshoot），彈簧感留給 transform 不留給燈框。
+              curve: Curves.easeOut,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
                 color: widget.active
                     ? ds.accentBlue.withValues(alpha: 0.15)
-                    : (_hovering
-                        ? ds.surfaceGlassHover
-                        : ds.surfaceGlass),
+                    : (widget.deepGlass
+                        ? (_hovering
+                            ? ds.surfaceGlassDeepHover
+                            : ds.surfaceGlassDeep)
+                        : (_hovering
+                            ? ds.surfaceGlassHover
+                            : ds.surfaceGlass)),
                 borderRadius: BorderRadius.circular(BridgeDS.roundPill),
+                // [Blue 12-12 二刷令] hover 亮框改「恆定 1px 內框＋boxShadow
+                // 外圈暈」——原本 1px→2px 變粗會把內容往內擠一格＝按鈕抖動。
+                // 外暈不佔版面＝零抖動，視覺仍是紫亮框（卡片組同款色）。
                 border: Border.all(
                   color: widget.active
                       ? ds.accentBlue.withValues(alpha: 0.4)
-                      : ds.borderSubtle,
-                  width: 1,
+                      : (widget.deepGlass
+                          ? (_hovering
+                              ? ds.accentPurple
+                              : ds.accentPurple.withValues(alpha: 0.3))
+                          : ds.borderSubtle),
+                  width: 1.0,
                 ),
-                boxShadow: widget.active
+                boxShadow: widget.deepGlass && _hovering
                     ? [
                         BoxShadow(
-                          color: ds.accentBlue
-                              .withValues(alpha: glowAlpha),
-                          blurRadius: 8,
-                          spreadRadius: 0,
+                          color: ds.accentPurple.withValues(alpha: 0.55),
+                          blurRadius: 0,
+                          spreadRadius: 1,
                         ),
                       ]
-                    : null,
+                    : widget.active
+                        ? [
+                            BoxShadow(
+                              color: ds.accentBlue
+                                  .withValues(alpha: glowAlpha),
+                              blurRadius: 8,
+                              spreadRadius: 0,
+                            ),
+                          ]
+                        : null,
               ),
               child: child,
             );

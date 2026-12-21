@@ -51,6 +51,14 @@ class MemoryStore {
   }
 
   /// 新增記憶
+  ///
+  /// ⛔ [記憶收斂戰線・刀4 2026-11-26] W8 寫端封存：prefs 寫入停用
+  /// （幽靈副本正式死亡——report §3.3 W8「prefs 寫入封存為只讀
+  /// fallback」）。真相源＝agent_memories（寫走 MemoryGateway.writeFact
+  /// layer:L8）＋memories 向量鏡像。本方法保留為相容空轉：呼叫端
+  /// （UI 手動新增/正則快車道）不炸，但 prefs 清單只減不增。
+  /// 讀端（getAll/getFormattedMemories/search 路徑2）保留一個版本週期。
+  @Deprecated('刀4 封存：prefs 寫路已停——寫記憶請走 MemoryGateway.writeFact')
   static Future<void> add(String memory) async {
     if (memory.trim().isEmpty) return;
     final trimmed = memory.trim();
@@ -62,16 +70,16 @@ class MemoryStore {
       return;
     }
 
-    final prefs = await SharedPreferences.getInstance();
-    final memories = await getAll();
-    // 避免重複
-    if (!memories.contains(trimmed)) {
-      memories.add(trimmed);
-      await prefs.setStringList(_keyMemories, memories);
-    }
-    if (_isTransurfingInsight(trimmed)) {
-      await _ensureInsightTrustScore(trimmed);
-    }
+    // [刀4 W8 停寫] 原 prefs 寫入段退役（資料本體不動——已入庫的
+    // bridge_memories 舊清單仍可由讀端相容讀取）：
+    //   final prefs = await SharedPreferences.getInstance();
+    //   final memories = await getAll();
+    //   if (!memories.contains(trimmed)) {
+    //     memories.add(trimmed);
+    //     await prefs.setStringList(_keyMemories, memories);
+    //   }
+    debugPrint('[MemoryStore] add 已封存（刀4 W8 停寫）：$trimmed →'
+        ' 請改走 MemoryGateway.writeFact');
   }
 
   /// 刪除記憶
@@ -739,6 +747,9 @@ class MemoryStore {
     await prefs.setString(_keyInsightTrustScores, jsonEncode(scores));
   }
 
+  // [刀4] add() 的 prefs 寫段退役後本方法暫未觸及（insight 分數機制
+  // 屬讀端保留面，一個版本週期後連同 prefs 清單一併退役）。
+  // ignore: unused_element
   static Future<void> _ensureInsightTrustScore(String insight) async {
     final scores = await _getInsightTrustScores();
     if (!scores.containsKey(insight)) {
@@ -851,9 +862,12 @@ class MemoryStore {
 
   /// 搜尋記憶。在 string list 上做 contains 搜尋。
   ///
-  /// [query] 搜尋關鍵字（不分大小寫）。
-  /// 回傳匹配的 Memory 列表。如果 SQLite 可用，從 SQLite 載入；
-  /// 否則從 SharedPreferences string list 建構 Memory 物件。
+  /// ⛔ [記憶收斂戰線・刀4 2026-11-26] R4 收編：路徑1（memories 表 LIKE
+  /// ＋superseded/expires 過濾）已由 [MemorySearchFacade.searchMemories]
+  /// 承接（新呼叫端請改調 facade——entity_graph 兩處已改）；路徑2（prefs
+  /// contains 幽靈副本）降為 DB 全掛 last-resort（寫路已封、清單只減不增）。
+  /// 本方法保留一個版本週期做相容讀（既有呼叫端/測試不炸）。
+  @Deprecated('刀4 收編：請改調 MemorySearchFacade.instance.searchMemories')
   static Future<List<Memory>> search(String query) async {
     final q = query.toLowerCase().trim();
     if (q.isEmpty) return const [];

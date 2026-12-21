@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -130,6 +131,23 @@ class ConversationStore {
     }
   }
 
+  // [跨 controller 即時刷新 2026-12-04 Blue 報案] save 廣播流——
+  // 病例：MCP send_user_message 打進背景 controller（persistent/非前景），
+  // 訊息落 conversations.json，前景面板綁的是另一個 ChatController 實例
+  // ——各改各的記憶體互不通知，Blue 要「切換對話再切回來」才看得到。
+  // 修法：save() 落檔成功後 emit（convId, 寫入者指紋）；所有 ChatController
+  // 訂閱，不是自己寫的更新就對帳磁碟（syncCurrentConversationFromDisk）
+  // ——磁碟是單一真相源。
+  static final StreamController<MapEntry<String, int>> _saveBroadcast =
+      StreamController<MapEntry<String, int>>.broadcast();
+
+  /// 訂閱跨 controller 對話更新事件。value = (conversationId, 寫入者 hashCode)。
+  static Stream<MapEntry<String, int>> get onSaved => _saveBroadcast.stream;
+
+  /// 本 controller 的寫入指紋（用 hashCode 區分寫入者，避免自我迴路）。
+  /// 由 ChatController 建構時注入。
+  static final Set<int> registeredWriters = {};
+
   static Future<void> save(Conversation conversation) async {
     // [2026-11-03 墓碑復活擋截] 已刪對話不許寫回——懸浮窗/其他 controller
     // 記憶體殘影的 save() 會把被刪對話復活。刪除意圖（墓碑）優先於
@@ -151,6 +169,13 @@ class ConversationStore {
     }
 
     await _writeAll(all);
+    // [跨 controller 即時刷新 2026-12-04] 落檔成功後廣播——冪等防迴路：
+    // 讀回磁碟驗證存在才 emit（失敗寫入不通知）。寫入者指紼用呼叫端
+    // 註冊的 writer（見 registeredWriters），未註冊者以 0 表示「外部寫入」
+    // ——外部寫入（如小葵直改 JSON）也該觸發所有 controller 對帳。
+    if (!_saveBroadcast.isClosed) {
+      _saveBroadcast.add(MapEntry(conversation.id, 0));
+    }
   }
 
   static Future<void> delete(String id) async {

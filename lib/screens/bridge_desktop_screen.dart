@@ -6,13 +6,15 @@
 import '../app.dart'; // [D002 2026-08-10] appNavigatorKey
 import 'package:bridge_app/models/brain_container/memory_source.dart';
 import '../services/brain_revival_service.dart';
+import '../services/app_retina.dart'; // [P1 誠信刀 2026-12-03] 點擊前後視覺差
 import '../services/window_autofit_service.dart'; // [Blue 令 2026-10-05] 視窗自動適裝
 import '../services/local_model_runtime_service.dart';
+import '../services/conversation_activity_store.dart'; // [切對話思考狀態 2026-11-27]
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' show Random;
+import 'dart:math' show Random, max;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
@@ -46,11 +48,15 @@ import '../services/canvas_store.dart';
 import '../services/tasks/task_dispatcher.dart'; // [隊友訊息流 C5]
 import '../services/search/receipts_search_service.dart'; // [收據搜尋 RC2]
 import '../widgets/search/receipts_search_overlay.dart'; // [收據搜尋 RC2.5]
+// [12-09 時鐘嵌左區令] 陀飛輪錶面復用（手機骨牌牆同一 widget，非新器官）
+import '../widgets/mobile/tourbillon_dial_widget.dart';
 import '../services/semicanvas/canvas_gravekeeper.dart'; // [教練 Agent 2026-08-26] 殭屍清掃
 import '../services/companion_store.dart';
 import '../widgets/collab/agent_status_dot.dart'; // [TRIO M1] 夥伴頭像狀態點
-import '../services/system/tray_service.dart' show TrayService; // [Blue 拍板] 訓練頁導航 callback
+import '../services/system/tray_service.dart'
+    show TrayService; // [Blue 拍板] 訓練頁導航 callback
 import '../screens/companion_create_screen.dart'; // [教練 Agent 2026-08-04 Phase E+] 夥伴館子頁面內嵌
+import 'package:window_manager/window_manager.dart'; // [Blue 12-13 拖曳令] startDragging/DragToResizeArea
 import '../screens/training_screen.dart'; // [Blue 拍板 2026-09-12] 訓練AI夥伴
 import '../screens/companion_soul_screen.dart';
 import '../screens/companion_appearance_screen.dart';
@@ -61,6 +67,7 @@ import '../services/canvas_state_store_sqlite.dart';
 import '../services/digital_asset_registry_store.dart';
 import '../services/entity_graph/entity_graph_service.dart';
 import '../services/semicanvas/app_schedule_engine.dart'; // [W1] App 層排程引擎
+import '../services/hermes_task_migration.dart'; // [第二環方案B] 任務遷移鏡像同步
 import '../widgets/project/schedule_queue_section.dart'; // [W3] 排隊分區
 import '../widgets/project/project_door_grid.dart'; // [W3.5] 專案卡下區
 import '../widgets/project/task_list_sidebar.dart'; // [W3.5] 左欄任務清單
@@ -95,6 +102,9 @@ import '../services/desktop_companion_shell_commands.dart';
 import '../models/companion_runtime.dart';
 import '../models/agent_activity.dart';
 import '../screens/compass_screen.dart'; // [羅盤 2026-09-06]
+import '../services/now/now_content.dart'; // [此刻牆 2026-12-02 搬家清單3]
+import '../widgets/desktop/now_wall_panel.dart'; // [此刻牆 2026-12-02 Blue 版面令]
+import '../widgets/home_galaxy_backdrop.dart'; // [12-11 Blue 令] 首頁宇宙底層
 import 'desktop/settings/hermes_migration_screen.dart'; // [WS-3 2026-09-13] 大搬家
 import '../widgets/bridge_cards/companion_status_helper.dart';
 import '../services/agent_loop/agent_tool_registry.dart';
@@ -124,6 +134,7 @@ import '../widgets/brain/galaxy_webview.dart'; // [小葵 2026-08-27] 3D 星系�
 import '../widgets/galaxy_screensaver_overlay.dart'; // [小葵 2026-09-01] 星系保護模式
 import '../widgets/canvas/asset_library_panel.dart';
 import '../widgets/canvas/canvas_toolbar.dart';
+import '../widgets/slot_preview_panel.dart'; // [右側插槽預覽欄 2026-11-30 Blue 令]
 
 import '../widgets/canvas/v2/canvas_v2_workspace.dart';
 import '../widgets/canvas/v2/canvas_state.dart' show CanvasTool2;
@@ -154,6 +165,8 @@ import '../widgets/settings/data_path_overview_card.dart'; // [教練 Agent 2026
 import '../widgets/settings/brain_api_config_card.dart'; // [教練 Agent 2026-08-11] 主腦 API 設定（搬到金鑰匙系統）
 import 'album_screen.dart'; // [時間感 L4 2026-09-13] 相簿視圖——按日子翻頁
 import '../widgets/trust/agent_glyph.dart'; // [小葵 2026-09-15] 參與者指紋章（刀 2 D2.5 接線桌面側欄）
+import '../widgets/presence/agent_presence_overlay.dart'; // [共視游標 Layer A 2026-12-18]
+import '../services/presence_action.dart'; // [共視游標 Layer B 2026-12-18] 事件 owner＋讓位＋帳本咽喉點
 // [教練 Agent 2026-08-11] FloatingCompanion 已改為 NSPanel 桌面懸浮窗
 
 class BridgeDesktopScreen extends StatefulWidget {
@@ -165,7 +178,16 @@ class BridgeDesktopScreen extends StatefulWidget {
 
   /// [教練 Agent 2026-07-28] Phase 5: 跨頁面跳轉 — 全域 ValueNotifier
   /// 其他頁面呼叫 BridgeDesktopScreen.navigateTo('brain' / 'vault') 即可切換 tab
-  static final ValueNotifier<String?> navigateToTab = ValueNotifier<String?>(null);
+  static final ValueNotifier<String?> navigateToTab = ValueNotifier<String?>(
+    null,
+  );
+
+  /// [12-02 Blue 令「小橋要知道我在講哪個頁面」] 活體頁面標籤：
+  /// 主螢幕 build 每輪上報（同值不觸發通知），Cmd+K 全域對話/懸浮窗
+  /// 開場時讀這個值填進 QuickAssistantContext.currentPage。
+  static final ValueNotifier<String> livePageTag = ValueNotifier<String>(
+    'desktop',
+  );
 
   /// [教練 Agent 2026-08-02] Quick Assistant — 全域 ChatController 共享
   /// bridge_desktop_screen 建立後上報，app.dart 層級可存取
@@ -200,8 +222,11 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
   Future<void> _enableGalaxySaver() async {
     try {
       const channel = MethodChannel('bridge.desktop_shell.macos.v1');
-      await channel.invokeMethod('setGalaxySaver',
-          {'enabled': false, 'idleMinutes': 5, 'url': null});
+      await channel.invokeMethod('setGalaxySaver', {
+        'enabled': false,
+        'idleMinutes': 5,
+        'url': null,
+      });
     } catch (e) {
       debugPrint('[v272] setGalaxySaver 停用失敗: $e');
     }
@@ -236,6 +261,12 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
 
   // --- Timer for gateway health ---
   Timer? _healthTimer;
+
+  // [第二環方案B 2026-11-24] Hermes 鏡像漂移自癒同步（5min，跟 Registry cache TTL）
+  final HermesTaskMigration _taskMirrorSync = HermesTaskMigration();
+
+  /// 鏡像同步改到畫布節點 → bump 任務面板刷新訊號（不用等 60s tick）
+  void _onTaskMirrorQueueRefresh() => scheduleQueueRev.value++;
   // [小葵 2026-09-24 出道令] 待機輪播定時器：idle 狀態每 ~6s 重抽一支片
   Timer? _idleRotateTimer;
 
@@ -251,6 +282,47 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
 
   // 首頁模式：啟動時/按 Logo 時顯示首頁，不顯示 sidebar + canvas
   bool _isHomepage = true;
+  // [12-18 白閃第二刀] 前一幀是否首頁——build diff 偵測「非首頁→首頁」切回。
+  // [12-18 白閃第六刀·啟動白閃] 初始值 true→false：冷啟動首幀 _isHomepage
+  // 恆 true，舊初始值讓「非首頁→首頁」條件永不成立＝啟動不掀簾，星系
+  // WKWebView 掛上前的原生白底裸奔一幀（60fps 重啟錄影實錘：白峰僅 1 幀、
+  // titlebar 帶同白化＝WebKit view 層白）。false＝首 build 立即布簾，
+  // onLoadStop（_galaxyLoaded）掀簾，啟動窗全程有蓋。
+  bool _prevIsHomepageForMask = false;
+  // [12-18 白閃第二刀] WebKit 恢復遮簾：切回首頁時 WKWebView 離屏後恢復
+  // 顯示會先畫原生白底 ~300ms（60fps 錄影實錘：白 252 恆定 19 幀，與 DOM
+  // 無關、與 drawsBackground/underPage 攔截無效＝WebKit 內部行為）。對策＝
+  // webview 之上疊不透明 canvas 色簾，700ms 後淡出（比 500ms 頁面動畫長，
+  // 覆蓋整個 WebKit 恢復窗）。
+  bool _homepageRevealMask = false;
+  int _revealMaskToken = 0;
+  // [12-18 白閃第五刀·50% race 根治] 簾不再吃固定 700ms 計時器——改「雙保險」：
+  // ① webview onLoadStop（_galaxyLoaded）掀簾=主保險（載完才掀，時快時慢都對）；
+  // ② 4s 硬上限掀簾=副保險（載入失敗/回報掉鏈時簾不會永掛）。
+  void _triggerHomepageRevealMask() {
+    _revealMaskToken++;
+    final myToken = _revealMaskToken;
+    _homepageRevealMask = true;
+    Future.delayed(const Duration(milliseconds: 4000), () {
+      if (!mounted || _revealMaskToken != myToken) return;
+      setState(() => _homepageRevealMask = false);
+    });
+  }
+
+  /// [第五刀] webview 載完回報——主保險掀簾
+  void _galaxyLoaded() {
+    if (!mounted || !_homepageRevealMask) return;
+    _revealMaskToken++; // 作廢硬上限計時器
+    setState(() => _homepageRevealMask = false);
+  }
+
+  // [12-17 淺色宇宙刀·A 方案白紙星圖] 背景星系跟隨主題深淺：主題包亮度和 App
+  // 一致（app.dart themeFrom 同源 `_isApproximatelyDark(colors.canvas)`）。
+  // build 每期重算＋ThemeProvider 監聽推一把（深↔淺=低頻操作，URL 重組重載可接受）。
+  bool _galaxyBackdropLight = false;
+  void _onThemePackChanged() {
+    if (mounted) setState(() {}); // → build 重算 _galaxyBackdropLight → 傳入 backdrop 重載
+  }
 
   // 夥伴館子頁面（從首頁進入）
   bool _isCompanionHall = false;
@@ -279,6 +351,11 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
 
   // [W4.7 Blue 令 2026-10-09] 對話頁/專案頁 sidebar 可拖寬度
   double _chatSidebarWidth = 260; // 對話頁 sidebar（預設=BridgeDS.sidebarWidth 量級）
+
+  // [右側插槽預覽欄 2026-11-30 Blue 令] 對話 tab 最右的插槽預覽欄
+  bool _slotPreviewOpen = false; // 預設收起——TopBar 按鈕開
+  final GlobalKey<SlotPreviewPanelState> _slotPreviewKey =
+      GlobalKey<SlotPreviewPanelState>();
   double _projectSidebarWidth = 240; // 專案頁任務清單欄
 
   // [教練 Agent 2026-08-16 使用者 提案] 畫布頁左右區塊折疊
@@ -350,9 +427,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
   // [小葵 2026-08-28 Blue 拍板] 2D 圖譜模式收起（代碼保留不刪），3D 星系自成一套系統
   // （五呈現模式在 galaxy.html 內切換：星系全景/時間之河/粒子流動/衛星軌道/影響力脈動）
   // [小葵 2026-09-01 Blue 拍板 A 路線] 星系保護模式——App 開著就接管待機畫面
-  final GalaxyScreensaverController _galaxySaver =
-      GalaxyScreensaverController(
-          idleTimeout: const Duration(minutes: 5));
+  final GalaxyScreensaverController _galaxySaver = GalaxyScreensaverController(
+    idleTimeout: const Duration(minutes: 5),
+  );
   bool _brainInitialized = false;
   bool _brainModelAvailable = false;
   bool _brainInitFailed = false;
@@ -382,13 +459,14 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     // [小葵 2026-10-01 F5] 大腦看門狗升級 App 級——不依賴逛到 model 頁
     // （原掛 LocalLlmRuntimeCard.initState：沒逛頁=沒看門狗=殺了不復活，實驗抓包）
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      BrainRevivalService.instance
-          .startWatch(LocalModelRuntimeService());
+      BrainRevivalService.instance.startWatch(LocalModelRuntimeService());
     });
     // [T10② W5 2026-10-17] 排程觸發即時 toast——引擎廣播 → SnackBar。
     // 成功/失敗都報（誠實原則）；App 不在前台時 ValueNotifier 保留最後一筆，
     // 回前台 initState 重掛即漏接（簡化：本版只報 live 事件，歷史走 W4 時間線）。
     AppScheduleEngine.lastRunDone.addListener(_onScheduleRunDone);
+    // [切對話思考狀態 2026-11-27] 真相源變更 → 重繪側欄運行燈（思考中）。
+    ConversationActivityStore.instance.addListener(_onActivityStoreChanged);
     // [隊友訊息流 C5 2026-09-08] 監聽任務狀態——派工/完成時刷新 sidebar
     // （〔任務〕畫布標記+活躍狀態）與恢復持久化任務
     TaskDispatcher.instance.addListener(_onTaskChanged);
@@ -396,6 +474,8 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     // [無限插槽 C2 2026-10-06 移植] 首頁插槽卡即時統計——註冊表變動即刷新
     SlotRegistry.instance.addListener(_onSlotRegistryChanged);
     SlotRegistry.instance.ensureLoaded();
+    // [12-17 淺色宇宙刀] 主題包切換（深色/淺色 chip 輪播）→ 背景星系重組 URL 重載
+    ThemeProvider.instance.addListener(_onThemePackChanged);
     // [小葵 2026-09-01] 星系保護——閒置 3 分鐘觸發計時啟動
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _galaxySaver.reportActivity();
@@ -409,15 +489,22 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     });
     // [教練 Agent 2026-08-08] Persistent ChatController——MCP 不依賴 tab 狀態
     _persistentChatController = ChatController();
+    // [A案鏡像制 2026-12-01 Blue 令] MCP send_user_message 走 persistent
+    // controller——鏡像定位器同樣要注入（否則測試端工作無痕跡）
+    // [A案刀① 2026-12-02] fallback 最近畫布：鏡像找的是「工作流所在畫布」
+    // 而非「前景畫面畫布」——App 重啟後未進畫布 tab 時 _activeCanvasId
+    // 尚未設起，回退 canvases.first（_loadCanvases v199 同義，getAll 已按
+    // updatedAt 排序）。零副作用：只影響鏡像定位，不動任何 UI 邏輯。
+    _persistentChatController.currentCanvasIdProvider = () =>
+        _activeCanvasId ?? (_canvases.isNotEmpty ? _canvases.first.id : null);
     // 讓 persistent controller 的 Agent Loop 回應可以被 MCP get_latest_messages 讀到
-    _persistentChatController.onAgentLoopProgress = (
-      turnIndex, maxTurns, toolName, toolStatus, llmSnippet
-    ) {
-      // 當 LLM 有輸出時，寫到 MCP registry 讓外部可以讀取
-      if (llmSnippet != null && llmSnippet.isNotEmpty) {
-        CanvasMcpRegistry.instance.setLastAgentReply(llmSnippet);
-      }
-    };
+    _persistentChatController.onAgentLoopProgress =
+        (turnIndex, maxTurns, toolName, toolStatus, llmSnippet) {
+          // 當 LLM 有輸出時，寫到 MCP registry 讓外部可以讀取
+          if (llmSnippet != null && llmSnippet.isNotEmpty) {
+            CanvasMcpRegistry.instance.setLastAgentReply(llmSnippet);
+          }
+        };
     // [教練 Agent P0.5b 2026-08-08] persistent controller 也要訂閱圖片進度
     _persistentChatController.ensureProgressSubscription();
     // [2026-08-26 身份污染追根] persistent controller 同樣要載入 active companion——
@@ -429,11 +516,13 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     // [D002 2026-08-10] 安全確認——使用全域 Overlay，不依賴 widget context
     _persistentChatController.onToolConfirmation =
         ({required toolName, required args}) async {
-      final needsConfirm =
-          AgentSafetyConstraints.needsToolConfirmation(toolName, args);
-      if (!needsConfirm) return true;
-      return showD002ConfirmationDialog(toolName: toolName, args: args);
-    };
+          final needsConfirm = AgentSafetyConstraints.needsToolConfirmation(
+            toolName,
+            args,
+          );
+          if (!needsConfirm) return true;
+          return showD002ConfirmationDialog(toolName: toolName, args: args);
+        };
     // [教練 Agent 2026-07-25] 移除 _onApiInputChanged listener（回歸 7/12 簡潔邏輯）
     _initializeDesktop();
     _loadConversations();
@@ -447,16 +536,25 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     // [W1 2026-10-08 小葵·第二刀 UX] 排程引擎升級 App 層級——
     // 掃全庫（不綁「人現在看哪張畫布」），前景畫布由 workspace 註冊路由。
     AppScheduleEngine.instance.start();
+    // [第二環方案B 2026-11-24 Blue 拍板] Hermes 鏡像漂移自癒——每 5min
+    // 重讀 jobs.json（ScheduleRegistry cache 模式）刷新鏡像卡 nextRun/paused。
+    // 執行權仍在 Hermes（鏡像不跑），本定時器只對齊顯示態。
+    _taskMirrorSync.startPeriodicSync();
+    BridgeDesktopRefresh.scheduleQueueListeners.add(_onTaskMirrorQueueRefresh);
     // [教練 Agent 2026-07-21] 啟動記憶體監控——保護系統不崩潰
     MemoryGuardService.instance.start();
     // [教練 Agent 2026-08-26 使用者 三刀之一] 殭屍節點清掃——
     // 比對 CanvasStore 活畫布，清掉孤兒節點（冪等，背景跑不擋啟動）。
     // 2026-08-26 事件：24 死畫布累積 182 殭屍 → 4 imageGen 被洩漏執行燒 28 張。
-    unawaited(CanvasGravekeeper.instance.sweep(EntityGraphService.withSqliteCanvasStore(
-      memoryStore: MemoryStore(),
-      doorStore: ProjectDoorStore(),
-      assetStore: DigitalAssetRegistryStore(),
-    )));
+    unawaited(
+      CanvasGravekeeper.instance.sweep(
+        EntityGraphService.withSqliteCanvasStore(
+          memoryStore: MemoryStore(),
+          doorStore: ProjectDoorStore(),
+          assetStore: DigitalAssetRegistryStore(),
+        ),
+      ),
+    );
     // [教練 Agent 2026-07-22] 初始化動態 Agent 路由——偵測可用雲端 provider
     ProviderRouter.instance.init();
     // [教練 Agent 2026-07-30] 動態探測可用 provider + 模型——啟動時掃描金鑰 + 拉取模型列表
@@ -537,8 +635,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           _isCompanionHall = false;
           _activeCanvasIndex = 3;
         });
-        VaultScreen.externalSearchQuery.value =
-            ReceiptsSearchManager.lastQuery;
+        VaultScreen.externalSearchQuery.value = ReceiptsSearchManager.lastQuery;
       case ReceiptAction.canvas:
         // 匯入畫布——跳畫布 tab + 選畫布對話框（選既有或開新）
         _importAssetToCanvas(hop);
@@ -701,28 +798,33 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       // 推送初始狀態（含夥伴圖片路徑）
       _pushCompanionToPanel(shell);
 
-      // 設為 alwaysOnTop + 透明 + 顯示
-      await shell.apply(const DesktopShellCommandQueue([
-        DesktopShellCommand(
-          id: 'window.always-on-top',
-          label: 'always on top',
-          detail: 'float above all windows',
-          requiresNative: true,
-          payload: {'alwaysOnTop': true},
-        ),
-        DesktopShellCommand(
-          id: 'window.shape',
-          label: 'transparent frameless',
-          detail: 'transparent + frameless panel',
-          requiresNative: true,
-          payload: {
-            'transparent': true,
-            'frameless': true,
-            'width': 320.0,
-            'height': 400.0,
-          },
-        ),
-      ]));
+      // [三窗分層 Blue 令 2026-12-05] 狀態圖懸浮窗（本 NSPanel）＝三窗之中
+      // 唯一「永遠在所有視窗最上面」→ alwaysOnTop=true（level=.floating）。
+      // 12-04 曾誤按「對話窗」需求改成 normal——三窗規格不同層：
+      // ①狀態圖窗=全局置頂 ②儀表板窗/③對話窗=只跟橋樑 App 同進退。
+      await shell.apply(
+        const DesktopShellCommandQueue([
+          DesktopShellCommand(
+            id: 'window.always-on-top',
+            label: 'always on top (state panel)',
+            detail: 'level=floating, above all windows (三窗分層①)',
+            requiresNative: true,
+            payload: {'alwaysOnTop': true},
+          ),
+          DesktopShellCommand(
+            id: 'window.shape',
+            label: 'transparent frameless',
+            detail: 'transparent + frameless panel',
+            requiresNative: true,
+            payload: {
+              'transparent': true,
+              'frameless': true,
+              'width': 320.0,
+              'height': 400.0,
+            },
+          ),
+        ]),
+      );
       await shell.lifecycle('show');
 
       // 監聯 AgentActivityStore——狀態變化時推送
@@ -750,14 +852,16 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       final support = await getApplicationSupportDirectory();
       final root = Directory('${support.path}/bridge_rig');
       if (!await root.exists()) await root.create(recursive: true);
-      const rigs = {
-        '小橋': 'xiaoqiao',
-        'MimeMi': 'mimemi',
-      };
+      const rigs = {'小橋': 'xiaoqiao', 'MimeMi': 'mimemi'};
       for (final entry in rigs.entries) {
         final dir = Directory('${root.path}/${entry.value}');
         if (!await dir.exists()) await dir.create(recursive: true);
-        for (final f in ['body_full.png', 'head.png', 'arm_R.png', 'arm_L.png']) {
+        for (final f in [
+          'body_full.png',
+          'head.png',
+          'arm_R.png',
+          'arm_L.png',
+        ]) {
           final src = 'assets/companions/${entry.value}/$f';
           final dst = File('${dir.path}/$f');
           final data = await rootBundle.load(src);
@@ -814,13 +918,16 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       final mov = '${mp4Path.substring(0, mp4Path.length - 4)}.mov';
       return File(mov).existsSync() ? mov : mp4Path;
     }
+
     String? imagePath;
     String? videoPath;
     if (companion != null) {
       final spec = CompanionStatusHelper.statusSpecById(stateId);
       videoPath = _alphaMovFor(
-          CompanionStatusHelper.stateAnimationPathFor(companion, spec));
-      videoPath ??= (companion.avatarAnimationPath?.trim().isNotEmpty == true &&
+        CompanionStatusHelper.stateAnimationPathFor(companion, spec),
+      );
+      videoPath ??=
+          (companion.avatarAnimationPath?.trim().isNotEmpty == true &&
               companion.avatarAnimationPath!.endsWith('.mp4'))
           ? _alphaMovFor(companion.avatarAnimationPath)
           : null;
@@ -849,9 +956,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         // [小葵 2026-09-24 Blue 令·講話狀態驅動] Agent 出聲時段——完整 talk 池
         // （talk_a~g + c2 八段）隨機跳選，演示時她講起話來畫面活起來。
         final talkPool = companion.stateAnimationPaths.entries
-            .where((e) =>
-                (e.key.startsWith('talk_')) &&
-                e.value.endsWith('.mp4'))
+            .where(
+              (e) => (e.key.startsWith('talk_')) && e.value.endsWith('.mp4'),
+            )
             .map((e) => e.value)
             .toSet()
             .toList();
@@ -885,7 +992,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     }
 
     // [教練 Agent 2026-08-11 debug] 確認推送
-    print('[FloatingPanel] push: stateId=$stateId imagePath=$imagePath active=${snap.active}');
+    print(
+      '[FloatingPanel] push: stateId=$stateId imagePath=$imagePath active=${snap.active}',
+    );
 
     // [小葵 2026-09-24 Blue 三修之一 v2] 非待機看門狗——2 秒規格（Blue 令）。
     // v1 教訓：依賴 !active 判斷會漏——Agent loop 結束時 active 可能殘留 true
@@ -900,8 +1009,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         // LLM 還在生成（isLoading）就不動；不是在跑＝殘留，回待機呼吸。
         if (_desktopChatController?.isLoading == true) {
           // 還在忙——5 秒後再檢查一次（生成期間持續看著）
-          _stateWatchdogTimer =
-              Timer(const Duration(seconds: 5), _recheckWatchdog);
+          _stateWatchdogTimer = Timer(
+            const Duration(seconds: 5),
+            _recheckWatchdog,
+          );
           return;
         }
         AgentActivityStore.instance.idle();
@@ -1023,10 +1134,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     };
 
     reg.onListCanvases = () {
-      return _canvases.map((c) => {
-        'id': c.id,
-        'title': c.title,
-      }).toList();
+      return _canvases.map((c) => {'id': c.id, 'title': c.title}).toList();
     };
 
     reg.onLoadCanvas = (canvasId) {
@@ -1042,7 +1150,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       try {
         final canvases = await CanvasStore.getAll();
         if (canvases.isEmpty) {
-          return <String, dynamic>{'error': 'Canvas not ready (no persisted canvas)'};
+          return <String, dynamic>{
+            'error': 'Canvas not ready (no persisted canvas)',
+          };
         }
         final canvasId = canvases.first.id;
         final entityGraph = EntityGraphService.withSqliteCanvasStore(
@@ -1052,13 +1162,18 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         );
         final nodes = await entityGraph.getCanvasNodes(canvasId: canvasId);
         final nodeMaps = nodes
-            .map((e) => <String, dynamic>{
-                  'id': e.entity.id,
-                  'type': e.entity.type.name, // 2026-11-05 修：enum 直接入 map 會炸 jsonEncode（Instance of 'EntityType'）
-                  'label': e.entity.title,
-                  'x': e.props.x,
-                  'y': e.props.y,
-                })
+            .map(
+              (e) => <String, dynamic>{
+                'id': e.entity.id,
+                'type': e
+                    .entity
+                    .type
+                    .name, // 2026-11-05 修：enum 直接入 map 會炸 jsonEncode（Instance of 'EntityType'）
+                'label': e.entity.title,
+                'x': e.props.x,
+                'y': e.props.y,
+              },
+            )
             .toList();
         return <String, dynamic>{
           'source': 'persisted',
@@ -1150,7 +1265,8 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     mcp.onNewConversation = () async {
       try {
         final id = await _persistentChatController.startFreshConversation(
-            title: '盲測 ${DateTime.now().month}/${DateTime.now().day}');
+          title: '盲測 ${DateTime.now().month}/${DateTime.now().day}',
+        );
         if (mounted) setState(() => _currentConversationId = id);
         debugPrint('[MCP] new_conversation ✓ $id');
         return true;
@@ -1176,6 +1292,28 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       }
       _persistentChatController.sendDirectMessage(message);
       return true;
+    };
+
+    // [abort route 2026-12-04 Blue 令] 遠端斷頭台——8420 POST /abort_turn
+    // 掛死無紅鈕時（病例：DGX 長回合掛死、畫面停在 home 儀表板）的收場機制：
+    // 三個 controller 誰在跑就喊誰停。
+    mcp.onStopAgent = () {
+      var stopped = false;
+      final dc = _desktopChatController;
+      if (dc != null && dc.isLoading) {
+        dc.stopAgent();
+        stopped = true;
+      }
+      final cc = _canvasChatController;
+      if (cc != null && cc.isLoading) {
+        cc.stopAgent();
+        stopped = true;
+      }
+      if (_persistentChatController.isLoading) {
+        _persistentChatController.stopAgent();
+        stopped = true;
+      }
+      return stopped;
     };
 
     // [教練 Agent 2026-07-19] 派任務到畫布對話框——人機共視的正確入口
@@ -1319,6 +1457,12 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       return reg.listCanvases();
     };
 
+    // [獵手E卷X5-3] MCP create_canvas 落盤後重載記憶體清單——
+    // 沒這條，新建畫布落盤了但 list_canvases（live 路）看不到。
+    mcp.onReloadCanvases = (canvasId) async {
+      await _loadCanvases();
+    };
+
     mcp.onLoadCanvas = (canvasId) {
       reg.loadCanvas(canvasId);
     };
@@ -1407,7 +1551,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                             pw is IconButton) {
                           final cro = clickable.findRenderObject();
                           if (cro is RenderBox && cro.hasSize) {
-                            best = cro.localToGlobal(cro.size.center(Offset.zero));
+                            best = cro.localToGlobal(
+                              cro.size.center(Offset.zero),
+                            );
                             break;
                           }
                         }
@@ -1490,6 +1636,12 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             'note': '座標已定位（confirm=false 回報制）。加 confirm=true 執行點擊',
           };
         }
+        // [P1 誠信刀 2026-12-03] 視覺前後差底照——點擊前先拍一張（落點區域），
+        // 點擊後再拍，像素差=動作有無發生的第二證據（hitTest 看結構，這個看結果）。
+        String? beforeB64;
+        try {
+          beforeB64 = await AppRetina.capture(pixelRatio: 1.0, freshOnly: true);
+        } catch (_) {}
         // [開光 v0.4.x] 真點執行——hitTest → 派發 PointerDown/Up 事件流
         try {
           final pos = target!;
@@ -1498,20 +1650,116 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           final isSecondary = button == 'secondary';
           await Future<void>.delayed(const Duration(milliseconds: 50));
           final gesture = GestureBinding.instance;
-          // 2) down → up（同一 pointer id，80ms 間隔=輕點）
-          const pid = 991001; // 專用 pointer id（避開真實輸入）
+          // [共視游標 Layer B 2026-12-18] 事件 owner 身份＋讓位規則＋操作帳本——
+          // 事件層照舊 handlePointerEvent（防護：動態 pid、Up 必達、Cancel 清場
+          // 全不動），owner/讓位/帳本由 PresenceAction 咽喉點外包（禁發明
+          // PointerEvent 子類）。使用者 300ms 內有實體滑鼠動作 → 讓位延後
+          //（上限 3 次，超過照做記 delayed）。
+          final action = PresenceAction.instance;
+          action.registerUserPointerRoute();
+          final result = await action.dispatchAgentPointer(
+            pos,
+            owner: '小葵',
+            isSecondary: isSecondary,
+            tool: 'app_tap',
+            emit: () async {
+          // 2) down → up（同一 pointer id，80ms=輕點）
+          // [P1 修正刀 2026-12-04] 動態 pointer id＋Cancel 清場——
+          // 病例（DGX 測試夜 pointer 991001 三連炸）：固定 id 在 Up 派發
+          // 內部拋錯時 remove 不執行＝永久殘留，後續所有 tap 全炸。
+          // 對策：①每次遞增唯一 id（撞不到歷史殘留）②Up 失敗補發
+          // PointerCancelEvent（走 remove 分支硬清）③探針留 log。
+          final pid = DateTime.now().microsecondsSinceEpoch % 1000000 + 991000;
           // [開光 v0.4.x] 正規入口：handlePointerEvent——完整 pointer lifecycle
           // （hitTest→pointer router→gesture arena），GestureDetector.onTap 才會觸發。
           // 直接 handleEvent 繞過 arena（42 targets 收到事件但 onTap 不響的實證）。
-          gesture.handlePointerEvent(PointerDownEvent(
-              pointer: pid, position: pos,
+          gesture.handlePointerEvent(
+            PointerDownEvent(
+              pointer: pid,
+              position: pos,
               kind: PointerDeviceKind.mouse,
-              buttons: isSecondary ? kSecondaryButton : kPrimaryButton));
-          await Future<void>.delayed(const Duration(milliseconds: 80));
-          gesture.handlePointerEvent(PointerUpEvent(
-              pointer: pid, position: pos,
-              kind: PointerDeviceKind.mouse,
-              buttons: isSecondary ? kSecondaryButton : kPrimaryButton));
+              buttons: isSecondary ? kSecondaryButton : kPrimaryButton,
+            ),
+          );
+          try {
+            await Future<void>.delayed(const Duration(milliseconds: 80));
+          } finally {
+            // Up 必達——down 之後無論驗證層怎麼炸，pointer 都要收尾。
+            try {
+              gesture.handlePointerEvent(
+                PointerUpEvent(
+                  pointer: pid,
+                  position: pos,
+                  kind: PointerDeviceKind.mouse,
+                  buttons: isSecondary ? kSecondaryButton : kPrimaryButton,
+                ),
+              );
+            } catch (e) {
+              debugPrint('[app_tap] Up 派發炸（補 Cancel 清場）: $e');
+              try {
+                gesture.handlePointerEvent(
+                  PointerCancelEvent(
+                    pointer: pid,
+                    position: pos,
+                    kind: PointerDeviceKind.mouse,
+                  ),
+                );
+              } catch (_) {}
+            }
+          }
+            },
+          );
+          if (!result.dispatched) {
+            return {'success': false, 'message': '點擊派發失敗（Layer B 讓位/派發層）'};
+          }
+          // [P1 誠信刀 2026-12-03 Blue 令] 點擊回報必須誠實——派發成功≠動作發生。
+          // hitTest 驗命：座標落點當下真的打中可互動元件（手勢渲染物）才算數；
+          // 打中空氣/純文字＝盲點，誠實回報「點了但落點無互動元件」。
+          String? verifyNote;
+          try {
+            final hitResult = HitTestResult();
+            GestureBinding.instance.hitTest(hitResult, pos);
+            bool hitInteractive = false;
+            String? hitDesc;
+            for (final entry in hitResult.path) {
+              final w = entry.target;
+              // RenderPointerListener / RenderSemanticsGestureHandler 等手勢渲染物
+              final t = w.runtimeType.toString();
+              if (t.contains('RenderPointerListener') ||
+                  t.contains('Gesture') ||
+                  t.contains('Button')) {
+                hitInteractive = true;
+                hitDesc = t;
+                break;
+              }
+            }
+            verifyNote = hitInteractive
+                ? '已執行點擊（落點命中互動元件：$hitDesc）'
+                : '已派發點擊，但落點未命中任何互動元件'
+                      '（可能點到 clip 區/非按鈕區）——動作可能沒有生效，'
+                      '建議 app_look 確認畫面變化';
+          } catch (e) {
+            verifyNote = '已執行點擊（落點驗證不可用: $e）';
+          }
+          // [P1 誠信刀 ②] 視覺前後差——點後重拍比對，畫面零變化=誠實加註警告
+          // （點到裝飾區/事件被吞時 UI 紋絲不動，這是 agent 瞎點循環的信號）。
+          try {
+            await Future<void>.delayed(const Duration(milliseconds: 400));
+            final afterB64 = await AppRetina.capture(
+              pixelRatio: 1.0,
+              freshOnly: true,
+            );
+            if (beforeB64 != null &&
+                afterB64 != null &&
+                beforeB64 != afterB64) {
+              verifyNote = '$verifyNote；畫面有變化 ✓';
+            } else if (beforeB64 != null && afterB64 != null) {
+              verifyNote =
+                  '$verifyNote；⚠️ 點擊前後畫面完全沒變'
+                  '——動作很可能沒生效（勿盲目重試同一座標，'
+                  '先 app_look 看現場或改用語意 selector）';
+            }
+          } catch (_) {}
           return {
             'success': true,
             'tapped': true,
@@ -1520,7 +1768,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             'y': pos.dy,
             'via': 'handlePointerEvent',
             'button': isSecondary ? 'secondary' : 'primary',
-            'note': isSecondary ? '已執行右鍵點擊（情境選單應已彈出）' : '已執行點擊',
+            'note': isSecondary ? '已執行右鍵點擊（情境選單應已彈出）' : verifyNote!,
           };
         } catch (e) {
           return {'success': false, 'message': '點擊執行失敗: $e'};
@@ -1560,7 +1808,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         final sel = controller.value.selection;
         final base = sel.isValid ? sel.baseOffset : controller.text.length;
         final newText = controller.text.replaceRange(
-            base, sel.isValid ? sel.extentOffset : controller.text.length, text);
+          base,
+          sel.isValid ? sel.extentOffset : controller.text.length,
+          text,
+        );
         final newValue = TextEditingValue(
           text: newText,
           selection: TextSelection.collapsed(offset: base + text.length),
@@ -1627,53 +1878,57 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           // localToGlobal 變化；真的在畫面上的，內容會滑。
           for (var pass = 0; pass < 2 && target == null; pass++) {
             final secondPass = pass == 1;
-          for (final s in candidates) {
-            // [v8 世紀謎底] Offstage 祖先=離屏但保持 state（頁面快取）——
-            // pixels 會動、layout 會變，但不渲染。直接排除。
-            bool offstage = false;
-            s.context?.visitAncestorElements((a) {
-              if (a.widget is Offstage) {
-                offstage = true;
-                return false;
+            for (final s in candidates) {
+              // [v8 世紀謎底] Offstage 祖先=離屏但保持 state（頁面快取）——
+              // pixels 會動、layout 會變，但不渲染。直接排除。
+              bool offstage = false;
+              s.context?.visitAncestorElements((a) {
+                if (a.widget is Offstage) {
+                  offstage = true;
+                  return false;
+                }
+                return true;
+              });
+              // [v8.2 兩輪制] 第一輪跳過 Offstage；第二輪（fallback）全收
+              if (offstage && !secondPass) {
+                continue;
               }
-              return true;
-            });
-            // [v8.2 兩輪制] 第一輪跳過 Offstage；第二輪（fallback）全收
-            if (offstage && !secondPass) {
-              continue;
+              final ctx2 = s.context;
+              final ro0 = ctx2?.findRenderObject();
+              Offset? contentPos0;
+              if (ro0 is RenderBox && ro0.attached) {
+                contentPos0 = ro0.localToGlobal(Offset.zero);
+              }
+              final p0 = s.position.pixels;
+              try {
+                s.position.jumpTo(
+                  (p0 + 60).clamp(0.0, s.position.maxScrollExtent),
+                );
+              } catch (_) {
+                continue;
+              }
+              await Future<void>.delayed(const Duration(milliseconds: 50));
+              final moved = (s.position.pixels - p0).abs() > 1;
+              Offset? contentPos1;
+              final ro1 = ctx2?.findRenderObject();
+              if (ro1 is RenderBox && ro1.attached) {
+                contentPos1 = ro1.localToGlobal(Offset.zero);
+              }
+              final visuallyMoved =
+                  contentPos0 != null &&
+                  contentPos1 != null &&
+                  (contentPos0 - contentPos1).distance > 1;
+              try {
+                s.position.jumpTo(p0);
+              } catch (_) {}
+              if (moved && visuallyMoved) {
+                target = s;
+                debugPrint(
+                  '[app_scroll v8] pass$pass 命中: ${s.widget.runtimeType} extent=${s.position.maxScrollExtent}',
+                );
+                break;
+              }
             }
-            final ctx2 = s.context;
-            final ro0 = ctx2?.findRenderObject();
-            Offset? contentPos0;
-            if (ro0 is RenderBox && ro0.attached) {
-              contentPos0 = ro0.localToGlobal(Offset.zero);
-            }
-            final p0 = s.position.pixels;
-            try {
-              s.position.jumpTo(
-                  (p0 + 60).clamp(0.0, s.position.maxScrollExtent));
-            } catch (_) {
-              continue;
-            }
-            await Future<void>.delayed(const Duration(milliseconds: 50));
-            final moved = (s.position.pixels - p0).abs() > 1;
-            Offset? contentPos1;
-            final ro1 = ctx2?.findRenderObject();
-            if (ro1 is RenderBox && ro1.attached) {
-              contentPos1 = ro1.localToGlobal(Offset.zero);
-            }
-            final visuallyMoved = contentPos0 != null &&
-                contentPos1 != null &&
-                (contentPos0 - contentPos1).distance > 1;
-            try {
-              s.position.jumpTo(p0);
-            } catch (_) {}
-            if (moved && visuallyMoved) {
-              target = s;
-              debugPrint('[app_scroll v8] pass$pass 命中: ${s.widget.runtimeType} extent=${s.position.maxScrollExtent}');
-              break;
-            }
-          }
           }
         }
         // [A線 1022 v9] v8 嚴格模式（moved && visuallyMoved）全沒命中時的
@@ -1683,14 +1938,21 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         if (target == null) {
           for (final s in candidates) {
             if (!s.position.maxScrollExtent.isFinite ||
-                s.position.maxScrollExtent <= 0) continue;
+                s.position.maxScrollExtent <= 0)
+              continue;
             final p0 = s.position.pixels;
             try {
-              s.position.jumpTo((p0 + 60).clamp(0.0, s.position.maxScrollExtent));
-            } catch (_) { continue; }
+              s.position.jumpTo(
+                (p0 + 60).clamp(0.0, s.position.maxScrollExtent),
+              );
+            } catch (_) {
+              continue;
+            }
             await Future<void>.delayed(const Duration(milliseconds: 50));
             final moved = (s.position.pixels - p0).abs() > 1;
-            try { s.position.jumpTo(p0); } catch (_) {}
+            try {
+              s.position.jumpTo(p0);
+            } catch (_) {}
             if (moved) {
               target = s;
               debugPrint('[app_scroll v9] 寬鬆模式命中: ${s.widget.runtimeType}');
@@ -1735,8 +1997,12 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           case 'up':
           case 'down':
             final delta = pixels ?? 600;
-            pos.jumpTo((pos.pixels + (direction == 'down' ? delta : -delta))
-                .clamp(0.0, pos.maxScrollExtent));
+            pos.jumpTo(
+              (pos.pixels + (direction == 'down' ? delta : -delta)).clamp(
+                0.0,
+                pos.maxScrollExtent,
+              ),
+            );
             break;
           default:
             return {'success': false, 'message': '未知 direction: $direction'};
@@ -1773,7 +2039,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       final nodeType = oldProps?.nodeType;
       ctrl.updateNodeParams(nodeId, nodeType, mergedParams);
       // [小葵 2026-09-16 Blue 令] 跨頁面行動日誌——改參數必記
-      reg.logCanvasAction('你更新了節點參數（id=$nodeId, params=${mergedParams.keys.join(",")}）');
+      reg.logCanvasAction(
+        '你更新了節點參數（id=$nodeId, params=${mergedParams.keys.join(",")}）',
+      );
 
       return mergedParams;
     };
@@ -1785,9 +2053,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       if (ctrl != null) {
         final node = ctrl.state.nodes[nodeId];
         if (node == null) throw Exception('Node not found: $nodeId');
-        return <String, dynamic>{
-          ...?node.entity.canvasProps?.params,
-        };
+        return <String, dynamic>{...?node.entity.canvasProps?.params};
       }
       // 畫布未開啟——讀持久層
       try {
@@ -1804,10 +2070,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         final nodes = await entityGraph.getCanvasNodes(canvasId: canvasId);
         for (final e in nodes) {
           if (e.entity.id == nodeId) {
-            return <String, dynamic>{
-              'source': 'persisted',
-              ...?e.props.params,
-            };
+            return <String, dynamic>{'source': 'persisted', ...?e.props.params};
           }
         }
         throw Exception('Node not found in persisted store: $nodeId');
@@ -1845,6 +2108,11 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     _startNativeAgentLoop();
   }
 
+  /// [切對話思考狀態 2026-11-27] 真相源變更 → 側欄運行燈即時跟上。
+  void _onActivityStoreChanged() {
+    if (mounted) setState(() {});
+  }
+
   /// [T10② W5] 排程 toast handler
   void _onScheduleRunDone() {
     final payload = AppScheduleEngine.lastRunDone.value;
@@ -1853,21 +2121,28 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     final title = payload['jobTitle']?.toString() ?? '排程任務';
     final summary = payload['summary']?.toString() ?? '';
     final ctx = context;
-    ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
-      duration: const Duration(seconds: 6),
-      content: Text(ok
-          ? '⏰ 排程完成：$title${summary.isEmpty ? '' : '——$summary'}'
-          : '⏰ 排程失敗：$title——$summary'),
-    ));
+    ScaffoldMessenger.of(ctx).showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 6),
+        content: Text(
+          ok
+              ? '⏰ 排程完成：$title${summary.isEmpty ? '' : '——$summary'}'
+              : '⏰ 排程失敗：$title——$summary',
+        ),
+      ),
+    );
   }
 
   @override
   void dispose() {
     AppScheduleEngine.lastRunDone.removeListener(_onScheduleRunDone);
+    // [切對話思考狀態 2026-11-27] 真相源訂閱退訂
+    ConversationActivityStore.instance.removeListener(_onActivityStoreChanged);
     // [隊友訊息流 C5] 解綁任務監聽
     TaskDispatcher.instance.removeListener(_onTaskChanged);
     // [無限插槽 C2 2026-10-06 移植] 解綁插槽註冊表監聽
     SlotRegistry.instance.removeListener(_onSlotRegistryChanged);
+    ThemeProvider.instance.removeListener(_onThemePackChanged); // [12-17 淺色宇宙刀]
     _nativeAgentLoop?.stop();
     _agentEventBus?.dispose();
     _healthTimer?.cancel();
@@ -1882,6 +2157,12 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     MemoryGuardService.instance.stop();
     // [W1 2026-10-08] App 層排程引擎停止（引擎生命周期跟著 App 走）
     AppScheduleEngine.instance.stop();
+    // [第二環方案B 2026-11-24] 鏡像漂移自癒定時器停止＋拔刷新監聽
+    // （執行權在 Hermes，這邊停的只是顯示同步 tick，任務不受影響）
+    _taskMirrorSync.stopPeriodicSync();
+    BridgeDesktopRefresh.scheduleQueueListeners.remove(
+      _onTaskMirrorQueueRefresh,
+    );
     // [A線 2026-10-22 小葵修] 拔掉 BridgeMcpServer.instance.stop()——
     // MCP server 由 App 根層（app.dart initState）啟動，生命週期跟 App 走。
     // 原本這裡 stop() 會在離開 bridge-desktop 頁（如導航 /slots 插槽管理）
@@ -1941,12 +2222,15 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
 
       // [D002 2026-08-10] 安全確認——NativeAgentLoop 的 AgentLoop 也要掛上
       // 這是畫布頁面原生 Agent跑的 AgentLoop，之前漏掛導致 canvas_remove 直接跳過確認
-      agentLoop.onToolConfirmation = ({required toolName, required args}) async {
-        final needsConfirm =
-            AgentSafetyConstraints.needsToolConfirmation(toolName, args);
-        if (!needsConfirm) return true;
-        return showD002ConfirmationDialog(toolName: toolName, args: args);
-      };
+      agentLoop.onToolConfirmation =
+          ({required toolName, required args}) async {
+            final needsConfirm = AgentSafetyConstraints.needsToolConfirmation(
+              toolName,
+              args,
+            );
+            if (!needsConfirm) return true;
+            return showD002ConfirmationDialog(toolName: toolName, args: args);
+          };
 
       _nativeAgentLoop = NativeAgentLoop(
         agentLoop: agentLoop,
@@ -1970,9 +2254,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     Future.delayed(const Duration(seconds: 5), () async {
       try {
         const channel = MethodChannel('bridge.screen_capture.macos.v1');
-        await channel.invokeMethod<Map>('captureWindow', {}).timeout(
-          const Duration(seconds: 3),
-        );
+        await channel
+            .invokeMethod<Map>('captureWindow', {})
+            .timeout(const Duration(seconds: 3));
         debugPrint('[TCC] screen_capture 已觸發——請到系統設定授權');
       } catch (e) {
         debugPrint('[TCC] screen_capture 觸發完成（權限未授權屬正常）: $e');
@@ -2083,16 +2367,27 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       // [S1 2026-11-09 token 接線] 注入 DeviceTokenService——配對成功簽發長期 token、
       // 重連憑 token 免重掃 QR（SPEC §2 #6）。store 用 SharedPrefs（桌面端檔案等同）。
       final gateway = DesktopBridgeLocalGateway(
-        tokenService: DeviceTokenService(
-          store: SharedPrefsTokenStore(),
-        ),
+        tokenService: DeviceTokenService(store: SharedPrefsTokenStore()),
         // [S2 2026-11-09 Blue 拍板] 手機白名單：唯讀＋導航最小開放
         // （browser.navigate / browser.screenshot / runtime.ping）
         mobileTaskWhitelist: MobileTaskWhitelist.defaultForMobile,
       );
-      final browserService =
-          BrowserAutomationService(confirmationRegistry: gateway.confirmations);
+      final browserService = BrowserAutomationService(
+        confirmationRegistry: gateway.confirmations,
+      );
       final taskQueue = TaskQueue(browserService: browserService);
+      // [T2-4 瀏覽器代操開光 2026-11-30] 接線——瀏覽器服務也餵給主對話
+      // controller 的 agent loop 工具面（browser_navigate/screenshot/click
+      // 註冊條件 service != null）。registry 懶建（首則訊息才組），此處
+      // 先設欄位即可生效。
+      _persistentChatController.browserAutomationServiceLate = browserService;
+      BridgeDesktopScreen
+              .activeChatController
+              .value
+              ?.browserAutomationServiceLate =
+          browserService;
+      // [T2-4 補刀3] 靜態登記——未來任何新 controller 組 registry 都拿得到
+      AgentToolRegistryShared.browserAutomationService = browserService;
       // [S4 2026-11-10] 聊天直送接線——chat.send 注入活躍對話 controller
       wireChatRelay(
         provider: () => BridgeDesktopScreen.activeChatController.value,
@@ -2116,10 +2411,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           _addLog('手機已斷線', _LogType.disconnected);
         },
         onRequest: (request) {
-          _addLog(
-            '${request.type.name} (id: ${request.id})',
-            _LogType.request,
-          );
+          _addLog('${request.type.name} (id: ${request.id})', _LogType.request);
         },
       );
 
@@ -2134,13 +2426,16 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       BridgeDesktopScreen.latestGatewayHandle = handle;
       _vaultChangedSub?.cancel();
       _vaultChangedSub = AssetIndexService().vaultChanged.listen((info) {
-        _gatewayHandle?.pushToAll(DesktopBridgeGatewayPush(
-          type: DesktopBridgeGatewayMessageType.vaultChanged,
-          payload: info,
-        ));
+        _gatewayHandle?.pushToAll(
+          DesktopBridgeGatewayPush(
+            type: DesktopBridgeGatewayMessageType.vaultChanged,
+            payload: info,
+          ),
+        );
         _addLog(
-            'vaultChanged 推播：${info['newFiles']} 新/${info['updatedFiles']} 更新',
-            _LogType.system);
+          'vaultChanged 推播：${info['newFiles']} 新/${info['updatedFiles']} 更新',
+          _LogType.system,
+        );
       });
     } catch (e) {
       setState(() => _gatewayError = 'Gateway 啟動失敗：$e');
@@ -2296,7 +2591,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     });
     await ConversationStore.setCurrentId(conv.id);
     // 新建畫布要清空舊的視覺節點
-    _workspaceKey.currentState?.loadCanvasById(canvasWithDoor.id, clearCanvas: true);
+    _workspaceKey.currentState?.loadCanvasById(
+      canvasWithDoor.id,
+      clearCanvas: true,
+    );
 
     // 切換聊天對話到新建的 conversation
     if (_canvasChatController != null) {
@@ -2316,7 +2614,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           borderRadius: BorderRadius.circular(BridgeDS.roundComfortable),
           side: BorderSide(color: BridgeDSColors.of(context).accentYellow),
         ),
-        title: Text('🤖 Agent 正在工作中', style: TierStyle.of(context, Tier.cardTitle).toTextStyle()),
+        title: Text(
+          '🤖 Agent 正在工作中',
+          style: TierStyle.of(context, Tier.cardTitle).toTextStyle(),
+        ),
         content: Text(
           '切換專案會中斷 Agent 目前的任務。\n\n要中斷嗎？（留在此頁＝任務繼續跑）',
           style: TierStyle.of(context, Tier.cardBody).toTextStyle(),
@@ -2353,7 +2654,8 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     } else {
       final base = await getApplicationSupportDirectory();
       dir = Directory(
-          '${base.path}/schedule_outputs/${raw.isEmpty ? entry.nodeId : raw}');
+        '${base.path}/schedule_outputs/${raw.isEmpty ? entry.nodeId : raw}',
+      );
     }
     if (!await dir.exists()) await dir.create(recursive: true);
     await Process.run('open', [dir.path]);
@@ -2397,8 +2699,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     if (entry.canvasId.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-            content: Text('「${entry.title}」沒有所屬畫布——無法執行'),
-            duration: const Duration(seconds: 3)),
+          content: Text('「${entry.title}」沒有所屬畫布——無法執行'),
+          duration: const Duration(seconds: 3),
+        ),
       );
       return;
     }
@@ -2406,31 +2709,40 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: BridgeDSColors.of(ctx).surfaceElevated,
-        title: Text('立即執行「${entry.title}」？',
-            style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-                color: BridgeDSColors.of(ctx).textPrimary)),
+        title: Text(
+          '立即執行「${entry.title}」？',
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+            color: BridgeDSColors.of(ctx).textPrimary,
+          ),
+        ),
         content: Text(
           '這會馬上跑一次這個排程的工作流。\n'
           '如果工作流會產生付費內容（例如生圖），\n'
           '這次執行就會真的扣款產出。',
           style: TextStyle(
-              fontSize: 13, color: BridgeDSColors.of(ctx).textSecondary),
+            fontSize: 13,
+            color: BridgeDSColors.of(ctx).textSecondary,
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text('取消',
-                style: TextStyle(
-                    color: BridgeDSColors.of(ctx).textTertiary)),
+            child: Text(
+              '取消',
+              style: TextStyle(color: BridgeDSColors.of(ctx).textTertiary),
+            ),
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text('執行',
-                style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    color: BridgeDSColors.of(ctx).accentBlue)),
+            child: Text(
+              '執行',
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                color: BridgeDSColors.of(ctx).accentBlue,
+              ),
+            ),
           ),
         ],
       ),
@@ -2442,15 +2754,17 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         duration: const Duration(seconds: 2),
       ),
     );
-    await AppScheduleEngine.instance
-        .fireNow(entry.nodeId, entry.title, entry.canvasId);
+    await AppScheduleEngine.instance.fireNow(
+      entry.nodeId,
+      entry.title,
+      entry.canvasId,
+    );
     // 執行完刷新排隊卡（歷史/上次紀錄）
     scheduleQueueRev.value++;
   }
 
   /// [W4.3] 排隊區刷新訊號——暫停切換後立刻通知卡片重載
-  static final ValueNotifier<int> scheduleQueueRev =
-      ValueNotifier<int>(0);
+  static final ValueNotifier<int> scheduleQueueRev = ValueNotifier<int>(0);
 
   /// [W4.4] 資訊欄狀態——目前開啟的任務（null=關閉）。
   /// 單一欄位：點其他卡只換內容不疊新彈窗；自己按 ✕ 才關。
@@ -2459,7 +2773,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
 
   /// ⏸/續跑——寫回節點 params.paused（正規管線 setCanvasProps）
   Future<void> _toggleSchedulePause(
-      ScheduleQueueEntry entry, bool paused) async {
+    ScheduleQueueEntry entry,
+    bool paused,
+  ) async {
     try {
       final graph = EntityGraphService.withSqliteCanvasStore(
         memoryStore: MemoryStore(),
@@ -2467,8 +2783,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         assetStore: DigitalAssetRegistryStore(),
       );
       final nodes = await graph.getCanvasNodes(canvasId: null);
-      final target =
-          nodes.where((n) => n.entity.id == entry.nodeId).firstOrNull;
+      final target = nodes
+          .where((n) => n.entity.id == entry.nodeId)
+          .firstOrNull;
       if (target == null) throw StateError('找不到節點 ${entry.nodeId}');
       final newParams = Map<String, dynamic>.from(entry.params);
       newParams['paused'] = paused;
@@ -2480,7 +2797,8 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-                paused ? '已暫停「${entry.title}」' : '「${entry.title}」恢復排隊'),
+              paused ? '已暫停「${entry.title}」' : '「${entry.title}」恢復排隊',
+            ),
             duration: const Duration(seconds: 2),
           ),
         );
@@ -2489,8 +2807,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-              content: Text('切換失敗：$e'),
-              duration: const Duration(seconds: 3)),
+            content: Text('切換失敗：$e'),
+            duration: const Duration(seconds: 3),
+          ),
         );
       }
     }
@@ -2515,17 +2834,25 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       if (conv == null) {
         // conversationId 指向幽靈對話，用 canvasId 反查
         final allConvs = await ConversationStore.getAll();
-        final match = allConvs.where(
-            (c) => c.canvasId == canvasId && c.type == ConversationType.projectCanvas
-        ).firstOrNull;
+        final match = allConvs
+            .where(
+              (c) =>
+                  c.canvasId == canvasId &&
+                  c.type == ConversationType.projectCanvas,
+            )
+            .firstOrNull;
         effectiveConvId = match?.id;
       }
     } else {
       // 沒有 conversationId，用 canvasId 反查
       final allConvs = await ConversationStore.getAll();
-      final match = allConvs.where(
-          (c) => c.canvasId == canvasId && c.type == ConversationType.projectCanvas
-      ).firstOrNull;
+      final match = allConvs
+          .where(
+            (c) =>
+                c.canvasId == canvasId &&
+                c.type == ConversationType.projectCanvas,
+          )
+          .firstOrNull;
       effectiveConvId = match?.id;
     }
 
@@ -2560,8 +2887,13 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     }
 
     // [教練 Agent 2026-07-24] 如果 Canvas 的 conversationId 是斷的，回填修復
-    if ((canvas.conversationId == null || canvas.conversationId != effectiveConvId) && effectiveConvId != null) {
-      final fixedCanvas = canvas.copyWith(conversationId: effectiveConvId, updatedAt: DateTime.now());
+    if ((canvas.conversationId == null ||
+            canvas.conversationId != effectiveConvId) &&
+        effectiveConvId != null) {
+      final fixedCanvas = canvas.copyWith(
+        conversationId: effectiveConvId,
+        updatedAt: DateTime.now(),
+      );
       await CanvasStore.save(fixedCanvas);
       await _loadCanvases();
     }
@@ -2577,7 +2909,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     if (canvas.conversationId != null) {
       final conv = await ConversationStore.getById(canvas.conversationId!);
       if (conv != null) {
-        await ConversationStore.save(conv.copyWith(title: newTitle, updatedAt: DateTime.now()));
+        await ConversationStore.save(
+          conv.copyWith(title: newTitle, updatedAt: DateTime.now()),
+        );
       }
     }
     // 同步改名 ProjectDoor
@@ -2586,7 +2920,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       final doors = await doorStore.loadAll();
       final door = doors.where((d) => d.id == canvas.projectDoorId).firstOrNull;
       if (door != null) {
-        await doorStore.save(door.copyWith(title: newTitle, updatedAt: DateTime.now()));
+        await doorStore.save(
+          door.copyWith(title: newTitle, updatedAt: DateTime.now()),
+        );
       }
     }
     await _loadCanvases();
@@ -2606,11 +2942,16 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           borderRadius: BorderRadius.circular(BridgeDS.roundComfortable),
           side: BorderSide(color: BridgeDSColors.of(context).borderDefault),
         ),
-        title: Text('修改專案名稱', style: TierStyle.of(context, Tier.bodyPrimary).toTextStyle()),
+        title: Text(
+          '修改專案名稱',
+          style: TierStyle.of(context, Tier.bodyPrimary).toTextStyle(),
+        ),
         content: TextField(
           controller: controller,
           autofocus: true,
-          style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: BridgeDSColors.of(context).textPrimary,),
+          style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(
+            color: BridgeDSColors.of(context).textPrimary,
+          ),
           decoration: InputDecoration(
             hintText: '輸入新名稱',
             hintStyle: TextStyle(color: BridgeDSColors.of(context).textMuted),
@@ -2618,19 +2959,29 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             fillColor: BridgeDSColors.of(context).surface,
             enabledBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(BridgeDS.roundStandard),
-              borderSide: BorderSide(color: BridgeDSColors.of(context).borderDefault),
+              borderSide: BorderSide(
+                color: BridgeDSColors.of(context).borderDefault,
+              ),
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(BridgeDS.roundStandard),
-              borderSide: BorderSide(color: BridgeDSColors.of(context).accentBlue, width: 1.5),
+              borderSide: BorderSide(
+                color: BridgeDSColors.of(context).accentBlue,
+                width: 1.5,
+              ),
             ),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 06),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 06,
+            ),
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            style: TextButton.styleFrom(foregroundColor: BridgeDSColors.of(context).textTertiary),
+            style: TextButton.styleFrom(
+              foregroundColor: BridgeDSColors.of(context).textTertiary,
+            ),
             child: const Text('取消'),
           ),
           TextButton(
@@ -2639,7 +2990,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
               if (newTitle.isNotEmpty) _renameCanvas(canvasId, newTitle);
               Navigator.pop(ctx);
             },
-            style: TextButton.styleFrom(foregroundColor: BridgeDSColors.of(context).accentBlue),
+            style: TextButton.styleFrom(
+              foregroundColor: BridgeDSColors.of(context).accentBlue,
+            ),
             child: const Text('確認'),
           ),
         ],
@@ -2656,17 +3009,32 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: BridgeDSColors.of(context).surfaceElevated,
-        title: Text('刪除畫布', style: TierStyle.of(context, Tier.cardTitle).toTextStyle().copyWith(color: BridgeDSColors.of(context).textPrimary,)),
-        content: Text('確定要刪除「${canvas.title}」？\n相關對話也會一併刪除。',
-            style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: BridgeDSColors.of(context).textSecondary,)),
+        title: Text(
+          '刪除畫布',
+          style: TierStyle.of(context, Tier.cardTitle).toTextStyle().copyWith(
+            color: BridgeDSColors.of(context).textPrimary,
+          ),
+        ),
+        content: Text(
+          '確定要刪除「${canvas.title}」？\n相關對話也會一併刪除。',
+          style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(
+            color: BridgeDSColors.of(context).textSecondary,
+          ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: Text('取消', style: TextStyle(color: BridgeDSColors.of(context).textMuted)),
+            child: Text(
+              '取消',
+              style: TextStyle(color: BridgeDSColors.of(context).textMuted),
+            ),
           ),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text('刪除', style: TextStyle(color: BridgeDSColors.of(context).accentRed)),
+            child: Text(
+              '刪除',
+              style: TextStyle(color: BridgeDSColors.of(context).accentRed),
+            ),
           ),
         ],
       ),
@@ -2684,9 +3052,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       ProjectDoor? door;
       if (canvas.projectDoorId != null) {
         final doors = await ProjectDoorStore().loadAll();
-        door = doors
-            .where((d) => d.id == canvas.projectDoorId)
-            .firstOrNull;
+        door = doors.where((d) => d.id == canvas.projectDoorId).firstOrNull;
       }
       await ProjectTrashStore.backup(
         canvasJson: canvas.toJson(),
@@ -2808,7 +3174,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           borderRadius: BorderRadius.circular(BridgeDS.roundComfortable),
           side: BorderSide(color: BridgeDSColors.of(context).borderDefault),
         ),
-        title: Text('匯入到畫布', style: TierStyle.of(context, Tier.bodyPrimary).toTextStyle()),
+        title: Text(
+          '匯入到畫布',
+          style: TierStyle.of(context, Tier.bodyPrimary).toTextStyle(),
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -2867,9 +3236,25 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title, style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: BridgeDSColors.of(context).textPrimary, fontWeight: FontWeight.w500)),
+                  Text(
+                    title,
+                    style: TierStyle.of(context, Tier.cardBody)
+                        .toTextStyle()
+                        .copyWith(
+                          color: BridgeDSColors.of(context).textPrimary,
+                          fontWeight: FontWeight.w500,
+                        ),
+                  ),
                   SizedBox(height: 0),
-                  Text(subtitle, style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: BridgeDSColors.of(context).textMuted, height: 1.3)),
+                  Text(
+                    subtitle,
+                    style: TierStyle.of(context, Tier.cardBody)
+                        .toTextStyle()
+                        .copyWith(
+                          color: BridgeDSColors.of(context).textMuted,
+                          height: 1.3,
+                        ),
+                  ),
                 ],
               ),
             ),
@@ -2976,7 +3361,11 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     await ConversationStore.save(updatedConv);
 
     // B系列: 使用 Agent 產生的摘要寫成記憶 → 放到畫布
-    await _placeSummaryOnCanvas(agentSummary, sourceConv.title, canvasWithDoor.id);
+    await _placeSummaryOnCanvas(
+      agentSummary,
+      sourceConv.title,
+      canvasWithDoor.id,
+    );
 
     await _loadCanvases();
     await _loadConversations();
@@ -3000,7 +3389,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           borderRadius: BorderRadius.circular(BridgeDS.roundComfortable),
           side: BorderSide(color: BridgeDSColors.of(context).borderDefault),
         ),
-        title: Text('選擇畫布', style: TierStyle.of(context, Tier.bodyPrimary).toTextStyle()),
+        title: Text(
+          '選擇畫布',
+          style: TierStyle.of(context, Tier.bodyPrimary).toTextStyle(),
+        ),
         content: SizedBox(
           width: 300,
           child: ListView.builder(
@@ -3009,10 +3401,23 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             itemBuilder: (context, index) {
               final canvas = _canvases[index];
               return ListTile(
-                leading: Icon(Icons.account_tree_outlined, color: BridgeDSColors.of(context).accentPurple, size: 20),
-                title: Text(canvas.title, style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: BridgeDSColors.of(context).textPrimary,)),
-                subtitle: Text(canvas.status.displayName,
-                    style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: BridgeDSColors.of(context).textMuted,)),
+                leading: Icon(
+                  Icons.account_tree_outlined,
+                  color: BridgeDSColors.of(context).accentPurple,
+                  size: 20,
+                ),
+                title: Text(
+                  canvas.title,
+                  style: TierStyle.of(context, Tier.cardBody)
+                      .toTextStyle()
+                      .copyWith(color: BridgeDSColors.of(context).textPrimary),
+                ),
+                subtitle: Text(
+                  canvas.status.displayName,
+                  style: TierStyle.of(context, Tier.cardBody)
+                      .toTextStyle()
+                      .copyWith(color: BridgeDSColors.of(context).textMuted),
+                ),
                 onTap: () {
                   Navigator.pop(ctx);
                   _importToExistingCanvas(sourceConv, canvas);
@@ -3026,7 +3431,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
   }
 
   /// D11-4: 匯入到既有畫布 — append 到原對話 thread
-  Future<void> _importToExistingCanvas(Conversation sourceConv, CanvasMetadata canvas) async {
+  Future<void> _importToExistingCanvas(
+    Conversation sourceConv,
+    CanvasMetadata canvas,
+  ) async {
     if (canvas.conversationId == null) return;
 
     // 將來源對話的摘要寫成記憶 → 放到畫布
@@ -3045,7 +3453,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
   }
 
   /// D11-4: 從來源對話產生摘要記憶 → 放到畫布上
-  Future<void> _createSummaryMemoryAndPlaceOnCanvas(Conversation sourceConv, String canvasId) async {
+  Future<void> _createSummaryMemoryAndPlaceOnCanvas(
+    Conversation sourceConv,
+    String canvasId,
+  ) async {
     // 簡易摘要：取最後 10 則訊息的文字，組成摘要
     final recentMessages = sourceConv.messages.length > 10
         ? sourceConv.messages.sublist(sourceConv.messages.length - 10)
@@ -3053,7 +3464,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
 
     final summaryParts = recentMessages
         .where((m) => m.content.trim().isNotEmpty)
-        .map((m) => '${m.role == 'user' ? '使用者' : 'Agent'}: ${m.content.length > 100 ? '${m.content.substring(0, 100)}...' : m.content}')
+        .map(
+          (m) =>
+              '${m.role == 'user' ? '使用者' : 'Agent'}: ${m.content.length > 100 ? '${m.content.substring(0, 100)}...' : m.content}',
+        )
         .toList();
 
     if (summaryParts.isEmpty) return;
@@ -3064,7 +3478,11 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
   }
 
   /// B系列: 使用 Agent 產生的摘要放到畫布上
-  Future<void> _placeSummaryOnCanvas(String summary, String sourceTitle, String canvasId) async {
+  Future<void> _placeSummaryOnCanvas(
+    String summary,
+    String sourceTitle,
+    String canvasId,
+  ) async {
     final fullSummary = summary.startsWith('從對話') || summary.startsWith('從對話「')
         ? summary
         : '從對話「$sourceTitle」匯入：\n$summary';
@@ -3138,10 +3556,13 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     if (!mounted) return;
     await showDialog(
       context: context,
-      builder: (ctx) => _TrashDialog(trash: trash, onRestored: () async {
-        await _loadConversations();
-        if (mounted) setState(() {});
-      }),
+      builder: (ctx) => _TrashDialog(
+        trash: trash,
+        onRestored: () async {
+          await _loadConversations();
+          if (mounted) setState(() {});
+        },
+      ),
     );
   }
 
@@ -3179,7 +3600,11 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
   }
 
   /// D11: 通用文字輸入對話框
-  Future<String?> _showTextInputDialog(String title, String hint, {String? defaultValue}) {
+  Future<String?> _showTextInputDialog(
+    String title,
+    String hint, {
+    String? defaultValue,
+  }) {
     final controller = TextEditingController(text: defaultValue ?? '');
     return showDialog<String>(
       context: context,
@@ -3190,7 +3615,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           borderRadius: BorderRadius.circular(BridgeDS.roundComfortable),
           side: BorderSide(color: BridgeDSColors.of(context).borderDefault),
         ),
-        title: Text(title, style: TierStyle.of(context, Tier.bodyPrimary).toTextStyle()),
+        title: Text(
+          title,
+          style: TierStyle.of(context, Tier.bodyPrimary).toTextStyle(),
+        ),
         content: TextField(
           controller: controller,
           autofocus: true,
@@ -3201,24 +3629,40 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             fillColor: BridgeDSColors.of(context).surface,
             enabledBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(BridgeDS.roundStandard),
-              borderSide: BorderSide(color: BridgeDSColors.of(context).borderDefault),
+              borderSide: BorderSide(
+                color: BridgeDSColors.of(context).borderDefault,
+              ),
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(BridgeDS.roundStandard),
-              borderSide: BorderSide(color: BridgeDSColors.of(context).accentBlue, width: 1.5),
+              borderSide: BorderSide(
+                color: BridgeDSColors.of(context).accentBlue,
+                width: 1.5,
+              ),
             ),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 06),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 06,
+            ),
           ),
-          style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: BridgeDSColors.of(context).textPrimary,),
+          style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(
+            color: BridgeDSColors.of(context).textPrimary,
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, null),
-            child: Text('取消', style: TextStyle(color: BridgeDSColors.of(context).textMuted)),
+            child: Text(
+              '取消',
+              style: TextStyle(color: BridgeDSColors.of(context).textMuted),
+            ),
           ),
           TextButton(
             onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: Text('確定', style: TextStyle(color: BridgeDSColors.of(context).accentBlue)),
+            child: Text(
+              '確定',
+              style: TextStyle(color: BridgeDSColors.of(context).accentBlue),
+            ),
           ),
         ],
       ),
@@ -3252,13 +3696,21 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             fillColor: BridgeDSColors.of(context).surface,
             enabledBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(BridgeDS.roundStandard),
-              borderSide: BorderSide(color: BridgeDSColors.of(context).borderDefault),
+              borderSide: BorderSide(
+                color: BridgeDSColors.of(context).borderDefault,
+              ),
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(BridgeDS.roundStandard),
-              borderSide: BorderSide(color: BridgeDSColors.of(context).accentBlue, width: 1.5),
+              borderSide: BorderSide(
+                color: BridgeDSColors.of(context).accentBlue,
+                width: 1.5,
+              ),
             ),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 06),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 06,
+            ),
           ),
         ),
         actions: [
@@ -3324,8 +3776,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             _brainInitFailed = true;
           });
         }
-        _addLog('大腦容器初始化失敗（schema migration 或 sqlite-vec 載入問題）',
-            _LogType.error);
+        _addLog(
+          '大腦容器初始化失敗（schema migration 或 sqlite-vec 載入問題）',
+          _LogType.error,
+        );
         return;
       }
       final stats = await brain.getRoomStats();
@@ -3366,10 +3820,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('screen_capture_enabled', value);
     setState(() => _screenCaptureEnabled = value);
-    _addLog(
-      value ? '螢幕感知已啟用（Agent 可截取指定視窗）' : '螢幕感知已關閉',
-      _LogType.system,
-    );
+    _addLog(value ? '螢幕感知已啟用（Agent 可截取指定視窗）' : '螢幕感知已關閉', _LogType.system);
   }
 
   /// [教練 Agent S20/S21] 切換 Agent Loop 開關
@@ -3382,8 +3833,6 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       _LogType.system,
     );
   }
-
-
 
   /// [教練 Agent 2026-07-31] 啟動時自動刷新所有已鎖定 provider 的模型
   /// 在背景執行，不阻擋 UI
@@ -3438,6 +3887,25 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // [12-17 淺色宇宙刀] 深淺判定與 App 主題同源：themeFrom 把亮度寫進
+    // ThemeData.brightness（app.dart 由 ThemeProvider.colors 構造）——直接讀
+    // Theme，零新公開 API、零判準漂移。ThemeProvider.init() 晚於首期 build，
+    // 其 notifyListeners 會經 initState 掛的監聽器補推重載。
+    final _galaxyLightNow = Theme.of(context).brightness == Brightness.light;
+    if (_galaxyBackdropLight != _galaxyLightNow) _galaxyBackdropLight = _galaxyLightNow;
+    // [12-02 頁面感知] 活體上報當前視圖（setState 必經 build＝真相源）
+    BridgeDesktopScreen.livePageTag.value = _isHomepage
+        ? '首頁(左功能格＋右此刻牆)'
+        : _isCompanionHall
+        ? '夥伴館'
+        : switch (_activeCanvasIndex) {
+            0 => '對話',
+            1 => '畫布',
+            2 => '專案',
+            3 => '向量資料庫',
+            4 => '系統',
+            _ => '桌面(tab $_activeCanvasIndex)',
+          };
     // [D002 2026-08-10] 捕獲全域 Overlay 供安全確認 dialog 使用
     // 只捕獲一次，避免每次 rebuild 都觸發 setState
     if (d002Overlay == null) {
@@ -3448,170 +3916,307 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     }
     // [v280 Blue 令 2026-09-06] 螢幕保護模式刪除——overlay 拔除
     // （idle 計時仍在但無 listener；Swift 版 v272 已停用=雙保險）
+    // [12-18 白閃第二刀] 偵測切回首頁（false→true）——觸發 WebKit 恢復遮簾。
+    if (_isHomepage && !_prevIsHomepageForMask) {
+      _triggerHomepageRevealMask();
+    }
+    _prevIsHomepageForMask = _isHomepage;
     return RepaintBoundary(
       key: _selfCaptureKey,
       child: Scaffold(
-      backgroundColor: BridgeDSColors.of(context).canvas,
-      body: Stack(
-        children: [
-          Column(
-        children: [
-          _buildTopBar(),
-          Expanded(
-            child: AnimatedSwitcher(
-              duration: BridgeDS.durationSlow,
-              switchInCurve: BridgeDS.transitionCanvas,
-              switchOutCurve: BridgeDS.transitionSlide,
-              transitionBuilder: (child, animation) {
-                // [Phase 0 2026-07-17] Miro 無限畫布風格轉場
-                // 進場：scale + fade + slide（從右下微滑入）
-                // 退場：fade + slide（往左上微滑出）
-                final isIn = animation.value < 0.5;
-                final fadeAnim = Tween<double>(begin: 0.0, end: 1.0)
-                    .animate(CurvedAnimation(
-                        parent: animation, curve: BridgeDS.transitionCanvas));
-                final scaleAnim = Tween<double>(begin: 0.94, end: 1.0)
-                    .animate(CurvedAnimation(
-                        parent: animation, curve: BridgeDS.transitionCanvas));
-                final slideAnim = Tween<Offset>(
-                  begin: isIn ? const Offset(0.03, 0.03) : const Offset(-0.03, -0.03),
-                  end: Offset.zero,
-                ).animate(CurvedAnimation(
-                    parent: animation, curve: BridgeDS.transitionCanvas));
-                return FadeTransition(
-                  opacity: fadeAnim,
-                  child: SlideTransition(
-                    position: slideAnim,
-                    child: ScaleTransition(
-                      scale: scaleAnim,
-                      alignment: Alignment.center,
-                      child: child,
-                    ),
-                  ),
-                );
-              },
-              child: KeyedSubtree(
-              // [v206 畫布失蹤終結令] X 光+GlobalKey 衝突堆疊定罪：
-              // 切頁動畫期間 AnimatedSwitcher 保留新舊兩份 child，
-              // 兩份都含 CanvasV2Workspace(同 _workspaceKey) →
-              // GlobalKey 衝突 → workspace 被丟棄 → 畫布永遠消失。
-              // 修：Stack 包固定 key 的 KeyedSubtree，並關閉過場雙份。
-              key: const ValueKey('main_switcher_child'),
-              child: Stack(children: [
-                // 保活 Stack 開始
-                // [教練 Agent 2026-08-16 使用者要求 2] 畫布 tab 永遠保活（Offstage）——
-                // agent 在畫布做事時切到別頁不會 dispose workspace、不會中斷任務。
-                // [小葵 2026-10-05 TickerMode 開火] Offstage 只是不畫，不會停 ticker——
-                // 保活 tab 裡的 repeat 動畫（node halo 等）在別頁時照樣每幀震動 vsync
-                // = 62% CPU 空轉的元兇。TickerMode(enabled:false) 一行讓不可見 tab 的
-                // 所有 AnimationController 靜音。可見時自動恢復，零行為改變。
-                Offstage(
-                  offstage: !(_isHomepage == false &&
-                      _isCompanionHall == false &&
-                      _isTrainingPage == false && // [Blue 抓包] 訓練頁時 canvas 不該在場
-                      _activeCanvasIndex == 1),
-                  child: TickerMode(
-                    enabled: (_isHomepage == false &&
-                        _isCompanionHall == false &&
-                        _isTrainingPage == false &&
-                        _activeCanvasIndex == 1),
-                    child: KeyedSubtree(
-                      key: const ValueKey('canvas_tab'),
-                      child: _buildCanvasTabLayout(),
-                    ),
+        // [12-17 白閃真修] 首頁時底=近黑 canvas（星系底 #060a10 同調），非首頁照舊 surface
+        backgroundColor: _isHomepage
+            ? BridgeDSColors.of(context).canvas
+            : BridgeDSColors.of(context).surface,
+        body: Stack(
+          children: [
+            // [12-12 Blue 星系延伸令] 星系底層從首頁層上提到根——滿版含頂欄帶
+            // 在內（Swift 端 fullSizeContentView 讓內容鋪進標題欄），星系畫面
+            // 直接延伸到視窗外框，Logo/tab/按鈕浮在星系上。僅首頁掛載
+            // （離開首頁=webview 卸載不空燒）；單色 canvas 保險絲同樣上提。
+            // [12-17 白閃真修] 過渡幀病灶：切回首頁時 Flutter 先渲染 Scaffold(surface 灰
+            // #27282A)+卡片、星系 webview 隨後才蓋上 → 0.13~0.9s 的「亮灰窗口」被 Blue
+            // 看成白閃/停頓。修：首頁時 Scaffold 底=canvas 近黑（與星系底 #060a10 同調），
+            // canvas 保險絲直接釘星系底色 → webview 上場前後零亮度跳變。
+            if (_isHomepage)
+              Positioned.fill(
+                child: Container(color: BridgeDSColors.of(context).canvas),
+              ),
+            // [12-17 秒開刀] 星系 webview 改 Offstage 常駐：舊法 `if (_isHomepage)`
+            // 每次切頁=卸載 WKWebView→回首頁整頁重載 galaxy（秒級白宇宙）。
+            // [Blue 12-18 拍板] 星系改「只在首頁掛載、離開即卸載」——
+            // 背景 keep-alive 換不到秒開（macOS 把蓋住的 webview 暫停，切回有
+            // 恢復期），卻持續干擾其他頁（伸縮 bar/角落透出、頁↔頁轉場 slide
+            // 邊緣透出恢復白=左右閃白元兇）+ 硬體資源空燒。現在：離開首頁即
+            // 下樹 dispose（rAF/WebKit 全停）；切回首頁重載，載入期由 WebKit
+            // 恢復遮簾（700ms 不透明 canvas 簾）蓋住，掀簾時星系已就位。
+            if (_isHomepage)
+              Positioned.fill(
+                child: HomeGalaxyBackdrop(
+                  brightness: _galaxyBackdropLight ? '1' : '0',
+                  // [12-18 白閃第五刀] webview 載完才掀簾——取代固定 700ms 計時器
+                  onLoaded: _galaxyLoaded,
+                ),
+              ),
+            // [12-18 白閃第二刀] WebKit 恢復遮簾：不透明 canvas 色，蓋住
+            // WKWebView 恢復期的原生白底；700ms 後收簾（AnimatedOpacity 淡出）。
+            if (_isHomepage && _homepageRevealMask)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 250),
+                    opacity: 1,
+                    child: Container(color: BridgeDSColors.of(context).canvas),
                   ),
                 ),
-                // [小葵 2026-09-01 Blue 抓包] 對話 tab 同款保活——
-                // Agent 在對話頁工作（LLM 回覆/工具執行中）切到系統頁再切回來，
-                // 舊結構 widget dispose → 回覆腰斬。現在對話頁常駐 Offstage，
-                // 切頁只是看不見，controller 與任務照跑。
-                // [v207 畫布失蹤終結令 2] 根因：chat_tab 保活的
-                // _buildChatTabLayout→_buildCanvasArea 在 index==1 時
-                // 也會 build 一份 CanvasV2Workspace（同 _workspaceKey）
-                // → GlobalKey 衝突 → 兩份都被丟 → 畫布消失。
-                // 修：index==1 時 chat_tab 只留空殼（不 build chat layout）。
-                Offstage(
-                  offstage: !(_isHomepage == false &&
-                      _isCompanionHall == false &&
-                      _isTrainingPage == false && // [Blue 抓包] 訓練頁時 chat 不該在場
-                      _activeCanvasIndex == 0),
-                  // [小葵 2026-10-05 TickerMode 開火] 同 canvas tab——不可見時停 ticker
-                  child: TickerMode(
-                    enabled: (_isHomepage == false &&
-                        _isCompanionHall == false &&
-                        _isTrainingPage == false &&
-                        _activeCanvasIndex == 0),
-                    child: KeyedSubtree(
-                      key: const ValueKey('chat_tab'),
-                      // [vault 二修] index==3 同款留空殼——chat layout 的
-                      // _buildCanvasArea 不 build vault（vault_tab 層獨佔）
-                      child: (_activeCanvasIndex == 1 || _activeCanvasIndex == 3)
-                          ? const SizedBox.shrink()
-                          : _buildChatTabLayout(),
-                    ),
+              ),
+            // [Blue 12-13 拖曳令·二版] 原把柄只蓋左側（right:260 讓位），
+            // Blue 抓頂部右段仍落入星系 webview（EagerGestureRecognizer 搶走
+            // =轉動星系）。改全寬 36px：整條頂帶都能拖曳移動視窗，透明照舊。
+            // tab/按鈕在 topBar(64px) 下方區，36px 帶不壓互動。
+            if (_isHomepage)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 36,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onPanStart: (_) => windowManager.startDragging(),
+                  onDoubleTap: () => windowManager.maximize(),
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            // [Blue 12-13 拖曳令] 視窗上緣縮放把柄——邊緣 resize 已在 main.dart
+            // 解鎖（setResizable(true)），此條疊在最頂 4px 把系統 resize 游標
+            // 區從被星系吃掉的邊緣拉回來（DragToResizeArea 上緣）。
+            // [12-18 溢出修] DragToResizeArea 內部 Column（window_manager 0.4.3
+            // 內部）在 4px 約束下爆 BOTTOM OVERFLOWED BY 4.0＝視窗頂緣黃黑
+            // 警示條＋黃虛線的病根（widget test 重現鐵證）。套 ClipRect 收口
+            // ——把柄手勢照常，溢出指示器不再畫出。
+            if (_isHomepage)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 4,
+                child: ClipRect(
+                  child: DragToResizeArea(
+                    enableResizeEdges: [ResizeEdge.top],
+                    // [12-18 溢出修·真根因] 套件預設 resizeEdgeSize=8：top 把
+                    // 柄高 8 > 本帶 height 4 → 內部 Column 爆 4px＝黃黑條+黃
+                    // 虛線。resizeEdgeSize 對齊 4＝刀口貼刀鞘，ClipRect 再保險。
+                    resizeEdgeSize: 4,
+                    child: const SizedBox.expand(),
                   ),
                 ),
-                // [小葵 2026-10-15 Blue 報案二修「切回 vault 仍重載」] vault_tab 保活層。
-                // 一修的保活殼掛在 'tab_3' KeyedSubtree 內——切走 tab 時該 subtree 整個
-                // 從樹上拔除=VaultScreen 照樣 dispose（Offstage 保不住 subtree 自身的死）；
-                // 且 chat_tab 保活層也會 build 一份 _buildCanvasArea=兩份 VaultScreen 競態。
-                // 正解：vault 比照 canvas_tab/chat_tab 在主 Stack 常駐，永不下樹。
-                Offstage(
-                  offstage: !(_isHomepage == false &&
-                      _isCompanionHall == false &&
-                      _isTrainingPage == false &&
-                      _activeCanvasIndex == 3),
-                  child: TickerMode(
-                    enabled: (_isHomepage == false &&
-                        _isCompanionHall == false &&
-                        _isTrainingPage == false &&
-                        _activeCanvasIndex == 3),
+              ),
+            Column(
+              children: [
+                _buildTopBar(),
+                Expanded(
+                  child: AnimatedSwitcher(
+                    duration: BridgeDS.durationSlow,
+                    switchInCurve: BridgeDS.transitionCanvas,
+                    switchOutCurve: BridgeDS.transitionSlide,
+                    transitionBuilder: (child, animation) {
+                      // [Phase 0 2026-07-17] Miro 無限畫布風格轉場
+                      // 進場：scale + fade + slide（從右下微滑入）
+                      // 退場：fade + slide（往左上微滑出）
+                      final isIn = animation.value < 0.5;
+                      final fadeAnim = Tween<double>(begin: 0.0, end: 1.0)
+                          .animate(
+                            CurvedAnimation(
+                              parent: animation,
+                              curve: BridgeDS.transitionCanvas,
+                            ),
+                          );
+                      final scaleAnim = Tween<double>(begin: 0.94, end: 1.0)
+                          .animate(
+                            CurvedAnimation(
+                              parent: animation,
+                              curve: BridgeDS.transitionCanvas,
+                            ),
+                          );
+                      final slideAnim =
+                          Tween<Offset>(
+                            begin: isIn
+                                ? const Offset(0.03, 0.03)
+                                : const Offset(-0.03, -0.03),
+                            end: Offset.zero,
+                          ).animate(
+                            CurvedAnimation(
+                              parent: animation,
+                              curve: BridgeDS.transitionCanvas,
+                            ),
+                          );
+                      return FadeTransition(
+                        opacity: fadeAnim,
+                        child: SlideTransition(
+                          position: slideAnim,
+                          child: ScaleTransition(
+                            scale: scaleAnim,
+                            alignment: Alignment.center,
+                            child: child,
+                          ),
+                        ),
+                      );
+                    },
                     child: KeyedSubtree(
-                      key: const ValueKey('vault_tab'),
-                      child: _buildVaultTabLayout(),
-                    ),
+                      // [v206 畫布失蹤終結令] X 光+GlobalKey 衝突堆疊定罪：
+                      // 切頁動畫期間 AnimatedSwitcher 保留新舊兩份 child，
+                      // 兩份都含 CanvasV2Workspace(同 _workspaceKey) →
+                      // GlobalKey 衝突 → workspace 被丟棄 → 畫布永遠消失。
+                      // 修：Stack 包固定 key 的 KeyedSubtree，並關閉過場雙份。
+                      key: const ValueKey('main_switcher_child'),
+                      child: Stack(
+                        children: [
+                          // 保活 Stack 開始
+                          // [12-18 白閃第三刀·Blue 實測回報] 非首頁時保活 Stack
+                          // 補不透明 canvas 底：伸縮 bar 縫隙、頂欄角落透出星系
+                          // （Row 沒鋪滿）根除；切頁動畫期間底下透出的也是深色。
+                          // 首頁時撤下（讓星系 webview 透出）——首頁進場的短暫
+                          // 空窗由上方 WebKit 恢復遮簾（第二刀）接手。
+                          if (!_isHomepage)
+                            Positioned.fill(
+                              child: ColoredBox(
+                                color: BridgeDSColors.of(context).canvas,
+                              ),
+                            ),
+                          // [教練 Agent 2026-08-16 使用者要求 2] 畫布 tab 永遠保活（Offstage）——
+                          // agent 在畫布做事時切到別頁不會 dispose workspace、不會中斷任務。
+                          // [小葵 2026-10-05 TickerMode 開火] Offstage 只是不畫，不會停 ticker——
+                          // 保活 tab 裡的 repeat 動畫（node halo 等）在別頁時照樣每幀震動 vsync
+                          // = 62% CPU 空轉的元兇。TickerMode(enabled:false) 一行讓不可見 tab 的
+                          // 所有 AnimationController 靜音。可見時自動恢復，零行為改變。
+                          Offstage(
+                            offstage:
+                                !(_isHomepage == false &&
+                                    _isCompanionHall == false &&
+                                    _isTrainingPage ==
+                                        false && // [Blue 抓包] 訓練頁時 canvas 不該在場
+                                    _activeCanvasIndex == 1),
+                            child: TickerMode(
+                              enabled:
+                                  (_isHomepage == false &&
+                                  _isCompanionHall == false &&
+                                  _isTrainingPage == false &&
+                                  _activeCanvasIndex == 1),
+                              child: KeyedSubtree(
+                                key: const ValueKey('canvas_tab'),
+                                child: _buildCanvasTabLayout(),
+                              ),
+                            ),
+                          ),
+                          // [小葵 2026-09-01 Blue 抓包] 對話 tab 同款保活——
+                          // Agent 在對話頁工作（LLM 回覆/工具執行中）切到系統頁再切回來，
+                          // 舊結構 widget dispose → 回覆腰斬。現在對話頁常駐 Offstage，
+                          // 切頁只是看不見，controller 與任務照跑。
+                          // [v207 畫布失蹤終結令 2] 根因：chat_tab 保活的
+                          // _buildChatTabLayout→_buildCanvasArea 在 index==1 時
+                          // 也會 build 一份 CanvasV2Workspace（同 _workspaceKey）
+                          // → GlobalKey 衝突 → 兩份都被丟 → 畫布消失。
+                          // 修：index==1 時 chat_tab 只留空殼（不 build chat layout）。
+                          Offstage(
+                            offstage:
+                                !(_isHomepage == false &&
+                                    _isCompanionHall == false &&
+                                    _isTrainingPage ==
+                                        false && // [Blue 抓包] 訓練頁時 chat 不該在場
+                                    _activeCanvasIndex == 0),
+                            // [小葵 2026-10-05 TickerMode 開火] 同 canvas tab——不可見時停 ticker
+                            child: TickerMode(
+                              enabled:
+                                  (_isHomepage == false &&
+                                  _isCompanionHall == false &&
+                                  _isTrainingPage == false &&
+                                  _activeCanvasIndex == 0),
+                              child: KeyedSubtree(
+                                key: const ValueKey('chat_tab'),
+                                // [vault 二修] index==3 同款留空殼——chat layout 的
+                                // _buildCanvasArea 不 build vault（vault_tab 層獨佔）
+                                child:
+                                    (_activeCanvasIndex == 1 ||
+                                        _activeCanvasIndex == 3)
+                                    ? const SizedBox.shrink()
+                                    : _buildChatTabLayout(),
+                              ),
+                            ),
+                          ),
+                          // [小葵 2026-10-15 Blue 報案二修「切回 vault 仍重載」] vault_tab 保活層。
+                          // 一修的保活殼掛在 'tab_3' KeyedSubtree 內——切走 tab 時該 subtree 整個
+                          // 從樹上拔除=VaultScreen 照樣 dispose（Offstage 保不住 subtree 自身的死）；
+                          // 且 chat_tab 保活層也會 build 一份 _buildCanvasArea=兩份 VaultScreen 競態。
+                          // 正解：vault 比照 canvas_tab/chat_tab 在主 Stack 常駐，永不下樹。
+                          Offstage(
+                            offstage:
+                                !(_isHomepage == false &&
+                                    _isCompanionHall == false &&
+                                    _isTrainingPage == false &&
+                                    _activeCanvasIndex == 3),
+                            child: TickerMode(
+                              enabled:
+                                  (_isHomepage == false &&
+                                  _isCompanionHall == false &&
+                                  _isTrainingPage == false &&
+                                  _activeCanvasIndex == 3),
+                              child: KeyedSubtree(
+                                key: const ValueKey('vault_tab'),
+                                child: _buildVaultTabLayout(),
+                              ),
+                            ),
+                          ),
+                          if (_isHomepage)
+                            KeyedSubtree(
+                              key: const ValueKey('homepage'),
+                              child: _buildHomepage(),
+                            )
+                          else if (_isCompanionHall)
+                            KeyedSubtree(
+                              key: ValueKey(
+                                'companion_${_activeCompanionSubPage ?? "hall"}_${_activeCompanionId ?? "none"}',
+                              ),
+                              child: _buildCompanionHallOrSubPage(),
+                            )
+                          else if (_isTrainingPage)
+                            KeyedSubtree(
+                              key: const ValueKey('training'),
+                              child: TrainingScreen(
+                                onBack: () => setState(() {
+                                  _isTrainingPage = false;
+                                  _isHomepage = true;
+                                }),
+                              ),
+                            )
+                          else if (_activeCanvasIndex != 1 &&
+                              _activeCanvasIndex != 0 &&
+                              _activeCanvasIndex !=
+                                  3) // [vault_tab 保活層接管] index 3 不走此分支
+                            KeyedSubtree(
+                              key: ValueKey('tab_$_activeCanvasIndex'),
+                              child: _buildChatTabLayout(),
+                            ),
+                        ],
+                      ),
+                    ), // [v206] KeyedSubtree 閉合
                   ),
                 ),
-                if (_isHomepage)
-                  KeyedSubtree(
-                    key: const ValueKey('homepage'),
-                    child: _buildHomepage(),
-                  )
-                else if (_isCompanionHall)
-                  KeyedSubtree(
-                    key: ValueKey('companion_${_activeCompanionSubPage ?? "hall"}_${_activeCompanionId ?? "none"}'),
-                    child: _buildCompanionHallOrSubPage(),
-                  )
-                else if (_isTrainingPage)
-                  KeyedSubtree(
-                    key: const ValueKey('training'),
-                    child: TrainingScreen(
-                      onBack: () => setState(() {
-                        _isTrainingPage = false;
-                        _isHomepage = true;
-                      }),
-                    ),
-                  )
-                else if (_activeCanvasIndex != 1 &&
-                    _activeCanvasIndex != 0 &&
-                    _activeCanvasIndex != 3) // [vault_tab 保活層接管] index 3 不走此分支
-                  KeyedSubtree(
-                    key: ValueKey('tab_$_activeCanvasIndex'),
-                    child: _buildChatTabLayout(),
-                  ),
-              ]),
-              ),  // [v206] KeyedSubtree 閉合
+                // [Blue 12-12 廿一刷令] 首頁：全寬狀態列退役——內容壓成一行
+                // 塞進左卡群底部與牆底的落差縫（見左欄 Column 尾端）。
+                // 其他頁面維持原全寬狀態列。
+                if (!_isHomepage) _buildStatusBar(),
+              ],
             ),
-          ),
-          _buildStatusBar(),
-        ],
-      ),
-          // [教練 Agent 2026-07-31] 移除全域浮動進度條
-          // 進度只顯示在向量資料庫頁面（vault_screen.dart 內）
+            // [共視游標 Layer A 2026-12-18 Blue 拍板] Agent 共視游標 overlay——
+            // 全 App 最上層、IgnorePointer 零攔截（純視覺）。8420 MCP app_tap
+            // （座標模式）執行時小葵游標飛去停駐（bob＋12s 淡出）。
+            const Positioned.fill(child: AgentPresenceOverlay()),
+            // [教練 Agent 2026-07-31] 移除全域浮動進度條
+            // 進度只顯示在向量資料庫頁面（vault_screen.dart 內）
 
-          // [教練 Agent 2026-08-11] 浮動夥伴已改為 NSPanel 桌面懸浮窗
-        ],
-      ), // Stack 閉合（body）
+            // [教練 Agent 2026-08-11] 浮動夥伴已改為 NSPanel 桌面懸浮窗
+          ],
+        ), // Stack 閉合（body）
       ), // [小葵 2026-09-01] Scaffold 閉合（= overlay 的 child 結束）
     ); // [小葵 2026-09-01] RepaintBoundary 閉合 [v280 overlay 已拔]
   }
@@ -3633,7 +4238,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         _buildDragHandle(
           onDrag: (delta) {
             setState(() {
-              _chatSidebarWidth = (_chatSidebarWidth + delta).clamp(200.0, 460.0);
+              _chatSidebarWidth = (_chatSidebarWidth + delta).clamp(
+                200.0,
+                460.0,
+              );
             });
           },
         ),
@@ -3675,7 +4283,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           _buildDragHandle(
             onDrag: (delta) {
               setState(() {
-                _canvasSidebarWidth = (_canvasSidebarWidth + delta).clamp(200.0, 500.0);
+                _canvasSidebarWidth = (_canvasSidebarWidth + delta).clamp(
+                  200.0,
+                  500.0,
+                );
               });
             },
           ),
@@ -3751,12 +4362,18 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           onScreenshot: () => ws.handleScreenshot(),
           onImport: () {
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('匯入功能開發中'), duration: Duration(seconds: 2)),
+              const SnackBar(
+                content: Text('匯入功能開發中'),
+                duration: Duration(seconds: 2),
+              ),
             );
           },
           onExport: () {
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('匯出功能開發中'), duration: Duration(seconds: 2)),
+              const SnackBar(
+                content: Text('匯出功能開發中'),
+                duration: Duration(seconds: 2),
+              ),
             );
           },
           doodleVisible: _canvasDoodleVisible,
@@ -3789,7 +4406,13 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     // [教練 Agent 2026-07-25] 「資料庫」正名為「向量資料庫」
     // [v262 Blue 重構令 2026-09-04] 大腦 tab 移除——星系圖譜全面改網頁版
     // （Chrome 獨立視窗），入口移右側按鈕群「大腦圖譜」
-    final navItems = ['對話', '畫布', '任務面板', '向量資料庫', '系統']; // [2026-11-12 Blue 令] 專案→任務面板
+    final navItems = [
+      '對話',
+      '畫布',
+      '任務面板',
+      '向量資料庫',
+      '系統',
+    ]; // [2026-11-12 Blue 令] 專案→任務面板
     final navIcons = [
       Icons.chat_bubble_outline,
       Icons.account_tree_outlined,
@@ -3803,175 +4426,252 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     // [v262] 大腦 tab 已除——頂欄永遠不透明（沉浸模式隨嵌入式星系退役）
     return Container(
       height: BridgeDS.topBarHeight,
-      padding: const EdgeInsets.symmetric(horizontal: BridgeDS.spaceLG),
-      decoration: BoxDecoration(
-        color: BridgeDSColors.of(context).canvas,
-        border: Border(
-          bottom: BorderSide(
-            color: BridgeDSColors.of(context).borderSubtle,
-            width: 1,
+      // [12-18 五報·頂欄填滿令] 原 padding(horizontal) 施於 child(DecoratedBox)
+      // =色塊左右各內縮 spaceLG——非首頁時左右露縫（透出底下=Scaffold 白/星系）。
+      // padding 移入 DecoratedBox 內側（色底全寬、內容照舊縮）。
+      // [Blue 12-13 拖曳令·三版] 首頁時頂欄空白區改為視窗拖曳區——
+      // 修「根層 36px 把柄被本 Column 疊在上層吸走 hit-test」：
+      // Column(topbar) 畫在根 Stack 把柄之上，topbar Container 一吸
+      // 命中把柄永遠收不到 pan。改在 topbar 本體掛 GestureDetector
+      // （onPanStart → startDragging），透明的頂欄空白＝拖曳移動視窗，
+      // tab/Logo 按鈕有自己的 GestureDetector 會在競技場勝出（子層優先），
+      // 不受影響。非首頁維持原樣。
+      foregroundDecoration: null,
+      child: GestureDetector(
+        behavior: _isHomepage
+            ? HitTestBehavior.translucent
+            : HitTestBehavior.deferToChild,
+        onPanStart: _isHomepage ? (_) => windowManager.startDragging() : null,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            // [12-12 Blue 星系延伸令] 首頁時頂欄透明——星系（根層）直接透到
+            // 視窗外框，Logo 與選單浮在星系上（比照 v219 腦頁沉浸先例）。
+            // 其他頁面維持實底 canvas（星系層未掛載，透明會露 Scaffold 底）。
+            color: _isHomepage
+                ? Colors.transparent
+                : BridgeDSColors.of(context).canvas,
+            border: Border(
+              bottom: BorderSide(
+                color: _isHomepage
+                    ? Colors.transparent
+                    : BridgeDSColors.of(context).borderSubtle,
+                width: 1,
+              ),
+            ),
+          ),
+          child: Padding(
+            // [12-12 Blue 令] 星系通頂後頂欄內容整體下移——脫離系統標題欄帶
+            // 的重疊感，Logo 與右側按鈕坐進星空下緣。
+            // ⚠️ Padding 必須在 _TopBarAutoFit 外側：影子量尺的 RenderFlex
+            // walk 直接吃 child，中間夾 Padding 會 fallback 到約束寬（100000）
+            // → minimumSize 爆 100024 → Metal 紋理 assert 崩潰（實測鐵證）。
+            // [12-18 五報] horizontal padding 由外層 Container 搬來（色底全寬）。
+            padding: const EdgeInsets.only(
+              top: 20,
+              left: BridgeDS.spaceLG,
+              right: BridgeDS.spaceLG,
+            ),
+        child: _TopBarAutoFit(
+          child: Row(
+            children: [
+              // Logo — 點擊回首頁
+              GestureDetector(
+                onTap: () => setState(() {
+                  _isHomepage = true;
+                  _isCompanionHall = false;
+                  _isTrainingPage = false; // [Blue 抓包] Logo 回首頁也要離開訓練頁
+                }),
+                child: Tooltip(
+                  message: '回到首頁',
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.hub,
+                        color: BridgeDSColors.of(context).accentPurple,
+                        size: 22,
+                      ),
+                      SizedBox(width: 8),
+                      SelectableText(
+                        'BRIDGE',
+                        style: TierStyle.of(context, Tier.cardHeroTitle)
+                            .toTextStyle()
+                            .copyWith(
+                              fontFamily: BridgeDS.fontDisplay,
+                              fontWeight: FontWeight.w400,
+                              letterSpacing: 2,
+                              fontSize: 18,
+                            ),
+                      ),
+                      SizedBox(width: 8),
+                      SelectableText(
+                        'DESKTOP',
+                        style: BridgeDSColors.of(context).labelMono.copyWith(
+                          color: BridgeDSColors.of(context).textMuted,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(
+                width: BridgeDS.spaceLG,
+              ), // [Blue 開光 2026-10-05] 頂列太擠——收窄
+              // Canvas Nav — 5 tab
+              ...List.generate(navItems.length, (i) {
+                final active =
+                    !_isHomepage &&
+                    !_isCompanionHall &&
+                    _activeCanvasIndex == i &&
+                    (i != 5 || _activeSystemPage == null);
+                return Padding(
+                  padding: const EdgeInsets.only(right: 5),
+                  child: BridgeChip(
+                                        deepGlass: true, // [Blue 12-12 令] 深玻璃底色＋hover紫框
+label: navItems[i],
+                    icon: navIcons[i],
+                    active: active,
+                    onTap: () => setState(() {
+                      _isHomepage = false;
+                      _isCompanionHall = false;
+                      _isTrainingPage = false; // [Blue 抓包] 幽靈疊層——nav 統一離開訓練頁
+                      _onTabChanged(i);
+                      if (i != 5) {
+                        _activeSystemPage = null;
+                      }
+                    }),
+                  ),
+                );
+              }),
+
+              Spacer(),
+
+              // [v262 Blue 重構令] 大腦圖譜按鈕——開網頁版獨立視窗（絲滑保證）
+              Tooltip(
+                message: '開啟獨立視窗',
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: BridgeChip(
+                                        deepGlass: true, // [Blue 12-12 令] 深玻璃底色＋hover紫框
+label: '大腦圖譜',
+                    icon: Icons.psychology_outlined,
+                    active: false,
+                    onTap: _openBrainGalaxyWindow,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+
+              // [收據搜尋 RC2.5 2026-09-08] 頂部新按鈕——全局搜尋
+              // （一個框搜對話/記憶/資產/任務，結果是空間座標）
+              Tooltip(
+                message: '全局搜尋（Cmd+Shift+F）',
+                child: BridgeChip(
+                                    deepGlass: true, // [Blue 12-12 令] 深玻璃底色＋hover紫框
+label: '搜尋',
+                  icon: Icons.search,
+                  active: false,
+                  onTap: _openReceiptsSearch,
+                ),
+              ),
+              const SizedBox(width: 6),
+
+              // [羅盤 2026-09-06] 頂部新按鈕——羅盤系統（人機共視：器官地圖 + 規則中心）
+              Tooltip(
+                message: '開啟羅盤系統（器官地圖 + 規則中心）',
+                child: BridgeChip(
+                                    deepGlass: true, // [Blue 12-12 令] 深玻璃底色＋hover紫框
+label: '羅盤',
+                  icon: Icons.explore_outlined,
+                  active:
+                      !_isHomepage &&
+                      !_isCompanionHall &&
+                      _activeCanvasIndex == 4 &&
+                      _activeSystemPage == 'compass',
+                  onTap: () => setState(() {
+                    _isHomepage = false;
+                    _isCompanionHall = false;
+                    _activeCanvasIndex = 4; // 系統 tab
+                    _activeSystemPage = 'compass';
+                  }),
+                ),
+              ),
+              const SizedBox(width: 8),
+
+              // [Blue 令 2026-10-05] 本地模型開關——左鍵：開/關；右鍵：設定（閒置自動卸載）
+              _buildLocalModelChip(),
+              const SizedBox(width: 6),
+
+              // [右側插槽預覽欄 2026-11-30 Blue 令] 對話 tab 最右預覽欄開關
+              Tooltip(
+                message: '開啟/關閉插槽預覽欄（對話右側）',
+                child: BridgeChip(
+                                    deepGlass: true, // [Blue 12-12 令] 深玻璃底色＋hover紫框
+label: '預覽',
+                  icon: Icons.view_sidebar_outlined,
+                  active: _slotPreviewOpen,
+                  onTap: () =>
+                      setState(() => _slotPreviewOpen = !_slotPreviewOpen),
+                ),
+              ),
+              const SizedBox(width: 8),
+              // [教練 Agent 2026-08-11] 懸浮窗開關按鈕
+              Tooltip(
+                message: '開啟/關閉懸浮夥伴視窗',
+                child: BridgeChip(
+                                    deepGlass: true, // [Blue 12-12 令] 深玻璃底色＋hover紫框
+label: '懸浮窗',
+                  icon: Icons.picture_in_picture_alt_outlined,
+                  active: false,
+                  onTap: () {
+                    const shell = MacosDesktopShellChannel();
+                    shell.snapshot().then((snap) {
+                      if (snap?.visible == true) {
+                        shell.lifecycle('hide');
+                      } else {
+                        shell.lifecycle('show');
+                      }
+                    });
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              // [v262 Blue 令] 順序調整：大腦圖譜→懸浮窗→深色/淺色→API 監視器
+              // [教練 Agent 2026-08-04] Phase E+ v1.1：主題輪播按鈕（取代原本的深淺切換）
+              // 按一下切到下一個主題（內建 dark/light + 已安裝的社群主題包）
+              ListenableBuilder(
+                listenable: ThemeProvider.instance,
+                builder: (context, _) {
+                  final activePack = ThemeProvider.instance.activePack;
+                  final packs = ThemeProvider.instance.installedPacks;
+                  final idx = packs.indexWhere(
+                    (p) => p.id == (activePack?.id ?? ''),
+                  );
+                  // [12-18 淺色下架] 深淺雙標籤退役——只剩主題輪播（淺色重做後復活）
+                  return Tooltip(
+                    message: activePack == null
+                        ? '切換主題'
+                        : '${activePack.name} (${idx + 1}/${packs.length}) — 點擊切換下一個',
+                    child: BridgeChip(
+                                            deepGlass: true, // [Blue 12-12 令] 深玻璃底色＋hover紫框
+label: '主題',
+                      icon: Icons.palette_outlined,
+                      active: false,
+                      onTap: () => ThemeProvider.instance.cycleToNext(),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(width: 10),
+
+              // [教練 Agent 2026-07-29] API 額度儀表板（取代原本的資訊欄 + Gateway 燈號）
+              // Gateway 燈號已移至左下角，這裡留給 API 儀表板
+              const ApiUsageDashboard(),
+            ],
           ),
         ),
-      ),
-      child: _TopBarAutoFit(
-        child: Row(
-        children: [
-          // Logo — 點擊回首頁
-          GestureDetector(
-            onTap: () => setState(() {
-              _isHomepage = true;
-              _isCompanionHall = false;
-              _isTrainingPage = false; // [Blue 抓包] Logo 回首頁也要離開訓練頁
-            }),
-            child: Tooltip(
-              message: '回到首頁',
-              child: Row(
-                children: [
-                  Icon(Icons.hub, color: BridgeDSColors.of(context).accentPurple, size: 22),
-                  SizedBox(width: 8),
-                  SelectableText('BRIDGE', style: TierStyle.of(context, Tier.cardHeroTitle).toTextStyle().copyWith(
-                    fontFamily: BridgeDS.fontDisplay,
-                    fontWeight: FontWeight.w400,
-                    letterSpacing: 2,
-                    fontSize: 18,
-                  )),
-                  SizedBox(width: 8),
-                  SelectableText('DESKTOP', style: BridgeDSColors.of(context).labelMono.copyWith(
-                    color: BridgeDSColors.of(context).textMuted,
-                    fontSize: 14,
-                  )),
-                ],
-              ),
-            ),
           ),
-          const SizedBox(width: BridgeDS.spaceLG), // [Blue 開光 2026-10-05] 頂列太擠——收窄
-
-          // Canvas Nav — 5 tab
-          ...List.generate(navItems.length, (i) {
-            final active = !_isHomepage && !_isCompanionHall &&
-                _activeCanvasIndex == i &&
-                (i != 5 || _activeSystemPage == null);
-            return Padding(
-              padding: const EdgeInsets.only(right: 5),
-              child: BridgeChip(
-                label: navItems[i],
-                icon: navIcons[i],
-                active: active,
-                onTap: () => setState(() {
-                  _isHomepage = false;
-                  _isCompanionHall = false;
-                  _isTrainingPage = false; // [Blue 抓包] 幽靈疊層——nav 統一離開訓練頁
-                  _onTabChanged(i);
-                  if (i != 5) {
-                    _activeSystemPage = null;
-                  }
-                }),
-              ),
-            );
-          }),
-
-          Spacer(),
-
-          // [v262 Blue 重構令] 大腦圖譜按鈕——開網頁版獨立視窗（絲滑保證）
-          Tooltip(
-            message: '開啟獨立視窗',
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: BridgeChip(
-                label: '大腦圖譜',
-                icon: Icons.psychology_outlined,
-                active: false,
-                onTap: _openBrainGalaxyWindow,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-
-          // [收據搜尋 RC2.5 2026-09-08] 頂部新按鈕——全局搜尋
-          // （一個框搜對話/記憶/資產/任務，結果是空間座標）
-          Tooltip(
-            message: '全局搜尋（Cmd+Shift+F）',
-            child: BridgeChip(
-              label: '搜尋',
-              icon: Icons.search,
-              active: false,
-              onTap: _openReceiptsSearch,
-            ),
-          ),
-          const SizedBox(width: 6),
-
-          // [羅盤 2026-09-06] 頂部新按鈕——羅盤系統（人機共視：器官地圖 + 規則中心）
-          Tooltip(
-            message: '開啟羅盤系統（器官地圖 + 規則中心）',
-            child: BridgeChip(
-              label: '羅盤',
-              icon: Icons.explore_outlined,
-              active: !_isHomepage && !_isCompanionHall &&
-                  _activeCanvasIndex == 4 && _activeSystemPage == 'compass',
-              onTap: () => setState(() {
-                _isHomepage = false;
-                _isCompanionHall = false;
-                _activeCanvasIndex = 4; // 系統 tab
-                _activeSystemPage = 'compass';
-              }),
-            ),
-          ),
-          const SizedBox(width: 8),
-
-          // [Blue 令 2026-10-05] 本地模型開關——左鍵：開/關；右鍵：設定（閒置自動卸載）
-          _buildLocalModelChip(),
-          const SizedBox(width: 6),
-
-          // [教練 Agent 2026-08-11] 懸浮窗開關按鈕
-          Tooltip(
-            message: '開啟/關閉懸浮夥伴視窗',
-            child: BridgeChip(
-              label: '懸浮窗',
-              icon: Icons.picture_in_picture_alt_outlined,
-              active: false,
-              onTap: () {
-                const shell = MacosDesktopShellChannel();
-                shell.snapshot().then((snap) {
-                  if (snap?.visible == true) {
-                    shell.lifecycle('hide');
-                  } else {
-                    shell.lifecycle('show');
-                  }
-                });
-              },
-            ),
-          ),
-          const SizedBox(width: 8),
-          // [v262 Blue 令] 順序調整：大腦圖譜→懸浮窗→深色/淺色→API 監視器
-          // [教練 Agent 2026-08-04] Phase E+ v1.1：主題輪播按鈕（取代原本的深淺切換）
-          // 按一下切到下一個主題（內建 dark/light + 已安裝的社群主題包）
-          ListenableBuilder(
-            listenable: ThemeProvider.instance,
-            builder: (context, _) {
-              final activePack = ThemeProvider.instance.activePack;
-              final packs = ThemeProvider.instance.installedPacks;
-              final idx = packs.indexWhere((p) => p.id == (activePack?.id ?? ''));
-              final isDark = ThemeProvider.instance.activePack?.id.contains('dark') ?? false;
-              return Tooltip(
-                message: activePack == null
-                    ? '切換主題'
-                    : '${activePack.name} (${idx + 1}/${packs.length}) — 點擊切換下一個',
-                child: BridgeChip(
-                  label: isDark ? '深色' : '淺色',
-                  icon: Icons.palette_outlined,
-                  active: false,
-                  onTap: () => ThemeProvider.instance.cycleToNext(),
-                ),
-              );
-            },
-          ),
-          const SizedBox(width: 10),
-
-          // [教練 Agent 2026-07-29] API 額度儀表板（取代原本的資訊欄 + Gateway 燈號）
-          // Gateway 燈號已移至左下角，這裡留給 API 儀表板
-          const ApiUsageDashboard(),
-        ],
-      ),
+        ),
       ),
     );
   }
@@ -3984,260 +4684,474 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     final companions = CompanionStore().all;
     final activeCompanion = CompanionStore().activeCompanion;
 
-    return Container(
-      color: BridgeDSColors.of(context).canvas,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(BridgeDS.spaceXXL),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1200),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // ── 歡迎語 ──
-                Text(
-                  activeCompanion != null ? '歡迎回來' : '歡迎來到 Bridge',
-                  style: TierStyle.of(context, Tier.appDisplayLarge).toTextStyle().copyWith(
-                    color: BridgeDSColors.of(context).textPrimary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                SizedBox(height: 8),
-                // ── 狀態列 ──
-                Row(
-                  children: [
-                    BridgePulseDot(
-                      color: BridgeDSColors.of(context).accentGreen,
-                      size: 8,
-                      active: true,
-                    ),
-                    SizedBox(width: 8),
-                    Text(
-                      '系統運行中',
-                      style: BridgeDSColors.of(context).caption.copyWith(color: BridgeDSColors.of(context).textSecondary),
-                    ),
-                    SizedBox(width: 16),
-                    if (activeCompanion != null) ...[
-                      Text(
-                        '· 目前夥伴：${activeCompanion.name}',
-                        style: BridgeDSColors.of(context).caption.copyWith(color: BridgeDSColors.of(context).textTertiary),
-                      ),
-                    ],
-                    Spacer(),
-                    Text(
-                      '${companions.length} 位夥伴',
-                      style: BridgeDSColors.of(context).caption.copyWith(color: BridgeDSColors.of(context).textTertiary),
-                    ),
-                  ],
-                ),
-                SizedBox(height: BridgeDS.spaceXL),
-
-                // ── 功能格網 ──
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    // 響應式：寬度 >800 → 4 欄，>500 → 3 欄，否則 2 欄
-                    int columns = 2;
-                    if (constraints.maxWidth > 800) columns = 4;
-                    else if (constraints.maxWidth > 500) columns = 3;
-                    final spacing = BridgeDS.spaceMD;
-                    final tileW = (constraints.maxWidth - spacing * (columns - 1)) / columns;
-                    final tileH = tileW * 0.95;
-
-                    final tiles = <_HomeTile>[];
-
-                    // ── 功能區 ──
-                    tiles.add(_HomeTile(
-                      icon: Icons.auto_awesome,
-                      iconColor: BridgeDSColors.of(context).accentMiro,
-                      title: '召喚夥伴',
-                      subtitle: '創造新的 AI 夥伴',
-                      onTap: () => context.go('/desktop-summon'),
-                      isPrimary: true, // [改善3] 主操作突出
-                    ));
-                    tiles.add(_HomeTile(
-                      icon: Icons.group_outlined,
-                      iconColor: BridgeDSColors.of(context).accentMiro,
-                      title: '夥伴館',
-                      subtitle: '${companions.length} 位夥伴在這裡',
-                      onTap: () => setState(() {
-                        _isHomepage = false;
-                        _isCompanionHall = true;
-                      }),
-                    ));
-                    // [Blue 拍板 2026-09-12] 訓練AI夥伴——唯一入口在首頁
-                    tiles.add(_HomeTile(
-                      icon: Icons.school_outlined,
-                      iconColor: BridgeDSColors.of(context).accentPurple,
-                      title: '訓練AI夥伴',
-                      subtitle: '你做一遍，夥伴學會代操作',
-                      onTap: () => setState(() {
-                        _isHomepage = false;
-                        _isCompanionHall = false;
-                        _isTrainingPage = true;
-                      }),
-                    ));
-                    tiles.add(_HomeTile(
-                      icon: Icons.chat_bubble_outline,
-                      iconColor: BridgeDSColors.of(context).accentBlue,
-                      title: '對話',
-                      subtitle: '與夥伴聊天',
-                      onTap: () => setState(() {
-                        _isHomepage = false;
-                        _isCompanionHall = false;
-                        _onTabChanged(0);
-                      }),
-                    ));
-                    tiles.add(_HomeTile(
-                      icon: Icons.account_tree_outlined,
-                      iconColor: BridgeDSColors.of(context).accentGreen,
-                      title: '畫布',
-                      subtitle: '視覺化思考',
-                      onTap: () => setState(() {
-                        _isHomepage = false;
-                        _isCompanionHall = false;
-                        _onTabChanged(1);
-                      }),
-                    ));
-                    tiles.add(_HomeTile(
-                      icon: Icons.psychology_outlined,
-                      iconColor: BridgeDSColors.of(context).accentPurple,
-                      title: '大腦圖譜',
-                      subtitle: '獨立視窗開啟 · 網頁版絲滑',
-                      onTap: () {
-                        setState(() {
-                          _isHomepage = false;
-                          _isCompanionHall = false;
-                        });
-                        _openBrainGalaxyWindow(); // [v262]
-                      },
-                    ));
-                    tiles.add(_HomeTile(
-                      icon: Icons.settings_outlined,
-                      iconColor: BridgeDSColors.of(context).textSecondary,
-                      title: '系統',
-                      subtitle: '設定與管理',
-                      onTap: () => setState(() {
-                        _isHomepage = false;
-                        _isCompanionHall = false;
-                        _onTabChanged(4);
-                      }),
-                    ));
-
-                    // ── [無限插槽 C2 2026-10-06 移植] 插槽卡（spec：社群卡旁）──
-                    // 有插槽：即時統計（N 運行中・M 已停用）；空：教學式引導。
-                    // [Blue 2026-10-06 抓包修復] 空狀態點卡 = 「試一個範例」——
-                    // prefill 必須真的帶 sampleRepoUrl（原移植漏帶＝空字串，
-                    // 進管理頁後對話框是空的，使用者不知從何開始）。
-                    final _slotReg = SlotRegistry.instance;
-                    final _slotRunning = _slotReg.runningCount;
-                    final _slotDisabled = _slotReg.disabledCount;
-                    final _hasSlots = _slotRunning + _slotDisabled > 0;
-                    tiles.add(_HomeTile(
-                      icon: Icons.extension_outlined,
-                      iconColor: BridgeDSColors.of(context).accentBlue,
-                      title: '插槽',
-                      subtitle: _hasSlots
-                          ? '$_slotRunning 運行中・$_slotDisabled 已停用'
-                          : '貼上 GitHub 連結，讓開源程式住進來',
-                      onTap: () => context.go(_hasSlots
-                          ? '/slots'
-                          : '/slots?prefill=${Uri.encodeComponent(SlotRegistry.sampleRepoUrl)}'),
-                    ));
-
-                    // ── 佔位區（未來功能）──
-                    tiles.add(_HomeTile.placeholder(
-                      icon: Icons.campaign_outlined,
-                      title: '社群動態',
-                      subtitle: '即將上線',
-                    ));
-                    tiles.add(_HomeTile.placeholder(
-                      icon: Icons.inventory_2_outlined,
-                      title: '資產包',
-                      subtitle: '即將上線',
-                    ));
-                    tiles.add(_HomeTile.placeholder(
-                      icon: Icons.storefront_outlined,
-                      title: '市集',
-                      subtitle: '即將上線',
-                    ));
-                    tiles.add(_HomeTile.placeholder(
-                      icon: Icons.school_outlined,
-                      title: '學習',
-                      subtitle: '即將上線',
-                    ));
-
-                    return Wrap(
-                      spacing: spacing,
-                      runSpacing: spacing,
-                      children: tiles.map((t) {
-                        return SizedBox(
-                          width: tileW,
-                          height: tileH,
-                          child: _buildHomeTile(t),
-                        );
-                      }).toList(),
-                    );
-                  },
-                ),
-              ],
+    // [2026-12-11 Blue 令] 首頁滿版底層＝大腦圖譜 3D 星系即時畫面（clean=1
+    // 純畫面自轉）。原本這層是單色 canvas 底（Blue 圈紅的「滿版深灰色圓形
+    // 圖層」——盤感來自此單色底與四周的明度差）。星系走官方 /galaxy 同
+    // 一條真相源，卡片與縫隙之後透出宇宙；上層一切內容與手勢不變。
+    return Stack(
+      children: [
+        // [12-12 Blue 星系延伸令] 宇宙底層與 canvas 保險絲已上提到根 Stack
+        // （延伸到視窗外框）——本頁原本兩層同元件=雙 webview 實例互蓋＋空燒
+        // CPU，退役。首页層現在只剩互動與內容。
+        // [v326 視差橋] 內容層攔截全域滑鼠→注入星系頁面（卡片擋住處
+        // webview 收不到 pointermove）。translucent=只監聽不吞點擊。
+        Positioned.fill(
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerHover: (e) => HomeGalaxyBackdrop.pushHover(
+              e.localPosition.dx,
+              e.localPosition.dy,
             ),
+            child: const SizedBox.expand(),
           ),
         ),
-      ),
-    );
+        Positioned.fill(
+          child: Container(
+            // [2026-12-06 Blue 滿版令] 帶高不再寫死 600：以視窗高為準，
+            // 放大視窗 = 顯示更多內容（帶高跟着長），不是內容放大。
+            // [12-09 Blue 通頂令] 右此刻牆頂端與「歡迎回來」文字樣頂同高：
+            // 結構從「歡迎→狀態列→帶」縱排改為「左欄(歡迎+狀態+功能網格)｜右牆」
+            // 橫排——牆不再被歡迎語往下頂，通頂到底。
+            child: LayoutBuilder(
+              builder: (context, vp) {
+                // [12-09 通頂令配套] 欄數計算上移到外層（原在內層 LayoutBuilder，
+                // 通頂重構後左欄寬要动态跟隨）：砖寬156×3欄，容不下退2欄→1欄。
+                const spacing = 8.0;
+                const tileW = 156.0;
+                const kMinRightW = 320.0;
+                var cols = 3;
+                while (cols > 1 &&
+                    cols * tileW + (cols - 1) * spacing + kMinRightW >
+                        vp.maxWidth - BridgeDS.spaceXL * 2) {
+                  cols--;
+                }
+                final leftColW = cols * tileW + (cols - 1) * spacing + 24;
+                return Padding(
+                  // [2026-12-02 Blue 版面令] 滿版編排：拆掉 Center+ConstrainedBox(maxWidth
+                  // 1200)——原置中帽在寬窗左右留大片空白。改撐滿視窗，僅留貼邊小留白。
+                  // [2026-12-09 Blue 置頂令] 上留白 spaceXXL→spaceMD：首頁內容置頂，
+                  // 「歡迎回來」上面不再有一大段空白。
+                  padding: const EdgeInsets.fromLTRB(
+                    BridgeDS.spaceXL,
+                    BridgeDS.spaceMD,
+                    BridgeDS.spaceXL,
+                    BridgeDS.spaceMD,
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // ── 左欄：歡迎語＋狀態列＋功能格網 ──
+                      // [Blue 12-12 二十刷令] 滾輪退役：視窗鎖 1620×907 後
+                      // 內容（≈832px）恆小於可用高（≈851px），改純 Column
+                      // 不捲——滾輪符號不再出現。
+                      SizedBox(
+                        width: leftColW, // 3欄×156＋縫×2 ＋ 與右牆間距24
+                        child: ClipRect(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              // ── 歡迎語 ──
+                              Text(
+                                activeCompanion != null
+                                    ? '歡迎回來'
+                                    : '歡迎來到 Bridge',
+                                style:
+                                    TierStyle.of(
+                                      context,
+                                      Tier.appDisplayLarge,
+                                    ).toTextStyle().copyWith(
+                                      color: BridgeDSColors.of(
+                                        context,
+                                      ).textPrimary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                              ),
+                              SizedBox(height: 8),
+                              // ── 狀態列 ──
+                              Row(
+                                children: [
+                                  BridgePulseDot(
+                                    color: BridgeDSColors.of(
+                                      context,
+                                    ).accentGreen,
+                                    size: 8,
+                                    active: true,
+                                  ),
+                                  SizedBox(width: 8),
+                                  Text(
+                                    '系統運行中',
+                                    style: BridgeDSColors.of(context).caption
+                                        .copyWith(
+                                          color: BridgeDSColors.of(
+                                            context,
+                                          ).textSecondary,
+                                        ),
+                                  ),
+                                  SizedBox(width: 16),
+                                  if (activeCompanion != null) ...[
+                                    Text(
+                                      '· 目前夥伴：${activeCompanion.name}',
+                                      style: BridgeDSColors.of(context).caption
+                                          .copyWith(
+                                            color: BridgeDSColors.of(
+                                              context,
+                                            ).textTertiary,
+                                          ),
+                                    ),
+                                  ],
+                                  Spacer(),
+                                  // [12-09 Blue 令] 右側「N 位夥伴」刪除（左欄資訊精簡）。
+                                ],
+                              ),
+                              SizedBox(height: BridgeDS.spaceXL),
+
+                              // ── [此刻牆 2026-12-02 Blue 版面令] 左 1/3 功能格網（大圖卡
+                              //    縮一半）＋右 2/3 此刻牆（比照手機端 DominoWall 呈現：
+                              //    hero 最新圖、陀飛輪時鐘、夢磚、里程碑、骨牌隨機韻律）。
+                              //    上一棒的「此刻內容帶」（三條文字→羅盤）退役——夢境改由
+                              //    牆上夢磚呈現（同真相源 now_content，同頁不重複講兩次）。
+                              // ── 功能格網＋此刻牆 ──
+                              LayoutBuilder(
+                                builder: (context, constraints) {
+                                  // [2026-12-07 二輪修正令] 左功能卡區＝固定尺寸：
+                                  //   磚寬 156 固定（8+14+40+24+6+14+8+6+36≈視覺極限的舒適值）
+                                  //   固定 3 欄（磚 3×156＋縫 2×8＝左區恆 484px），右牆吃剩餘全部。
+                                  //   視窗變大＝右牆變寬（更多磚），左區紋風不動＝「固定寬度固定3欄」。
+                                  //   僅當整個 content 區窄到容不下 3 欄（<484+最窄右牆 320）才退欄：
+                                  //   2 欄（328）→ 1 欄（156），磚寬 156 至死不變。
+                                  const spacing = 8.0; // BridgeDS.spaceSM
+                                  const tileW = 156.0; // 磚寬固定（二輪令）
+                                  const kMinRightW = 320.0; // 右牆最小可讀寬
+                                  var cols = 3;
+                                  while (cols > 1 &&
+                                      cols * tileW +
+                                              (cols - 1) * spacing +
+                                              kMinRightW >
+                                          vp.maxWidth) {
+                                    cols--;
+                                  }
+                                  final leftW =
+                                      cols * tileW + (cols - 1) * spacing;
+                                  // [12-09 正方形令] 全部圖卡=正方形：磚 156×156（寬高同值）。
+                                  // 時鐘 2×2＝320×320 含中縫 8 亦正方形。內容靠 FittedBox
+                                  // scaleDown 收斂（寬向基準 116 不變，高向 156-40=116 對稱）。
+                                  const tileH = 156.0;
+
+                                  final tiles = <_HomeTile>[];
+
+                                  // ── 功能區 ──
+                                  tiles.add(
+                                    _HomeTile(
+                                      icon: Icons.auto_awesome,
+                                      iconColor: BridgeDSColors.of(
+                                        context,
+                                      ).accentMiro,
+                                      title: '召喚夥伴',
+                                      subtitle: '創造新的 AI 夥伴',
+                                      onTap: () =>
+                                          context.go('/desktop-summon'),
+                                      isPrimary: true, // [改善3] 主操作突出
+                                      // [Blue 12-12 十九刷令] 右上角倒圓角 42
+                                      borderRadius: const BorderRadius.only(
+                                        topRight: Radius.circular(42),
+                                      ),
+                                    ),
+                                  );
+                                  tiles.add(
+                                    _HomeTile(
+                                      icon: Icons.group_outlined,
+                                      iconColor: BridgeDSColors.of(
+                                        context,
+                                      ).accentMiro,
+                                      title: '夥伴館',
+                                      subtitle: '${companions.length} 位夥伴在這裡',
+                                      onTap: () => setState(() {
+                                        _isHomepage = false;
+                                        _isCompanionHall = true;
+                                      }),
+                                    ),
+                                  );
+                                  // [Blue 拍板 2026-09-12] 訓練AI夥伴——唯一入口在首頁
+                                  tiles.add(
+                                    _HomeTile(
+                                      icon: Icons.school_outlined,
+                                      iconColor: BridgeDSColors.of(
+                                        context,
+                                      ).accentPurple,
+                                      title: '訓練AI夥伴',
+                                      subtitle: '你做一遍，夥伴學會代操作',
+                                      onTap: () => setState(() {
+                                        _isHomepage = false;
+                                        _isCompanionHall = false;
+                                        _isTrainingPage = true;
+                                      }),
+                                    ),
+                                  );
+                                  // [12-09 Blue 令] 對話/畫布/大腦圖譜/系統四卡殲滅——頂部六大
+                                  // 按鈕已是這些頁面的入口（同頁講兩次＝重複），腾出的 2×2
+                                  // 位置給陀飛輪時鐘嵌入左圖卡區（下方 _clockSlot 渲染）。
+
+                                  // ── [無限插槽 C2 2026-10-06 移植] 插槽卡（spec：社群卡旁）──
+                                  // 有插槽：即時統計（N 運行中・M 已停用）；空：教學式引導。
+                                  // [Blue 2026-10-06 抓包修復] 空狀態點卡 = 「試一個範例」——
+                                  // prefill 必須真的帶 sampleRepoUrl（原移植漏帶＝空字串，
+                                  // 進管理頁後對話框是空的，使用者不知從何開始）。
+                                  final _slotReg = SlotRegistry.instance;
+                                  final _slotRunning = _slotReg.runningCount;
+                                  final _slotDisabled = _slotReg.disabledCount;
+                                  final _hasSlots =
+                                      _slotRunning + _slotDisabled > 0;
+                                  tiles.add(
+                                    _HomeTile(
+                                      icon: Icons.extension_outlined,
+                                      iconColor: BridgeDSColors.of(
+                                        context,
+                                      ).accentBlue,
+                                      title: '插槽',
+                                      subtitle: _hasSlots
+                                          ? '$_slotRunning 運行中・$_slotDisabled 已停用'
+                                          : '貼上 GitHub 連結，讓開源程式住進來',
+                                      onTap: () => context.go(
+                                        _hasSlots
+                                            ? '/slots'
+                                            : '/slots?prefill=${Uri.encodeComponent(SlotRegistry.sampleRepoUrl)}',
+                                      ),
+                                    ),
+                                  );
+
+                                  // ── 佔位區（未來功能）──
+                                  tiles.add(
+                                    _HomeTile.placeholder(
+                                      icon: Icons.campaign_outlined,
+                                      title: '社群動態',
+                                      subtitle: '即將上線',
+                                    ),
+                                  );
+                                  tiles.add(
+                                    _HomeTile.placeholder(
+                                      icon: Icons.inventory_2_outlined,
+                                      title: '資產包',
+                                      subtitle: '即將上線',
+                                    ),
+                                  );
+                                  tiles.add(
+                                    _HomeTile.placeholder(
+                                      icon: Icons.storefront_outlined,
+                                      title: '市集',
+                                      subtitle: '即將上線',
+                                    ),
+                                  );
+                                  tiles.add(
+                                    _HomeTile.placeholder(
+                                      icon: Icons.school_outlined,
+                                      title: '學習',
+                                      subtitle: '即將上線',
+                                    ),
+                                  );
+
+                                  final wallTiles = tiles;
+                                  // [12-09 Blue 三令] 時鐘佔四格（2×2）嵌圖卡群「右上角」：
+                                  // 頂排＝左欄直排兩卡（156×180×2＋縫8＝368 高）＋右側時鐘
+                                  // （156×2＋縫8 ＝ 320 寬 × 368 高，正佔 2×2 四格位）；
+                                  // 其餘功能卡在下半 Wrap 續排（3欄×2列=剩 6 卡，12 格整滿）。
+                                  // 牆上時鐘位留給新排版（now_wall_panel withTourbillon 已關）。
+                                  final clockSlotW = tileW * 2 + spacing; // 320
+                                  final clockSlotH = tileH * 2 + spacing; // 368
+                                  final topPair = wallTiles.take(2).toList();
+                                  final restTiles = wallTiles.skip(2).toList();
+                                  // [12-09] 高度精調制：佔位卡 72（icon 橫排）＋一般卡 160，
+                                  // 4 排總高 368+8+160+8+72=616 ≤ 帶高（≈624），第4排整張露出。
+                                  // [12-09 正方形令] 佔位卡不再扁條（156×64＝Blue 抓包的
+                                  // 4 張異形卡本體）：與一般卡同款 156×156 正方形。
+                                  Widget tileBox(_HomeTile t) => SizedBox(
+                                    width: tileW,
+                                    height: tileH,
+                                    child: _buildHomeTile(t),
+                                  );
+                                  final clockCard = SizedBox(
+                                    width: clockSlotW,
+                                    height: clockSlotH,
+                                    // [Blue 12-12 十七刷令] 陀飛輪欄位＝正圓。
+                                    // 槽 320×368 直向 → ClipOval 會變橢圓，
+                                    // 改置中 320×320 正方形再 ClipOval ＝正圓。
+                                    child: Center(
+                                      child: SizedBox(
+                                        width: clockSlotW,
+                                        height: clockSlotW,
+                                        child: ClipOval(
+                                          child:
+                                              const TourbillonDialWidget(),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                  final topRow = Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Column(
+                                        children: [
+                                          for (final t in topPair) ...[
+                                            SizedBox(
+                                              width: tileW,
+                                              height: tileH,
+                                              child: _buildHomeTile(t),
+                                            ),
+                                            if (t != topPair.last)
+                                              SizedBox(height: spacing),
+                                          ],
+                                        ],
+                                      ),
+                                      SizedBox(width: spacing),
+                                      clockCard,
+                                    ],
+                                  );
+                                  final wallGroup = Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      topRow,
+                                      SizedBox(height: spacing),
+                                      Wrap(
+                                        spacing: spacing,
+                                        runSpacing: spacing,
+                                        children: [
+                                          for (final t in restTiles) tileBox(t),
+                                        ],
+                                      ),
+                                    ],
+                                  );
+                                  // [2026-12-06 滿版刀→12-09 通頂令] bandH 殲滅：牆改掛
+                                  // 外層 Row 吃滿視窗高，不再與左卡群共帶高。
+                                  // 本 LayoutBuilder 只负责算欄數，回傳＝功能格網本身。
+                                  return wallGroup;
+                                },
+                              ),
+                              // [Blue 12-12 廿一刷令] 狀態列搬家：全寬版退役，
+                              // 壓成一行塞進左卡群底部＝卡群與牆底的高度落差縫。
+                              const Spacer(),
+                              SizedBox(height: 6),
+                              _buildInsetStatusBar(),
+                            ],
+                          ),
+                        ),
+                      ),
+                      // ── 右此刻牆：通頂到底（外層 Row stretch 直接拉滿視窗高，
+                      // 頂端與「歡迎回來」文字樣同高——12-09 Blue 通頂令） ──
+                      // [12-11 Blue 令] 四邊角收弧形 16（=大卡 roundWide，Blue 指定與
+                      // 陀飛輪時鐘卡同款弧度）。ClipRRect 包整欄——七卡本體內部圓角
+                      // （cardClipRadius 3）不動，只收欄位外框這層。
+                      const Expanded(
+                        child: ClipRRect(
+                          // [Blue 12-12 十九刷令] 此刻牆外殼左上角 42，
+                          // 其餘三角維持 roundWide 16。
+                          borderRadius: BorderRadius.only(
+                            topLeft: Radius.circular(42),
+                            topRight: Radius.circular(BridgeDS.roundWide),
+                            bottomLeft: Radius.circular(BridgeDS.roundWide),
+                            bottomRight:
+                                Radius.circular(BridgeDS.roundWide),
+                          ),
+                          child: NowWallPanel(),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ), // Container（原首頁內容殼）
+        ), // Positioned.fill
+      ],
+    ); // Stack（宇宙層｜內容前景層）
   }
 
   Widget _buildHomeTile(_HomeTile tile) {
     final isPlaceholder = tile.onTap == null;
     final isPrimary = tile.isPrimary;
+    // [12-07 二輪令] 黃條根治：內容全部「固定視覺尺寸」＝icon 40/標題 15/副標 13/
+    // padding 20×2。固定磚 156×180 下內容預算 40+4+22+4+20+40=130 < 180 恆收。
+    // 保險絲＝FittedBox(scaleDown)：任何字形/字重/翻譯意外超出→整體等比縮小，
+    // RenderFlex overflow 在此結構上不可能再發生（寬向同理不依賴比例掛鉤）。
     return BridgeCard(
-      padding: const EdgeInsets.all(BridgeDS.spaceLG),
+      padding: const EdgeInsets.all(20),
+      // [Blue 12-12 十九刷令] 四角各自覆寫（召喚夥伴右上角 42）
+      borderRadius: tile.borderRadius,
       isBrain: isPrimary, // [改善5] 主操作用邊框突出（複用 isBrain 機制）
+      // [Blue 12-12 令] 左卡群底色＝頂欄按鈕同款深玻璃：
+      // surfaceGlassDeep 夜色 06070F 65% 不透明（12-12 四刷：改讀 DS token
+      // 單一真相源，頂欄按鈕改版此處自動跟隨）。
+      color: BridgeDSColors.of(context).surfaceGlassDeep,
+      // [Blue 12-12 五刷令] hover 時底色加深至 90%（夜色 06070F·E6=90%），
+      // 與紫亮框同時亮起（AnimatedContainer 自動補間）。
+      hoverColor: const Color(0xE606070F),
       onTap: tile.onTap,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          // Icon
-          Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              color: isPlaceholder
-                  ? BridgeDSColors.of(context).textMuted.withValues(alpha: 0.08)
-                  : tile.iconColor.withValues(alpha: isPrimary ? 0.20 : 0.12), // [改善5] 主操作 icon 背景更亮
-              borderRadius: BorderRadius.circular(BridgeDS.roundStandard),
-            ),
-            child: Icon(
-              tile.icon,
-              color: isPlaceholder ? BridgeDSColors.of(context).textMuted : tile.iconColor,
-              size: 24,
-            ),
-          ),
-          // Text
-          Column(
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: ConstrainedBox(
+          // 156-40=116 邏輯寬（固定磚內容寬），讓 FittedBox 有縮放基準
+          constraints: const BoxConstraints(maxWidth: 116),
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                tile.title,
-                style: TierStyle.of(context, Tier.cardHeroTitle).toTextStyle().copyWith(
-                  color: isPlaceholder ? BridgeDSColors.of(context).textMuted : BridgeDSColors.of(context).textPrimary,
-                  fontWeight: isPlaceholder ? FontWeight.w400 : FontWeight.w600, // [改善3] 標題 SemiBold
+              // Icon（40 定尺寸）
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: isPlaceholder
+                      ? BridgeDSColors.of(
+                          context,
+                        ).textMuted.withValues(alpha: 0.08)
+                      : tile.iconColor.withValues(
+                          alpha: isPrimary ? 0.20 : 0.12,
+                        ),
+                  borderRadius: BorderRadius.circular(BridgeDS.roundStandard),
+                ),
+                child: Icon(
+                  tile.icon,
+                  color: isPlaceholder
+                      ? BridgeDSColors.of(context).textMuted
+                      : tile.iconColor,
+                  size: 22,
                 ),
               ),
-              SizedBox(height: 4), // [改善3] 間距 8→4
-              Text(
-                tile.subtitle,
-                style: BridgeDSColors.of(context).caption.copyWith(
-                  fontSize: 14,
-                  color: isPlaceholder ? BridgeDSColors.of(context).textQuaternary : BridgeDSColors.of(context).textTertiary, // [改善3] 對比度
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+              // Text
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    tile.title,
+                    style: TierStyle.of(context, Tier.cardHeroTitle)
+                        .toTextStyle()
+                        .copyWith(
+                          color: isPlaceholder
+                              ? BridgeDSColors.of(context).textMuted
+                              : BridgeDSColors.of(context).textPrimary,
+                          fontWeight: isPlaceholder
+                              ? FontWeight.w400
+                              : FontWeight.w600,
+                        ),
+                  ),
+                  SizedBox(height: 4),
+                  Text(
+                    tile.subtitle,
+                    style: BridgeDSColors.of(context).caption.copyWith(
+                      fontSize: 14,
+                      color: isPlaceholder
+                          ? BridgeDSColors.of(context).textQuaternary
+                          : BridgeDSColors.of(context).textTertiary,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
               ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -4273,9 +5187,19 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                   ),
                 ),
                 SizedBox(width: BridgeDS.spaceSM),
-                Icon(Icons.group_outlined, color: BridgeDSColors.of(context).accentPurple, size: 24),
+                Icon(
+                  Icons.group_outlined,
+                  color: BridgeDSColors.of(context).accentPurple,
+                  size: 24,
+                ),
                 SizedBox(width: BridgeDS.spaceMD),
-                Text('夥伴館', style: TierStyle.of(context, Tier.appDisplayLarge).toTextStyle()),
+                Text(
+                  '夥伴館',
+                  style: TierStyle.of(
+                    context,
+                    Tier.appDisplayLarge,
+                  ).toTextStyle(),
+                ),
                 Spacer(),
                 BridgeChip(
                   label: '召喚新夥伴',
@@ -4301,20 +5225,40 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                             color: BridgeDSColors.of(context).surfaceElevated,
                             shape: BoxShape.circle,
                           ),
-                          child: Icon(Icons.person_add_outlined, size: 36, color: BridgeDSColors.of(context).accentPurple),
+                          child: Icon(
+                            Icons.person_add_outlined,
+                            size: 36,
+                            color: BridgeDSColors.of(context).accentPurple,
+                          ),
                         ),
                         SizedBox(height: BridgeDS.spaceLG),
-                        Text('還沒有夥伴', style: TierStyle.of(context, Tier.appHeadline).toTextStyle().copyWith(color: BridgeDSColors.of(context).textPrimary)),
+                        Text(
+                          '還沒有夥伴',
+                          style: TierStyle.of(context, Tier.appHeadline)
+                              .toTextStyle()
+                              .copyWith(
+                                color: BridgeDSColors.of(context).textPrimary,
+                              ),
+                        ),
                         SizedBox(height: BridgeDS.spaceSM),
-                        Text('召喚你的第一位 AI 夥伴吧', style: BridgeDSColors.of(context).body.copyWith(color: BridgeDSColors.of(context).textTertiary)),
+                        Text(
+                          '召喚你的第一位 AI 夥伴吧',
+                          style: BridgeDSColors.of(context).body.copyWith(
+                            color: BridgeDSColors.of(context).textTertiary,
+                          ),
+                        ),
                         SizedBox(height: BridgeDS.spaceLG),
                         FilledButton.icon(
                           onPressed: () => context.go('/desktop-summon'),
                           icon: const Icon(Icons.auto_awesome),
                           label: const Text('開始召喚'),
                           style: FilledButton.styleFrom(
-                            backgroundColor: BridgeDSColors.of(context).accentPurple,
-                            foregroundColor: BridgeDSColors.of(context).textPrimary,
+                            backgroundColor: BridgeDSColors.of(
+                              context,
+                            ).accentPurple,
+                            foregroundColor: BridgeDSColors.of(
+                              context,
+                            ).textPrimary,
                             minimumSize: const Size(0, 44),
                           ),
                         ),
@@ -4439,16 +5383,19 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             child: Row(
               children: [
                 IconButton(
-                  icon: Icon(Icons.arrow_back, color: BridgeDSColors.of(context).textPrimary),
+                  icon: Icon(
+                    Icons.arrow_back,
+                    color: BridgeDSColors.of(context).textPrimary,
+                  ),
                   tooltip: '返回',
                   onPressed: _handleCompanionSubPageBack,
                 ),
                 const SizedBox(width: 8),
                 Text(
                   title,
-                  style: TierStyle.of(context, Tier.appHeadline).toTextStyle().copyWith(
-                    color: BridgeDSColors.of(context).textPrimary,
-                  ),
+                  style: TierStyle.of(context, Tier.appHeadline)
+                      .toTextStyle()
+                      .copyWith(color: BridgeDSColors.of(context).textPrimary),
                 ),
               ],
             ),
@@ -4509,7 +5456,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
               // [小葵 2026-09-13] 角色卡預覽呼吸感（與懸浮窗/設定頁同一套呼吸語彙）
               Expanded(
                 child: BreathingImage(
-  anchor: const Alignment(0, 0.15),  // 胸口呼吸
+                  anchor: const Alignment(0, 0.15), // 胸口呼吸
                   child: _buildCompanionAvatar(c, 120, fillContainer: true),
                 ),
               ),
@@ -4517,16 +5464,20 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
               // 名字
               Text(
                 c.name,
-                style: TierStyle.of(context, Tier.cardHeroTitle).toTextStyle().copyWith(
-                  color: BridgeDSColors.of(context).textPrimary,
-                  fontWeight: FontWeight.w600,
-                ),
+                style: TierStyle.of(context, Tier.cardHeroTitle)
+                    .toTextStyle()
+                    .copyWith(
+                      color: BridgeDSColors.of(context).textPrimary,
+                      fontWeight: FontWeight.w600,
+                    ),
               ),
               SizedBox(height: BridgeDS.spaceSM),
               // 角色
               Text(
                 c.roleName,
-                style: BridgeDSColors.of(context).small.copyWith(color: BridgeDSColors.of(context).textTertiary),
+                style: BridgeDSColors.of(context).small.copyWith(
+                  color: BridgeDSColors.of(context).textTertiary,
+                ),
               ),
             ],
           ),
@@ -4543,7 +5494,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                   shape: BoxShape.circle,
                   boxShadow: [
                     BoxShadow(
-                      color: BridgeDSColors.of(context).accentGreen.withValues(alpha: 0.5),
+                      color: BridgeDSColors.of(
+                        context,
+                      ).accentGreen.withValues(alpha: 0.5),
                       blurRadius: 6,
                       spreadRadius: 1,
                     ),
@@ -4552,11 +5505,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
               ),
             ),
           // [教練 Agent 2026-08-14] 刪除夥伴按鈕 — 左上角
-          Positioned(
-            top: 0,
-            left: 0,
-            child: _buildDeleteCompanionButton(c),
-          ),
+          Positioned(top: 0, left: 0, child: _buildDeleteCompanionButton(c)),
         ],
       ),
     );
@@ -4565,7 +5514,11 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
   /// [教練 Agent 2026-08-14] 刪除夥伴按鈕 — 帶確認對話框
   Widget _buildDeleteCompanionButton(Companion c) {
     return IconButton(
-      icon: Icon(Icons.delete_outline, size: 18, color: BridgeDSColors.of(context).textTertiary),
+      icon: Icon(
+        Icons.delete_outline,
+        size: 18,
+        color: BridgeDSColors.of(context).textTertiary,
+      ),
       tooltip: '刪除夥伴',
       onPressed: () {
         showDialog<void>(
@@ -4574,20 +5527,25 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             backgroundColor: BridgeDSColors.of(context).surfaceElevated,
             title: Text(
               '刪除夥伴',
-              style: TierStyle.of(context, Tier.cardTitle).toTextStyle().copyWith(
-                color: BridgeDSColors.of(context).textPrimary,
-              ),
+              style: TierStyle.of(context, Tier.cardTitle)
+                  .toTextStyle()
+                  .copyWith(color: BridgeDSColors.of(context).textPrimary),
             ),
             content: Text(
               '確定要刪除「${c.name}」嗎？\n\n夥伴的形象圖、狀態圖、設定資料都會永久刪除，無法復原。',
-              style: BridgeDSColors.of(context).body.copyWith(
-                color: BridgeDSColors.of(context).textSecondary,
-              ),
+              style: BridgeDSColors.of(
+                context,
+              ).body.copyWith(color: BridgeDSColors.of(context).textSecondary),
             ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(dialogContext).pop(),
-                child: Text('取消', style: TextStyle(color: BridgeDSColors.of(context).textSecondary)),
+                child: Text(
+                  '取消',
+                  style: TextStyle(
+                    color: BridgeDSColors.of(context).textSecondary,
+                  ),
+                ),
               ),
               TextButton(
                 onPressed: () async {
@@ -4595,11 +5553,14 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                   if (!mounted) return;
                   Navigator.of(dialogContext).pop();
                   setState(() {});
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('已刪除夥伴「${c.name}」')),
-                  );
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(SnackBar(content: Text('已刪除夥伴「${c.name}」')));
                 },
-                child: Text('刪除', style: TextStyle(color: BridgeDSColors.of(context).accentRed)),
+                child: Text(
+                  '刪除',
+                  style: TextStyle(color: BridgeDSColors.of(context).accentRed),
+                ),
               ),
             ],
           ),
@@ -4610,7 +5571,11 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
 
   /// 夥伴頭像 — 優先顯示生成的圖片，沒有則用 icon fallback
   // [教練 Agent 2026-08-04 Phase E+] fillContainer=true 時撐滿父容器（用於角色卡）
-  Widget _buildCompanionAvatar(Companion c, double size, {bool fillContainer = false}) {
+  Widget _buildCompanionAvatar(
+    Companion c,
+    double size, {
+    bool fillContainer = false,
+  }) {
     // [小葵 2026-09-13] rig 動畫分支封存（Blue 拍板回歸靜態圖+呼吸感——僅懸浮窗有呼吸，
     // 夥伴館卡片回歸原始靜態頭像渲染。重啟動態=恢復上面 kRigByCompanion 分支）
     final path = c.avatarImagePath?.trim();
@@ -4672,115 +5637,142 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     return Container(
       padding: const EdgeInsets.all(BridgeDS.spaceSM),
       decoration: BoxDecoration(
-        border: Border(top: BorderSide(color: BridgeDSColors.of(context).borderSubtle, width: 1)),
+        border: Border(
+          top: BorderSide(
+            color: BridgeDSColors.of(context).borderSubtle,
+            width: 1,
+          ),
+        ),
       ),
       // [2026-08-27 共視修復] Builder 包裹——onTap 必須用「夥伴列自己」的
       // context 算座標。之前誤用 State 的 context（= 整個畫面的 box，
       // 位置 ≈ 0,0），選單座標全歪（飛到右上角蓋 Logo 的根因）。
       child: Builder(
         builder: (rowContext) => GestureDetector(
-        onTap: () async {
-          final companions = CompanionStore().all;
-          if (companions.isEmpty) return;
-          final RenderBox box = rowContext.findRenderObject() as RenderBox;
-          final pos = box.localToGlobal(Offset.zero);
-          final overlay =
-              Overlay.of(context).context.findRenderObject() as RenderBox;
-          // [2026-08-27 共視修復] 錨在夥伴列正上方彈出——
-          // top 用選單「底部」貼頭像頂（pos.dy 是頭像列頂部），
-          // 選單自然往上長，不會飛到頂部蓋 Logo。
-          final menuHeight = companions.length * 56.0 + 16;
-          final selected = await showMenu<String>(
-            context: context,
-            position: RelativeRect.fromLTRB(
-              pos.dx + 8,
-              pos.dy - menuHeight,
-              overlay.size.width - pos.dx - box.size.width - 8,
-              overlay.size.height - pos.dy,
-            ),
-            items: [
-              for (final c in companions)
-                PopupMenuItem(
-                  value: c.id,
-                  height: 44,
-                  child: Row(
-                    children: [
-                      // [TRIO M1] 選單 item 同樣掛狀態點——與底部夥伴列一致
-                      AvatarWithStatus(
-                        agentId: c.id,
-                        dotSize: 8,
-                        avatar: _buildCompanionAvatar(c, 24),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(c.name,
-                                style: TierStyle.of(context, Tier.listItemTitle)
-                                    .toTextStyle()),
-                            Text('${c.mbtiCode} · ${c.roleName}',
-                                style: TierStyle.of(context, Tier.cardCaption)
-                                    .toTextStyle()),
-                          ],
-                        ),
-                      ),
-                      if (c.id == companion.id)
-                        Padding(
-                          padding: const EdgeInsets.only(left: 8),
-                          child: Icon(Icons.check_circle,
-                              size: 16,
-                              color: BridgeDSColors.of(context).accentGreen),
-                        ),
-                    ],
-                  ),
-                ),
-            ],
-          );
-          if (selected == null || selected == companion.id) return;
-          // 正路切換：泡泡 + 交接簡報 + 廣播同步一次到位
-          await _desktopChatController
-              ?.switchToCompanionByRequest(selected, '（切換夥伴）');
-          if (_desktopChatController == null) {
-            // 對話 tab 未開過（controller 還沒建）——fallback setActive，
-            // 等下次進對話頁 loadActiveCompanion 會跟上
-            await CompanionStore().setActive(selected);
-          }
-          setState(() {});
-        },
-        child: Row(
-          children: [
-            // [TRIO M1] 頭像掛狀態點——AgentStatusStore 訂閱（D1 讀取端）
-            AvatarWithStatus(
-              agentId: companion.id,
-              avatar: _buildCompanionAvatar(companion, 36),
-            ),
-            SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    companion.name,
-                    style: BridgeDSColors.of(context).labelMono.copyWith(fontSize: 14, color: BridgeDSColors.of(context).textPrimary),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  Text(
-                    companion.roleName,
-                    style: BridgeDSColors.of(context).caption.copyWith(fontSize: 14, color: BridgeDSColors.of(context).textMuted),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
+          onTap: () async {
+            final companions = CompanionStore().all;
+            if (companions.isEmpty) return;
+            final RenderBox box = rowContext.findRenderObject() as RenderBox;
+            final pos = box.localToGlobal(Offset.zero);
+            final overlay =
+                Overlay.of(context).context.findRenderObject() as RenderBox;
+            // [2026-08-27 共視修復] 錨在夥伴列正上方彈出——
+            // top 用選單「底部」貼頭像頂（pos.dy 是頭像列頂部），
+            // 選單自然往上長，不會飛到頂部蓋 Logo。
+            final menuHeight = companions.length * 56.0 + 16;
+            final selected = await showMenu<String>(
+              context: context,
+              position: RelativeRect.fromLTRB(
+                pos.dx + 8,
+                pos.dy - menuHeight,
+                overlay.size.width - pos.dx - box.size.width - 8,
+                overlay.size.height - pos.dy,
               ),
-            ),
-            Icon(Icons.chevron_right, size: 16, color: BridgeDSColors.of(context).textMuted),
-          ],
+              items: [
+                for (final c in companions)
+                  PopupMenuItem(
+                    value: c.id,
+                    height: 44,
+                    child: Row(
+                      children: [
+                        // [TRIO M1] 選單 item 同樣掛狀態點——與底部夥伴列一致
+                        AvatarWithStatus(
+                          agentId: c.id,
+                          dotSize: 8,
+                          avatar: _buildCompanionAvatar(c, 24),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                c.name,
+                                style: TierStyle.of(
+                                  context,
+                                  Tier.listItemTitle,
+                                ).toTextStyle(),
+                              ),
+                              Text(
+                                '${c.mbtiCode} · ${c.roleName}',
+                                style: TierStyle.of(
+                                  context,
+                                  Tier.cardCaption,
+                                ).toTextStyle(),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (c.id == companion.id)
+                          Padding(
+                            padding: const EdgeInsets.only(left: 8),
+                            child: Icon(
+                              Icons.check_circle,
+                              size: 16,
+                              color: BridgeDSColors.of(context).accentGreen,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            );
+            if (selected == null || selected == companion.id) return;
+            // 正路切換：泡泡 + 交接簡報 + 廣播同步一次到位
+            await _desktopChatController?.switchToCompanionByRequest(
+              selected,
+              '（切換夥伴）',
+            );
+            if (_desktopChatController == null) {
+              // 對話 tab 未開過（controller 還沒建）——fallback setActive，
+              // 等下次進對話頁 loadActiveCompanion 會跟上
+              await CompanionStore().setActive(selected);
+            }
+            setState(() {});
+          },
+          child: Row(
+            children: [
+              // [TRIO M1] 頭像掛狀態點——AgentStatusStore 訂閱（D1 讀取端）
+              AvatarWithStatus(
+                agentId: companion.id,
+                avatar: _buildCompanionAvatar(companion, 36),
+              ),
+              SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      companion.name,
+                      style: BridgeDSColors.of(context).labelMono.copyWith(
+                        fontSize: 14,
+                        color: BridgeDSColors.of(context).textPrimary,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(
+                      companion.roleName,
+                      style: BridgeDSColors.of(context).caption.copyWith(
+                        fontSize: 14,
+                        color: BridgeDSColors.of(context).textMuted,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right,
+                size: 16,
+                color: BridgeDSColors.of(context).textMuted,
+              ),
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -4859,8 +5851,11 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                       borderRadius: BorderRadius.circular(6),
                       border: Border.all(color: ds.borderSubtle),
                     ),
-                    child: Icon(Icons.chevron_left,
-                        size: 16, color: ds.textMuted),
+                    child: Icon(
+                      Icons.chevron_left,
+                      size: 16,
+                      color: ds.textMuted,
+                    ),
                   ),
                 ),
               ),
@@ -4880,9 +5875,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           Container(
             padding: const EdgeInsets.all(BridgeDS.spaceSM),
             decoration: BoxDecoration(
-              border: Border(
-                top: BorderSide(color: ds.borderSubtle, width: 1),
-              ),
+              border: Border(top: BorderSide(color: ds.borderSubtle, width: 1)),
             ),
             child: Row(
               children: [
@@ -4891,9 +5884,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                 Expanded(
                   child: Text(
                     '從 Finder 拖檔案進畫布即可加入',
-                    style: TierStyle.of(context, Tier.cardCaption).toTextStyle().copyWith(
-                      color: ds.textMuted,
-                    ),
+                    style: TierStyle.of(
+                      context,
+                      Tier.cardCaption,
+                    ).toTextStyle().copyWith(color: ds.textMuted),
                   ),
                 ),
               ],
@@ -4908,48 +5902,79 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
   List<Widget> _buildCanvasListItems() {
     return [
       _sidebarSection('專案畫布', [
-        _sidebarItem('新增專案', Icons.add_rounded, false,
-            onTap: _createNewCanvas),
+        _sidebarItem('新增專案', Icons.add_rounded, false, onTap: _createNewCanvas),
         // [教練 Agent 2026-07-24] 示範工作流下拉選單 — 1-4 直接載入, 5 觸發教學
         PopupMenuButton<String>(
           onSelected: (templateId) {
-            final templates = VaultTemplateService.instance.getBuiltinTemplates();
-            final template = templates.where((t) => t.id == templateId).firstOrNull;
+            final templates = VaultTemplateService.instance
+                .getBuiltinTemplates();
+            final template = templates
+                .where((t) => t.id == templateId)
+                .firstOrNull;
             if (template == null) return;
 
             if (template.isTutorialEntry) {
               // 完整互動教學 — 重新啟動教學流程
-              _workspaceKey.currentState?.startInteractiveTutorial(isFirstVisit: false);
+              _workspaceKey.currentState?.startInteractiveTutorial(
+                isFirstVisit: false,
+              );
             } else {
               // 一般範本 — 直接載入到畫布
               _workspaceKey.currentState?.loadTemplate(template);
             }
           },
           itemBuilder: (context) {
-            final templates = VaultTemplateService.instance.getBuiltinTemplates();
+            final templates = VaultTemplateService.instance
+                .getBuiltinTemplates();
             return templates.map((t) {
               // [教練 Agent 2026-07-24] 教學入口加分隔線 + 特殊樣式
               return PopupMenuItem<String>(
                 value: t.id,
                 child: Row(
                   children: [
-                    Text(t.icon, style: TierStyle.of(context, Tier.cardTitle).toTextStyle()),
+                    Text(
+                      t.icon,
+                      style: TierStyle.of(
+                        context,
+                        Tier.cardTitle,
+                      ).toTextStyle(),
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(t.name, style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(fontWeight: FontWeight.w500,
-                            color: BridgeDSColors.of(context).textPrimary,)),
-                          Text(t.description, maxLines: 1, overflow: TextOverflow.ellipsis, style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: BridgeDSColors.of(context).textMuted,)),
+                          Text(
+                            t.name,
+                            style: TierStyle.of(context, Tier.cardBody)
+                                .toTextStyle()
+                                .copyWith(
+                                  fontWeight: FontWeight.w500,
+                                  color: BridgeDSColors.of(context).textPrimary,
+                                ),
+                          ),
+                          Text(
+                            t.description,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TierStyle.of(context, Tier.cardBody)
+                                .toTextStyle()
+                                .copyWith(
+                                  color: BridgeDSColors.of(context).textMuted,
+                                ),
+                          ),
                         ],
                       ),
                     ),
                     if (t.isTutorialEntry)
                       Padding(
                         padding: const EdgeInsets.only(left: 4),
-                        child: Icon(Icons.school, size: 14, color: BridgeDSColors.of(context).accentPurple),
+                        child: Icon(
+                          Icons.school,
+                          size: 14,
+                          color: BridgeDSColors.of(context).accentPurple,
+                        ),
                       ),
                   ],
                 ),
@@ -4985,27 +6010,37 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                 // 無觸發點），資訊量低。等狀態機補完再回來。
                 if (canvas != null) ...[
                   GestureDetector(
-                    onTap: () => _showCanvasRenameDialog(canvas.id, canvas.title),
+                    onTap: () =>
+                        _showCanvasRenameDialog(canvas.id, canvas.title),
                     child: Padding(
                       padding: const EdgeInsets.only(left: 8),
-                      child: Icon(Icons.edit_outlined, size: 13,
-                          color: BridgeDSColors.of(context).textTertiary),
+                      child: Icon(
+                        Icons.edit_outlined,
+                        size: 13,
+                        color: BridgeDSColors.of(context).textTertiary,
+                      ),
                     ),
                   ),
                   GestureDetector(
                     onTap: () => _duplicateCanvas(canvas.id),
                     child: Padding(
                       padding: const EdgeInsets.only(left: 8),
-                      child: Icon(Icons.copy, size: 13,
-                          color: BridgeDSColors.of(context).textTertiary),
+                      child: Icon(
+                        Icons.copy,
+                        size: 13,
+                        color: BridgeDSColors.of(context).textTertiary,
+                      ),
                     ),
                   ),
                   GestureDetector(
                     onTap: () => _deleteCanvas(canvas.id),
                     child: Padding(
                       padding: const EdgeInsets.only(left: 8),
-                      child: Icon(Icons.close, size: 14,
-                          color: BridgeDSColors.of(context).textTertiary),
+                      child: Icon(
+                        Icons.close,
+                        size: 14,
+                        color: BridgeDSColors.of(context).textTertiary,
+                      ),
                     ),
                   ),
                 ],
@@ -5015,8 +6050,12 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         }),
         // [小葵 2026-09-21 Blue 令] 畫布頁鏡像也要有——畫布列表與專案頁
         // 是同一份資料的兩個入口，兩邊都要能撈回刪錯的專案。
-        _sidebarItem('專案回收桶', Icons.delete_outline, false,
-            onTap: _showProjectTrashDialog),
+        _sidebarItem(
+          '專案回收桶',
+          Icons.delete_outline,
+          false,
+          onTap: _showProjectTrashDialog,
+        ),
       ]),
     ];
   }
@@ -5046,21 +6085,31 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         // [Blue 令 2026-10-17] 兩層式側欄：一般對話/主動回應/回收桶三個
         // 頂層分組；proactive 從一般列表排除（有自己的分組）。
         // [SPEC §9.2 對話頁v2 步驟2] 樹狀排序：子對話（開小隊）縮排跟母
-        final generalConvs = ConversationTree.order(_conversations
-            .where((c) => !c.isProjectCanvas && c.type != ConversationType.proactive)
-            .toList());
-        final proactiveConvs = _conversations
-            .where((c) => c.type == ConversationType.proactive)
-            .toList()
-          ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        final generalConvs = ConversationTree.order(
+          _conversations
+              .where(
+                (c) =>
+                    !c.isProjectCanvas && c.type != ConversationType.proactive,
+              )
+              .toList(),
+        );
+        final proactiveConvs =
+            _conversations
+                .where((c) => c.type == ConversationType.proactive)
+                .toList()
+              ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
 
         return [
           // [聊天模式 B 線 2026-10-21] 側欄模式組已除役——模式下拉搬進輸入列
           // （輸入框與送出之間，desktop_chat_panel _buildChatModePicker）。
           // 💬 一般對話
           _sidebarSection('一般對話', [
-            _sidebarItem('新增對話', Icons.add_rounded, false,
-                onTap: _createNewConversation),
+            _sidebarItem(
+              '新增對話',
+              Icons.add_rounded,
+              false,
+              onTap: _createNewConversation,
+            ),
             ...generalConvs.map((c) {
               final isActive = c.id == _currentConversationId;
               // [小葵 2026-09-15 Blue 令] 參與者指紋章 glyph 列——刀 2 D2.5 的
@@ -5072,17 +6121,39 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                   .toSet()
                   .take(4)
                   .toList();
-              // [SPEC §9.2] 小隊子對話：↳ 前綴標記（縮排視覺）
-              final isSquad = c.parentConversationId != null;
-              return _sidebarItem(
-                isSquad
-                    ? '   ↳ ${c.title.isEmpty ? '（未命名）' : c.title}'
+              // [2026-11-22 桌面側欄樹狀歸位] 刀1：樹狀三件套補進主左欄
+              //（後者為 Blue 實際看的清單；掛錯陣地的 panel sidebar 版保留）。
+              // ①排序：ConversationTree.order 已在 generalConvs 套用（分區內 DFS）
+              // ②縮排：深度取分區內 depthOf，每層 +14px 上限 3 層＋↳ 前綴
+              // ③章魚光：depth>0 左緣 BridgeBreathLine(width:2)——與
+              //   desktop_chat_panel/手機端同款（2800ms 呼吸、reduced-motion 常亮）
+              final depth = ConversationTree.depthOf(c, generalConvs);
+              // [切對話思考狀態 2026-11-27 Blue 抓包] 運行中燈號：該對話
+              // 的 AgentLoop 在跑（真相源 ConversationActivityStore 直读，
+              // 反映真實 loop 生命週期非裝飾）→ 標題後「思考中」（真值語意，
+              // 與 squad 狀態燈同 statusSuffix 軌，色走 textTertiary 同款小字）。
+              final runningHere = ConversationActivityStore.instance.isRunning(
+                c.id,
+              );
+              // [intent-ack 2026-12-05 規格 §三] 黃燈字樣——閘門自動續跑中
+              // （stage 直讀真相源，非裝飾）。措辭「尚未執行」不說「停住」。
+              final intentAckHere =
+                  runningHere &&
+                  ConversationActivityStore.instance.stageOf(c.id) ==
+                      'intent_ack';
+              final statusSuffix = [
+                ConversationTree.squadStatus(c),
+                if (runningHere) intentAckHere ? '尚未執行' : '思考中',
+              ].where((s) => s.isNotEmpty).join('·');
+              final item = _sidebarItem(
+                depth > 0
+                    ? '↳ ${c.title.isEmpty ? '（未命名）' : c.title}'
                     : (c.title.isEmpty ? '（未命名）' : c.title),
-                isSquad ? Icons.groups_outlined : Icons.chat_bubble_outline,
+                depth > 0 ? Icons.groups_outlined : Icons.chat_bubble_outline,
                 isActive,
                 onTap: () => _switchConversation(c.id),
                 // [SPEC §9 小隊狀態燈] squad 標題後「·狀態」小字（非 squad 回空字串→不顯示）
-                statusSuffix: ConversationTree.squadStatus(c),
+                statusSuffix: statusSuffix.isEmpty ? null : statusSuffix,
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -5105,21 +6176,46 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                       onTap: () => _showRenameDialog(c.id, c.title),
                       child: Padding(
                         padding: const EdgeInsets.only(left: 8),
-                        child: Icon(Icons.edit_outlined, size: 13,
-                            color: BridgeDSColors.of(context).textTertiary),
+                        child: Icon(
+                          Icons.edit_outlined,
+                          size: 13,
+                          color: BridgeDSColors.of(context).textTertiary,
+                        ),
                       ),
                     ),
                     GestureDetector(
                       onTap: () => _deleteConversation(c.id),
                       child: Padding(
                         padding: const EdgeInsets.only(left: 8),
-                        child: Icon(Icons.close, size: 14,
-                            color: BridgeDSColors.of(context).textTertiary),
+                        child: Icon(
+                          Icons.close,
+                          size: 14,
+                          color: BridgeDSColors.of(context).textTertiary,
+                        ),
                       ),
                     ),
                   ],
                 ),
               );
+              // ③章魚光呼吸脊線：depth>0 左緣掛 BridgeBreathLine（同款 panel 版：
+              // IntrinsicHeight＋Row stretch，左 padding = depth.clamp(0,3)*14）
+              return depth > 0
+                  ? Padding(
+                      padding: EdgeInsets.only(
+                        left: (depth.clamp(0, 3) * 14).toDouble(),
+                      ),
+                      child: IntrinsicHeight(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const BridgeBreathLine(width: 2),
+                            const SizedBox(width: 6),
+                            Expanded(child: item),
+                          ],
+                        ),
+                      ),
+                    )
+                  : item;
             }),
           ]),
           // [Blue 令 2026-10-17] ✨ 主動回應——每次開話一個新對話（回覆後
@@ -5140,8 +6236,11 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                   onTap: () => _deleteConversation(c.id),
                   child: Padding(
                     padding: const EdgeInsets.only(left: 8),
-                    child: Icon(Icons.close, size: 14,
-                        color: BridgeDSColors.of(context).textTertiary),
+                    child: Icon(
+                      Icons.close,
+                      size: 14,
+                      color: BridgeDSColors.of(context).textTertiary,
+                    ),
                   ),
                 ),
               );
@@ -5149,8 +6248,12 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           ]),
           // ♻️ 回收桶——頂層第三分組（刪除≠銷毀，Blue 主權鐵則）
           _sidebarSection('回收桶', [
-            _sidebarItem('已刪除對話', Icons.delete_outline, false,
-                onTap: _showTrashDialog),
+            _sidebarItem(
+              '已刪除對話',
+              Icons.delete_outline,
+              false,
+              onTap: _showTrashDialog,
+            ),
           ]),
         ];
 
@@ -5173,31 +6276,45 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
   List<Widget> _buildSystemSidebar() {
     return [
       _sidebarSection('系統', [
-        _sidebarItem('金鑰匙系統', Icons.bolt_outlined,
-            _activeSystemPage == 'capabilities',
-            onTap: () => setState(() {
-              _activeSystemPage =
-                  _activeSystemPage == 'capabilities' ? null : 'capabilities';
-            }),
-            isPrimary: true),
-        _sidebarItem('模型下載', Icons.download_outlined,
-            _activeSystemPage == 'model',
-            onTap: () => setState(() {
-              _activeSystemPage =
-                  _activeSystemPage == 'model' ? null : 'model';
-            })),
-        _sidebarItem('配對管理', Icons.phonelink_outlined,
-            _activeSystemPage == 'pairing',
-            onTap: () => setState(() {
-              _activeSystemPage =
-                  _activeSystemPage == 'pairing' ? null : 'pairing';
-            })),
-        _sidebarItem('設定', Icons.settings_outlined,
-            _activeSystemPage == 'settings',
-            onTap: () => setState(() {
-              _activeSystemPage =
-                  _activeSystemPage == 'settings' ? null : 'settings';
-            })),
+        _sidebarItem(
+          '金鑰匙系統',
+          Icons.bolt_outlined,
+          _activeSystemPage == 'capabilities',
+          onTap: () => setState(() {
+            _activeSystemPage = _activeSystemPage == 'capabilities'
+                ? null
+                : 'capabilities';
+          }),
+          isPrimary: true,
+        ),
+        _sidebarItem(
+          '模型下載',
+          Icons.download_outlined,
+          _activeSystemPage == 'model',
+          onTap: () => setState(() {
+            _activeSystemPage = _activeSystemPage == 'model' ? null : 'model';
+          }),
+        ),
+        _sidebarItem(
+          '配對管理',
+          Icons.phonelink_outlined,
+          _activeSystemPage == 'pairing',
+          onTap: () => setState(() {
+            _activeSystemPage = _activeSystemPage == 'pairing'
+                ? null
+                : 'pairing';
+          }),
+        ),
+        _sidebarItem(
+          '設定',
+          Icons.settings_outlined,
+          _activeSystemPage == 'settings',
+          onTap: () => setState(() {
+            _activeSystemPage = _activeSystemPage == 'settings'
+                ? null
+                : 'settings';
+          }),
+        ),
       ]),
     ];
   }
@@ -5234,11 +6351,21 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SelectableText(title, style: TierStyle.of(context, Tier.appDisplayLarge).toTextStyle()),
+              SelectableText(
+                title,
+                style: TierStyle.of(
+                  context,
+                  Tier.appDisplayLarge,
+                ).toTextStyle(),
+              ),
               SizedBox(height: 8),
-              SelectableText(subtitle,
-                  style: BridgeDSColors.of(context).body.copyWith(
-                      color: BridgeDSColors.of(context).textMuted, fontWeight: FontWeight.w400)),
+              SelectableText(
+                subtitle,
+                style: BridgeDSColors.of(context).body.copyWith(
+                  color: BridgeDSColors.of(context).textMuted,
+                  fontWeight: FontWeight.w400,
+                ),
+              ),
             ],
           ),
         ),
@@ -5246,7 +6373,12 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     );
   }
 
-  Widget _buildSystemCard(String title, String subtitle, IconData icon, VoidCallback onTap) {
+  Widget _buildSystemCard(
+    String title,
+    String subtitle,
+    IconData icon,
+    VoidCallback onTap,
+  ) {
     return Padding(
       padding: const EdgeInsets.only(bottom: BridgeDS.spaceMD),
       child: BridgeCard(
@@ -5258,22 +6390,44 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
               width: 36,
               height: 36,
               decoration: BoxDecoration(
-                color: BridgeDSColors.of(context).accentBlue.withValues(alpha: 0.12),
+                color: BridgeDSColors.of(
+                  context,
+                ).accentBlue.withValues(alpha: 0.12),
                 shape: BoxShape.circle,
               ),
-              child: Icon(icon, color: BridgeDSColors.of(context).accentBlue, size: 20),
+              child: Icon(
+                icon,
+                color: BridgeDSColors.of(context).accentBlue,
+                size: 20,
+              ),
             ),
             SizedBox(width: 16),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title, style: TierStyle.of(context, Tier.cardHeroTitle).toTextStyle().copyWith(color: BridgeDSColors.of(context).textPrimary)),
-                  Text(subtitle, style: BridgeDSColors.of(context).body.copyWith(color: BridgeDSColors.of(context).textTertiary)),
+                  Text(
+                    title,
+                    style: TierStyle.of(context, Tier.cardHeroTitle)
+                        .toTextStyle()
+                        .copyWith(
+                          color: BridgeDSColors.of(context).textPrimary,
+                        ),
+                  ),
+                  Text(
+                    subtitle,
+                    style: BridgeDSColors.of(context).body.copyWith(
+                      color: BridgeDSColors.of(context).textTertiary,
+                    ),
+                  ),
                 ],
               ),
             ),
-            Icon(Icons.chevron_right, color: BridgeDSColors.of(context).textTertiary, size: 20),
+            Icon(
+              Icons.chevron_right,
+              color: BridgeDSColors.of(context).textTertiary,
+              size: 20,
+            ),
           ],
         ),
       ),
@@ -5289,7 +6443,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SelectableText(title, style: BridgeDSColors.of(context).labelMono.copyWith(fontSize: 14)),
+          SelectableText(
+            title,
+            style: BridgeDSColors.of(context).labelMono.copyWith(fontSize: 14),
+          ),
           SizedBox(height: BridgeDS.spaceSM),
           ...items,
         ],
@@ -5297,21 +6454,29 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     );
   }
 
-  Widget _sidebarItem(String label, IconData icon, bool active,
-      {VoidCallback? onTap, Widget? trailing, bool isPrimary = false,
-      String? statusSuffix}) {
+  Widget _sidebarItem(
+    String label,
+    IconData icon,
+    bool active, {
+    VoidCallback? onTap,
+    Widget? trailing,
+    bool isPrimary = false,
+    String? statusSuffix,
+  }) {
     // 主要操作（isPrimary）用 accentMiro + w600 突出；次要項維持原樣降權
     final Color iconColor = isPrimary
         ? BridgeDSColors.of(context).accentMiro
         : active
-            ? BridgeDSColors.of(context).accentBlue
-            : BridgeDSColors.of(context).textTertiary;
+        ? BridgeDSColors.of(context).accentBlue
+        : BridgeDSColors.of(context).textTertiary;
     final Color textColor = isPrimary
         ? BridgeDSColors.of(context).accentMiro
         : active
-            ? BridgeDSColors.of(context).textPrimary
-            : BridgeDSColors.of(context).textSecondary;
-    final FontWeight weight = (isPrimary || active) ? FontWeight.w600 : FontWeight.w400;
+        ? BridgeDSColors.of(context).textPrimary
+        : BridgeDSColors.of(context).textSecondary;
+    final FontWeight weight = (isPrimary || active)
+        ? FontWeight.w600
+        : FontWeight.w400;
     return _ActiveGlowItem(
       active: active,
       child: Padding(
@@ -5330,7 +6495,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                 borderRadius: BorderRadius.circular(BridgeDS.roundStandard),
                 border: active
                     ? Border.all(
-                        color: BridgeDSColors.of(context).accentBlue.withValues(alpha: 0.7),
+                        color: BridgeDSColors.of(
+                          context,
+                        ).accentBlue.withValues(alpha: 0.7),
                         width: 1,
                       )
                     : Border.all(
@@ -5340,7 +6507,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                 boxShadow: active
                     ? [
                         BoxShadow(
-                          color: BridgeDSColors.of(context).accentBlue.withValues(alpha: 0.25),
+                          color: BridgeDSColors.of(
+                            context,
+                          ).accentBlue.withValues(alpha: 0.25),
                           blurRadius: 6,
                           spreadRadius: 0,
                         ),
@@ -5412,28 +6581,58 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                SelectableText('系統', style: TierStyle.of(context, Tier.appDisplayLarge).toTextStyle()),
+                SelectableText(
+                  '系統',
+                  style: TierStyle.of(
+                    context,
+                    Tier.appDisplayLarge,
+                  ).toTextStyle(),
+                ),
                 SizedBox(height: 8),
-                SelectableText('macOS · 系統設定與管理',
-                    style: BridgeDSColors.of(context).caption.copyWith(
-                        fontSize: 14, color: BridgeDSColors.of(context).textMuted)),
+                SelectableText(
+                  'macOS · 系統設定與管理',
+                  style: BridgeDSColors.of(context).caption.copyWith(
+                    fontSize: 14,
+                    color: BridgeDSColors.of(context).textMuted,
+                  ),
+                ),
                 SizedBox(height: BridgeDS.spaceXL),
                 // [小葵 2026-09-30 金礦1→F2] 活動中心——總覽頁也看得到
                 const SystemActivityCard(),
                 const SizedBox(height: BridgeDS.spaceMD),
                 // 系統功能卡片列表
                 // [教練 Agent 2026-08-01] 能力中心排最上面（最常用）
-                _buildSystemCard('金鑰匙系統', 'API 金鑰、主腦設定與服務管理', Icons.bolt_outlined,
-                    () => setState(() => _activeSystemPage = 'capabilities')),
-                _buildSystemCard('模型下載', '嵌入模型管理', Icons.download_outlined,
-                    () => setState(() => _activeSystemPage = 'model')),
-                _buildSystemCard('配對管理', '手機配對與 Gateway', Icons.phonelink_outlined,
-                    () => setState(() => _activeSystemPage = 'pairing')),
-                _buildSystemCard('系統設定', 'Gateway、DB 路徑與外觀', Icons.settings_outlined,
-                    () => setState(() => _activeSystemPage = 'settings')),
+                _buildSystemCard(
+                  '金鑰匙系統',
+                  'API 金鑰、主腦設定與服務管理',
+                  Icons.bolt_outlined,
+                  () => setState(() => _activeSystemPage = 'capabilities'),
+                ),
+                _buildSystemCard(
+                  '模型下載',
+                  '嵌入模型管理',
+                  Icons.download_outlined,
+                  () => setState(() => _activeSystemPage = 'model'),
+                ),
+                _buildSystemCard(
+                  '配對管理',
+                  '手機配對與 Gateway',
+                  Icons.phonelink_outlined,
+                  () => setState(() => _activeSystemPage = 'pairing'),
+                ),
+                _buildSystemCard(
+                  '系統設定',
+                  'Gateway、DB 路徑與外觀',
+                  Icons.settings_outlined,
+                  () => setState(() => _activeSystemPage = 'settings'),
+                ),
                 // [WS-3 2026-09-13] 大搬家——Hermes → 橋樑 App 遷移精靈
-                _buildSystemCard('大搬家', 'Hermes 排程、對話史與分身搬到橋樑', Icons.home_work_outlined,
-                    () => setState(() => _activeSystemPage = 'migration')),
+                _buildSystemCard(
+                  '大搬家',
+                  'Hermes 排程、對話史與分身搬到橋樑',
+                  Icons.home_work_outlined,
+                  () => setState(() => _activeSystemPage = 'migration'),
+                ),
               ],
             ),
           ),
@@ -5505,11 +6704,19 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                         children: [
                           Row(
                             children: [
-                              Icon(Icons.memory,
-                                  color: BridgeDSColors.of(context).accentPurple, size: 16),
+                              Icon(
+                                Icons.memory,
+                                color: BridgeDSColors.of(context).accentPurple,
+                                size: 16,
+                              ),
                               const SizedBox(width: 8),
-                              SelectableText('本地 LLM 引擎',
-                                  style: TierStyle.of(context, Tier.cardHeroTitle).toTextStyle()),
+                              SelectableText(
+                                '本地 LLM 引擎',
+                                style: TierStyle.of(
+                                  context,
+                                  Tier.cardHeroTitle,
+                                ).toTextStyle(),
+                              ),
                             ],
                           ),
                           SizedBox(height: BridgeDS.spaceMD),
@@ -5531,15 +6738,25 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                         children: [
                           Row(
                             children: [
-                              Icon(Icons.psychology,
-                                  color: BridgeDSColors.of(context).accentPurple, size: 16),
+                              Icon(
+                                Icons.psychology,
+                                color: BridgeDSColors.of(context).accentPurple,
+                                size: 16,
+                              ),
                               const SizedBox(width: 8),
-                              SelectableText('大腦容器',
-                                  style: TierStyle.of(context, Tier.cardHeroTitle).toTextStyle()),
+                              SelectableText(
+                                '大腦容器',
+                                style: TierStyle.of(
+                                  context,
+                                  Tier.cardHeroTitle,
+                                ).toTextStyle(),
+                              ),
                               const Spacer(),
                               BridgeStatusTag(
                                 label: _brainInitialized
-                                    ? (_brainModelAvailable ? '模型已安裝' : 'Fallback')
+                                    ? (_brainModelAvailable
+                                          ? '模型已安裝'
+                                          : 'Fallback')
                                     : '未初始化',
                                 type: _brainInitialized && _brainModelAvailable
                                     ? BridgeTagType.success
@@ -5614,15 +6831,20 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                       padding: const EdgeInsets.all(BridgeDS.spaceMD),
                       child: Row(
                         children: [
-                          Icon(Icons.error_outline,
-                              color: BridgeDSColors.of(context).accentRed, size: 18),
+                          Icon(
+                            Icons.error_outline,
+                            color: BridgeDSColors.of(context).accentRed,
+                            size: 18,
+                          ),
                           SizedBox(width: 8),
                           Expanded(
-                            child: SelectableText(_gatewayError!,
-                              style: BridgeDSColors.of(context).caption.copyWith(
-                                fontSize: 14,
-                                color: BridgeDSColors.of(context).accentRed,
-                              ),
+                            child: SelectableText(
+                              _gatewayError!,
+                              style: BridgeDSColors.of(context).caption
+                                  .copyWith(
+                                    fontSize: 14,
+                                    color: BridgeDSColors.of(context).accentRed,
+                                  ),
                             ),
                           ),
                         ],
@@ -5640,31 +6862,56 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     if (_activeCanvasIndex == 0) {
       return Container(
         color: BridgeDSColors.of(context).canvas,
-        child: DesktopChatPanel(
-          key: ValueKey('chat-$_currentConversationId'),
-          onNavigateToSettings: () => setState(() {
-            _onTabChanged(4);
-            _activeSystemPage = 'settings';
-          }),
-          mcpCanvasExecutor: _mcpCanvasExecutor, // [Phase 0 Track A 2026-07-17]
-          selfCaptureKey: _selfCaptureKey, // [教練 Agent 2026-07-19] 共用 App 自拍 key
-          onControllerReady: (controller) {
-            _desktopChatController = controller;
-            // [v205] initState 期間同步 set value 會在 build 中 notify→
-            // markNeedsBuild 競態（GlobalKey 連環衝突的源頭）。defer。
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              BridgeDesktopScreen.activeChatController.value = controller;
-            });
-          },
-          // B系列: Agent 畫布匯入卡片按鈕 → 觸發匯入流程
-          onCanvasImport: (summary, suggestedTitle) {
-            final conv = _desktopChatController?.currentConversation;
-            if (conv != null) {
-              _importToNewCanvasWithSummary(conv, summary, suggestedTitle);
-            }
-          },
-          // [教練 Agent 2026-08-03] ChatController 內建立新對話時同步刷新左側 sidebar。
-          onConversationCreated: _syncNewConversationFromController,
+        // [右側插槽預覽欄 2026-11-30 Blue 令] 對話視窗最右手邊並排預覽欄
+        // （Codex/Claude artifact 欄式）：收最小貼右／預設寬／滿版三態，
+        // 與對話並排不互搶——可邊看圖邊跟 Agent 討論。
+        child: Row(
+          children: [
+            Expanded(
+              child: DesktopChatPanel(
+                key: ValueKey('chat-$_currentConversationId'),
+                onNavigateToSettings: () => setState(() {
+                  _onTabChanged(4);
+                  _activeSystemPage = 'settings';
+                }),
+                mcpCanvasExecutor:
+                    _mcpCanvasExecutor, // [Phase 0 Track A 2026-07-17]
+                currentCanvasIdProvider: () =>
+                    _activeCanvasId ??
+                    (_canvases.isNotEmpty
+                        ? _canvases.first.id
+                        : null), // [A案鏡像制 2026-12-01 + 刀① fallback]
+                selfCaptureKey:
+                    _selfCaptureKey, // [教練 Agent 2026-07-19] 共用 App 自拍 key
+                onControllerReady: (controller) {
+                  _desktopChatController = controller;
+                  // [v205] initState 期間同步 set value 會在 build 中 notify→
+                  // markNeedsBuild 競態（GlobalKey 連環衝突的源頭）。defer。
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    BridgeDesktopScreen.activeChatController.value = controller;
+                  });
+                },
+                // B系列: Agent 畫布匯入卡片按鈕 → 觸發匯入流程
+                onCanvasImport: (summary, suggestedTitle) {
+                  final conv = _desktopChatController?.currentConversation;
+                  if (conv != null) {
+                    _importToNewCanvasWithSummary(
+                      conv,
+                      summary,
+                      suggestedTitle,
+                    );
+                  }
+                },
+                // [教練 Agent 2026-08-03] ChatController 內建立新對話時同步刷新左側 sidebar。
+                onConversationCreated: _syncNewConversationFromController,
+              ),
+            ),
+            if (_slotPreviewOpen)
+              SlotPreviewPanel(
+                key: _slotPreviewKey,
+                onClose: () => setState(() => _slotPreviewOpen = false),
+              ),
+          ],
         ),
       );
     }
@@ -5751,99 +6998,103 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       // [W3.5 2026-10-09] 整頁改版——Blue 拍板定案圖：
       // 左＝任務清單欄（排程上/專案下）；右上 ~57%＝排隊卡；右下＝畫布專案卡。
       // 舊 kanban 三欄＋H4「28 個約定」欄退役。
-      return Stack(children: [
-        Container(
-        color: BridgeDSColors.of(context).canvas,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // 左欄：任務清單（[W4.7] 寬度可拖曳——紫色把手同畫布頁）
-            SizedBox(
-              width: _projectSidebarWidth,
-              child: TaskListSidebar(
-                onOpenCanvas: (canvasId) => _switchCanvas(canvasId),
-              ),
-            ),
-            _buildDragHandle(
-              onDrag: (delta) {
-                setState(() {
-                  _projectSidebarWidth =
-                      (_projectSidebarWidth + delta).clamp(180.0, 420.0);
-                });
-              },
-            ),
-            // 右側主區：上排隊（57%）＋下專案卡
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // 上區 ~57%：自動排程任務排隊
-                    Expanded(
-                      flex: 57,
-                      child: SingleChildScrollView(
-                        // [W4] 點卡→任務詳情抽屜（可編輯任務內容＋執行歷史）
-                        child: ScheduleQueueSection(
-                          revNotifier: scheduleQueueRev,
-                          onOpenFolder: (entry) => _openScheduleFolder(entry),
-                          onRunNow: (entry) => _runScheduleNow(entry),
-                          onTogglePause: (entry, paused) =>
-                              _toggleSchedulePause(entry, paused),
-                          // [SPEC §8.3 2026-11-12] 💬 點鈕→開任務綁定討論串
-                          onOpenConversation: (entry) =>
-                              _openTaskConversation(entry),
-                          onOpenDetail: (entry) {
-                            // [W4.4 Blue 令 2026-10-09] 單一資訊欄（頁內覆蓋）：
-                            // 點卡＝開欄/換內容；背景卡片完全可互動；
-                            // 按 ✕ 才關（抽屜 onClose）
-                            _drawerEntry.value = entry;
-                          },
-                        ),
-                      ),
-                    ),
-                    const Divider(height: 1),
-                    const SizedBox(height: 10),
-                    // 下區：畫布專案卡（被動容器）
-                    Expanded(
-                      flex: 43,
-                      child: SingleChildScrollView(
-                        child: ProjectDoorGrid(
-                          onOpenCanvas: (canvasId) => _switchCanvas(canvasId),
-                          onCreateProject: _createNewCanvas,
-                        ),
-                      ),
-                    ),
-                  ],
+      return Stack(
+        children: [
+          Container(
+            color: BridgeDSColors.of(context).canvas,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // 左欄：任務清單（[W4.7] 寬度可拖曳——紫色把手同畫布頁）
+                SizedBox(
+                  width: _projectSidebarWidth,
+                  child: TaskListSidebar(
+                    onOpenCanvas: (canvasId) => _switchCanvas(canvasId),
+                  ),
                 ),
-              ),
+                _buildDragHandle(
+                  onDrag: (delta) {
+                    setState(() {
+                      _projectSidebarWidth = (_projectSidebarWidth + delta)
+                          .clamp(180.0, 420.0);
+                    });
+                  },
+                ),
+                // 右側主區：上排隊（57%）＋下專案卡
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // 上區 ~57%：自動排程任務排隊
+                        Expanded(
+                          flex: 57,
+                          child: SingleChildScrollView(
+                            // [W4] 點卡→任務詳情抽屜（可編輯任務內容＋執行歷史）
+                            child: ScheduleQueueSection(
+                              revNotifier: scheduleQueueRev,
+                              onOpenFolder: (entry) =>
+                                  _openScheduleFolder(entry),
+                              onRunNow: (entry) => _runScheduleNow(entry),
+                              onTogglePause: (entry, paused) =>
+                                  _toggleSchedulePause(entry, paused),
+                              // [SPEC §8.3 2026-11-12] 💬 點鈕→開任務綁定討論串
+                              onOpenConversation: (entry) =>
+                                  _openTaskConversation(entry),
+                              onOpenDetail: (entry) {
+                                // [W4.4 Blue 令 2026-10-09] 單一資訊欄（頁內覆蓋）：
+                                // 點卡＝開欄/換內容；背景卡片完全可互動；
+                                // 按 ✕ 才關（抽屜 onClose）
+                                _drawerEntry.value = entry;
+                              },
+                            ),
+                          ),
+                        ),
+                        const Divider(height: 1),
+                        const SizedBox(height: 10),
+                        // 下區：畫布專案卡（被動容器）
+                        Expanded(
+                          flex: 43,
+                          child: SingleChildScrollView(
+                            child: ProjectDoorGrid(
+                              onOpenCanvas: (canvasId) =>
+                                  _switchCanvas(canvasId),
+                              onCreateProject: _createNewCanvas,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ],
-        ),
-        ),
-        // [W4.4 Blue 令 2026-10-09] 頁內覆蓋資訊欄——背景完全可互動：
-        // 開著欄位時點背景其他卡＝直接換內容（不用關再開）；
-        // 按 ✕ 才收起
-        ValueListenableBuilder<ScheduleQueueEntry?>(
-          valueListenable: _drawerEntry,
-          builder: (_, entry, __) {
-            if (entry == null) return const SizedBox.shrink();
-            return Align(
-              alignment: Alignment.centerRight,
-              child: ScheduleTaskDetailDrawer(
-                key: ValueKey(entry.nodeId),
-                entry: entry,
-                onSaved: (_, __) {},
-                onOpenCanvas: (canvasId) {
-                  _drawerEntry.value = null;
-                  if (canvasId.isNotEmpty) _switchCanvas(canvasId);
-                },
-                onClose: () => _drawerEntry.value = null,
-              ),
-            );
-          },
-        ),
-      ]);
+          ),
+          // [W4.4 Blue 令 2026-10-09] 頁內覆蓋資訊欄——背景完全可互動：
+          // 開著欄位時點背景其他卡＝直接換內容（不用關再開）；
+          // 按 ✕ 才收起
+          ValueListenableBuilder<ScheduleQueueEntry?>(
+            valueListenable: _drawerEntry,
+            builder: (_, entry, __) {
+              if (entry == null) return const SizedBox.shrink();
+              return Align(
+                alignment: Alignment.centerRight,
+                child: ScheduleTaskDetailDrawer(
+                  key: ValueKey(entry.nodeId),
+                  entry: entry,
+                  onSaved: (_, __) {},
+                  onOpenCanvas: (canvasId) {
+                    _drawerEntry.value = null;
+                    if (canvasId.isNotEmpty) _switchCanvas(canvasId);
+                  },
+                  onClose: () => _drawerEntry.value = null,
+                ),
+              );
+            },
+          ),
+        ],
+      );
     }
     // [小葵 2026-09-07] 2D 大腦圖譜退役——3=vault/4=system 已在上面
     // 攔截，0/1/2 也已攔截；此 fallback 理論上不可達，防禦性返回對話 tab
@@ -5899,7 +7150,12 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
 
     // ② 三級鏈開新視窗：Chrome App → 系統預設瀏覽器 → Swift 視窗
     try {
-      final r = Process.runSync('open', ['-na', 'Google Chrome', '--args', '--app=$url']);
+      final r = Process.runSync('open', [
+        '-na',
+        'Google Chrome',
+        '--args',
+        '--app=$url',
+      ]);
       if (r.exitCode == 0) return;
     } catch (_) {}
     try {
@@ -5919,12 +7175,15 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
   /// 退路是使用者手動重開，不炸）。
   void _navigateGalaxyWindow(String url) {
     try {
-      Process.runSync('osascript', ['-e', '''
+      Process.runSync('osascript', [
+        '-e',
+        '''
         tell application "Google Chrome"
           set w to first window whose title contains "大腦圖譜"
           set URL of active tab of w to "$url"
         end tell
-      ''']);
+      ''',
+      ]);
     } catch (e) {
       debugPrint('[RC3] 星系視窗 navigate 失敗（不阻塞跳轉）: $e');
     }
@@ -5951,20 +7210,24 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             end tell
           end if
           return "none"
-        ''']);
+        ''',
+        ]);
         if (check.exitCode == 0 && check.stdout.toString().trim() == 'found') {
           // activate：App 帶到前景+該視窗循環到最前
           // [v266 Blue 修正令] ①activate 只帶 App 前景——會推「別的網頁視窗」
           // 上來；正解：先把星系視窗 set index to 1（成為 App 最前視窗）
           // 再 activate。②最小化叫不出來——set minimized to false 先還原。
-          Process.runSync('osascript', ['-e', '''
+          Process.runSync('osascript', [
+            '-e',
+            '''
             tell application "$a"
               set w to first window whose title contains "大腦圖譜"
               set minimized of w to false
               set index of w to 1
               activate
             end tell
-          ''']);
+          ''',
+          ]);
           debugPrint('[v266] 既有星系視窗已還原+浮頂 ($a)');
           return true;
         }
@@ -5973,7 +7236,6 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     return false;
   }
 
-
   // ── 檔案 Tab（Sprint 16 預留）─────────────────────
 
   Widget _buildViewToggle() {
@@ -5981,19 +7243,22 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       decoration: BoxDecoration(
         color: BridgeDSColors.of(context).surface,
         borderRadius: BorderRadius.circular(BridgeDS.roundStandard),
-        border: Border.all(color: BridgeDSColors.of(context).borderSubtle, width: 1),
+        border: Border.all(
+          color: BridgeDSColors.of(context).borderSubtle,
+          width: 1,
+        ),
       ),
       padding: const EdgeInsets.all(3),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-        ],
-      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: []),
     );
   }
 
   Widget _toggleButton(
-      IconData icon, String label, bool active, VoidCallback onTap) {
+    IconData icon,
+    String label,
+    bool active,
+    VoidCallback onTap,
+  ) {
     return GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
@@ -6005,20 +7270,35 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
               : Colors.transparent,
           borderRadius: BorderRadius.circular(BridgeDS.roundSubtle),
           border: active
-              ? Border.all(color: BridgeDSColors.of(context).accentPurple.withValues(alpha: 0.5), width: 1)
+              ? Border.all(
+                  color: BridgeDSColors.of(
+                    context,
+                  ).accentPurple.withValues(alpha: 0.5),
+                  width: 1,
+                )
               : Border.all(color: Colors.transparent, width: 1),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon,
-                size: 14,
-                color: active ? BridgeDSColors.of(context).accentPurple : BridgeDSColors.of(context).textMuted),
+            Icon(
+              icon,
+              size: 14,
+              color: active
+                  ? BridgeDSColors.of(context).accentPurple
+                  : BridgeDSColors.of(context).textMuted,
+            ),
             SizedBox(width: BridgeDS.spaceSM),
             Text(
               label,
-              style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: active ? BridgeDSColors.of(context).textPrimary : BridgeDSColors.of(context).textMuted,
-                fontWeight: active ? FontWeight.w600 : FontWeight.w400,),
+              style: TierStyle.of(context, Tier.cardBody)
+                  .toTextStyle()
+                  .copyWith(
+                    color: active
+                        ? BridgeDSColors.of(context).textPrimary
+                        : BridgeDSColors.of(context).textMuted,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                  ),
             ),
           ],
         ),
@@ -6072,10 +7352,19 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             children: [
               Row(
                 children: [
-                  Icon(Icons.computer,
-                      color: BridgeDSColors.of(context).accentBlue, size: 16),
+                  Icon(
+                    Icons.computer,
+                    color: BridgeDSColors.of(context).accentBlue,
+                    size: 16,
+                  ),
                   SizedBox(width: 8),
-                  SelectableText('系統資訊', style: TierStyle.of(context, Tier.cardHeroTitle).toTextStyle()),
+                  SelectableText(
+                    '系統資訊',
+                    style: TierStyle.of(
+                      context,
+                      Tier.cardHeroTitle,
+                    ).toTextStyle(),
+                  ),
                 ],
               ),
               SizedBox(height: BridgeDS.spaceMD),
@@ -6140,11 +7429,19 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         children: [
           Row(
             children: [
-              Icon(Icons.qr_code, color: BridgeDSColors.of(context).accentBlue, size: 16),
+              Icon(
+                Icons.qr_code,
+                color: BridgeDSColors.of(context).accentBlue,
+                size: 16,
+              ),
               const SizedBox(width: 8),
-              SelectableText('配對碼', style: TierStyle.of(context, Tier.appHeadline).toTextStyle().copyWith(
-                fontSize: 24,
-              )),
+              SelectableText(
+                '配對碼',
+                style: TierStyle.of(
+                  context,
+                  Tier.appHeadline,
+                ).toTextStyle().copyWith(fontSize: 24),
+              ),
               const Spacer(),
               BridgeStatusTag(
                 label: _pairingCode.isNotEmpty ? '就緒' : '產生中',
@@ -6210,9 +7507,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                     // [S4 2026-11-09 Blue 抓包] 深色模式 QR 看不清——
                     // 強制白底黑碼（掃碼器對比度保證，不隨主題漂）
                     backgroundColor: Colors.white,
-                    eyeStyle: const QrEyeStyle(
-                      color: Colors.black,
-                    ),
+                    eyeStyle: const QrEyeStyle(color: Colors.black),
                     dataModuleStyle: const QrDataModuleStyle(
                       color: Colors.black,
                     ),
@@ -6265,17 +7560,18 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             children: [
               Row(
                 children: [
-                  Icon(Icons.phone_iphone,
-                      size: 16,
-                      color: _mobileConnected ? ds.accentGreen : ds.textTertiary),
+                  Icon(
+                    Icons.phone_iphone,
+                    size: 16,
+                    color: _mobileConnected ? ds.accentGreen : ds.textTertiary,
+                  ),
                   const SizedBox(width: 8),
                   SelectableText(
-                    bindings.isEmpty
-                        ? '尚無已綁定手機'
-                        : '已綁定 ${bindings.length} 支手機',
-                    style: TierStyle.of(context, Tier.cardTitle)
-                        .toTextStyle()
-                        .copyWith(color: ds.textPrimary),
+                    bindings.isEmpty ? '尚無已綁定手機' : '已綁定 ${bindings.length} 支手機',
+                    style: TierStyle.of(
+                      context,
+                      Tier.cardTitle,
+                    ).toTextStyle().copyWith(color: ds.textPrimary),
                   ),
                   const Spacer(),
                   if (bindings.isNotEmpty)
@@ -6303,7 +7599,11 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                     padding: const EdgeInsets.only(bottom: 6),
                     child: Row(
                       children: [
-                        Icon(Icons.smartphone, size: 14, color: ds.textTertiary),
+                        Icon(
+                          Icons.smartphone,
+                          size: 14,
+                          color: ds.textTertiary,
+                        ),
                         const SizedBox(width: 6),
                         Expanded(
                           child: SelectableText(
@@ -6349,11 +7649,15 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         children: [
           Row(
             children: [
-              Icon(Icons.palette_outlined,
-                  color: ds.accentBlue, size: 16),
+              Icon(Icons.palette_outlined, color: ds.accentBlue, size: 16),
               SizedBox(width: 8),
-              SelectableText('主題包',
-                  style: TierStyle.of(context, Tier.cardHeroTitle).toTextStyle().copyWith(color: ds.textPrimary)),
+              SelectableText(
+                '主題包',
+                style: TierStyle.of(
+                  context,
+                  Tier.cardHeroTitle,
+                ).toTextStyle().copyWith(color: ds.textPrimary),
+              ),
             ],
           ),
           SizedBox(height: BridgeDS.spaceMD),
@@ -6394,11 +7698,19 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         children: [
           Row(
             children: [
-              Icon(Icons.router, color: BridgeDSColors.of(context).accentGreen, size: 16),
+              Icon(
+                Icons.router,
+                color: BridgeDSColors.of(context).accentGreen,
+                size: 16,
+              ),
               const SizedBox(width: 8),
-              SelectableText('本機 Gateway', style: TierStyle.of(context, Tier.appHeadline).toTextStyle().copyWith(
-                fontSize: 24,
-              )),
+              SelectableText(
+                '本機 Gateway',
+                style: TierStyle.of(
+                  context,
+                  Tier.appHeadline,
+                ).toTextStyle().copyWith(fontSize: 24),
+              ),
               const Spacer(),
               BridgeStatusTag(
                 label: _gatewayRunning ? '運行中' : '已停止',
@@ -6409,10 +7721,12 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             ],
           ),
           const SizedBox(height: BridgeDS.spaceMD),
-          _infoRow('端點',
-              _gatewayPort != null
-                  ? 'ws://127.0.0.1:$_gatewayPort/bridge'
-                  : 'ws://127.0.0.1:8790/bridge（待啟動）'),
+          _infoRow(
+            '端點',
+            _gatewayPort != null
+                ? 'ws://127.0.0.1:$_gatewayPort/bridge'
+                : 'ws://127.0.0.1:8790/bridge（待啟動）',
+          ),
           _infoRow('Port', _gatewayPort?.toString() ?? '—'),
           _infoRow('協議', 'WebSocket (dart:io HttpServer)'),
         ],
@@ -6427,12 +7741,19 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         children: [
           Row(
             children: [
-              Icon(Icons.phone_android,
-                  color: BridgeDSColors.of(context).accentBlue, size: 16),
+              Icon(
+                Icons.phone_android,
+                color: BridgeDSColors.of(context).accentBlue,
+                size: 16,
+              ),
               const SizedBox(width: 8),
-              SelectableText('手機連線', style: TierStyle.of(context, Tier.appHeadline).toTextStyle().copyWith(
-                fontSize: 24,
-              )),
+              SelectableText(
+                '手機連線',
+                style: TierStyle.of(
+                  context,
+                  Tier.appHeadline,
+                ).toTextStyle().copyWith(fontSize: 24),
+              ),
               const Spacer(),
               BridgeStatusTag(
                 label: _mobileConnected ? '已連線' : '等待中',
@@ -6443,8 +7764,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             ],
           ),
           SizedBox(height: BridgeDS.spaceMD),
-          _infoRow('狀態',
-              _mobileConnected ? '手機已連接' : '尚未有手機連線'),
+          _infoRow('狀態', _mobileConnected ? '手機已連接' : '尚未有手機連線'),
           _infoRow('連線次數', '$_connectCount'),
         ],
       ),
@@ -6460,14 +7780,20 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         children: [
           SizedBox(
             width: 72,
-            child: SelectableText(label, style: BridgeDSColors.of(context).caption.copyWith(
-              color: BridgeDSColors.of(context).textMuted,
-            )),
+            child: SelectableText(
+              label,
+              style: BridgeDSColors.of(
+                context,
+              ).caption.copyWith(color: BridgeDSColors.of(context).textMuted),
+            ),
           ),
           Expanded(
-            child: SelectableText(value, style: BridgeDSColors.of(context).code.copyWith(
-              color: BridgeDSColors.of(context).textSecondary,
-            )),
+            child: SelectableText(
+              value,
+              style: BridgeDSColors.of(
+                context,
+              ).code.copyWith(color: BridgeDSColors.of(context).textSecondary),
+            ),
           ),
         ],
       ),
@@ -6483,7 +7809,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       children: [
         Row(
           children: [
-            SelectableText('訊息記錄', style: TierStyle.of(context, Tier.appHeadline).toTextStyle()),
+            SelectableText(
+              '訊息記錄',
+              style: TierStyle.of(context, Tier.appHeadline).toTextStyle(),
+            ),
             Spacer(),
             if (_log.isNotEmpty)
               BridgePillButton(
@@ -6500,24 +7829,36 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           decoration: BoxDecoration(
             color: BridgeDSColors.of(context).surface,
             borderRadius: BorderRadius.circular(BridgeDS.roundComfortable),
-            border: Border.all(color: BridgeDSColors.of(context).borderSubtle, width: 1),
+            border: Border.all(
+              color: BridgeDSColors.of(context).borderSubtle,
+              width: 1,
+            ),
           ),
           child: _log.isEmpty
               ? Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.inbox,
-                        color: BridgeDSColors.of(context).textQuaternary, size: 40),
+                      Icon(
+                        Icons.inbox,
+                        color: BridgeDSColors.of(context).textQuaternary,
+                        size: 40,
+                      ),
                       SizedBox(height: 8),
-                      SelectableText('尚無訊息',
+                      SelectableText(
+                        '尚無訊息',
                         style: BridgeDSColors.of(context).body.copyWith(
                           color: BridgeDSColors.of(context).textMuted,
-                          fontWeight: FontWeight.w400)),
+                          fontWeight: FontWeight.w400,
+                        ),
+                      ),
                       SizedBox(height: 8),
-                      SelectableText('手機連線後，請求會顯示在這裡',
+                      SelectableText(
+                        '手機連線後，請求會顯示在這裡',
                         style: BridgeDSColors.of(context).caption.copyWith(
-                          color: BridgeDSColors.of(context).textQuaternary)),
+                          color: BridgeDSColors.of(context).textQuaternary,
+                        ),
+                      ),
                     ],
                   ),
                 )
@@ -6608,7 +7949,13 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
                     padding: const EdgeInsets.only(bottom: 0),
                     child: Row(
                       children: [
-                        SelectableText(room.icon, style: TierStyle.of(context, Tier.cardBody).toTextStyle()),
+                        SelectableText(
+                          room.icon,
+                          style: TierStyle.of(
+                            context,
+                            Tier.cardBody,
+                          ).toTextStyle(),
+                        ),
                         SizedBox(width: 8),
                         SelectableText(
                           room.displayName,
@@ -6645,7 +7992,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SelectableText(title, style: BridgeDSColors.of(context).labelMono.copyWith(fontSize: 14)),
+          SelectableText(
+            title,
+            style: BridgeDSColors.of(context).labelMono.copyWith(fontSize: 14),
+          ),
           SizedBox(height: BridgeDS.spaceSM),
           ...children,
         ],
@@ -6746,16 +8096,23 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           },
           child: Tooltip(
             message: svc.idleUnloadEnabled
-                ? (on ? '本地模型運行中——點擊休眠（釋放 ~6GB）；右鍵設定自動卸載' : '本地模型已休眠——點擊啟動；右鍵設定自動卸載')
-                : (on ? '本地模型運行中（自動卸載已停用）——點擊休眠；右鍵可開啟自動卸載' : '本地模型已休眠——點擊啟動；右鍵可開啟自動卸載'),
+                ? (on
+                      ? '本地模型運行中——點擊休眠（釋放 ~6GB）；右鍵設定自動卸載'
+                      : '本地模型已休眠——點擊啟動；右鍵設定自動卸載')
+                : (on
+                      ? '本地模型運行中（自動卸載已停用）——點擊休眠；右鍵可開啟自動卸載'
+                      : '本地模型已休眠——點擊啟動；右鍵可開啟自動卸載'),
             child: BridgeChip(
               // [小葵 2026-10-31 Blue 報案] 休眠不改文字長度——
               // 「本地模型 · 休眠」會讓右群組變寬 → 視窗撐大前的空檔
               // 頂列爆版出黑黃條。休眠狀態改由圖示（月亮）表達，
               // label 固定「本地模型」＝右群組寬度恆定不爆版。
-              label: '本地模型',
+                            deepGlass: true, // [Blue 12-12 令] 深玻璃底色＋hover紫框
+label: '本地模型',
               icon: on
-                  ? (svc.idleUnloadEnabled ? Icons.psychology : Icons.psychology_alt)
+                  ? (svc.idleUnloadEnabled
+                        ? Icons.psychology
+                        : Icons.psychology_alt)
                   : Icons.bedtime_outlined,
               active: on,
               onTap: () {
@@ -6774,6 +8131,58 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     );
   }
 
+  Widget _buildInsetStatusBar() {
+    // [Blue 12-12 廿二刷令] 狀態列等比放大：原小字版自然寬 < 卡群寬，
+    // 改用 LayoutBuilder 量出「卡群最外緣」寬（左欄寬 − 與牆的 24 縫），
+    // FittedBox(fitWidth) 把整行等比（橫縱同係數）放大到剛好對齊外緣。
+    // 其他頁面維持原全寬狀態列。
+    final ds = BridgeDSColors.of(context);
+    return LayoutBuilder(
+      builder: (context, c) {
+        final cardGroupW =
+            (c.maxWidth.isFinite ? c.maxWidth : 484.0) - 24; // 左欄含 24 牆縫
+        return SizedBox(
+          width: cardGroupW,
+          child: FittedBox(
+            fit: BoxFit.fitWidth,
+            alignment: Alignment.centerLeft,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                BridgeStatusDot(active: _gatewayRunning, size: 6),
+                const SizedBox(width: 8),
+                SelectableText(
+                  _gatewayRunning ? 'GATEWAY RUNNING' : 'GATEWAY STOPPED',
+                  style: ds.labelMono.copyWith(
+                    fontSize: 11,
+                    color: _gatewayRunning ? ds.accentGreen : ds.textMuted,
+                  ),
+                ),
+                const SizedBox(width: 16),
+                if (_pairingCode.isNotEmpty)
+                  SelectableText(
+                    _pairingCode,
+                    style: ds.labelMono.copyWith(
+                      fontSize: 11,
+                      color: ds.textMuted,
+                    ),
+                  ),
+                const SizedBox(width: 40),
+                SelectableText(
+                  '${Platform.operatingSystem} · ${DateTime.now().year}',
+                  style: ds.labelMono.copyWith(
+                    fontSize: 11,
+                    color: ds.textQuaternary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildStatusBar() {
     return Container(
       height: BridgeDS.statusBarHeight,
@@ -6781,7 +8190,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       decoration: BoxDecoration(
         color: BridgeDSColors.of(context).canvas,
         border: Border(
-          top: BorderSide(color: BridgeDSColors.of(context).borderSubtle, width: 1),
+          top: BorderSide(
+            color: BridgeDSColors.of(context).borderSubtle,
+            width: 1,
+          ),
         ),
       ),
       child: Row(
@@ -6926,16 +8338,21 @@ class _LogTileState extends State<_LogTile>
           ),
           child: Row(
             children: [
-              SelectableText(timeStr, style: BridgeDSColors.of(context).code.copyWith(
-                fontSize: 14,
-                color: BridgeDSColors.of(context).textMuted,
-              )),
+              SelectableText(
+                timeStr,
+                style: BridgeDSColors.of(context).code.copyWith(
+                  fontSize: 14,
+                  color: BridgeDSColors.of(context).textMuted,
+                ),
+              ),
               const SizedBox(width: 8),
               Expanded(
-                child: SelectableText(entry.message, style: BridgeDSColors.of(context).code.copyWith(
-                  fontSize: 14,
-                  color: baseColor,
-                )),
+                child: SelectableText(
+                  entry.message,
+                  style: BridgeDSColors.of(
+                    context,
+                  ).code.copyWith(fontSize: 14, color: baseColor),
+                ),
               ),
             ],
           ),
@@ -7002,7 +8419,9 @@ class _ActiveGlowItemState extends State<_ActiveGlowItem>
             borderRadius: BorderRadius.circular(BridgeDS.roundStandard),
             boxShadow: [
               BoxShadow(
-                color: BridgeDSColors.of(context).accentBlue.withValues(alpha: glowAlpha),
+                color: BridgeDSColors.of(
+                  context,
+                ).accentBlue.withValues(alpha: glowAlpha),
                 blurRadius: 8,
                 spreadRadius: 0,
               ),
@@ -7103,7 +8522,9 @@ class _DesktopMcpCanvasExecutor implements McpCanvasExecutor {
   // [教練 Agent 2026-08-16 使用者要求 3] 畫布操盤——改既有節點參數
   @override
   Future<Map<String, dynamic>> updateNodeParams(
-      String nodeId, Map<String, dynamic> params) async {
+    String nodeId,
+    Map<String, dynamic> params,
+  ) async {
     if (mcp.onSetNodeParams == null) throw Exception('onSetNodeParams 未接線');
     return await mcp.onSetNodeParams!(nodeId, params);
   }
@@ -7189,7 +8610,11 @@ class _DesktopMcpCanvasExecutor implements McpCanvasExecutor {
 
   @override
   Future<void> connect(
-      String fromNodeId, String fromPort, String toNodeId, String toPort) async {
+    String fromNodeId,
+    String fromPort,
+    String toNodeId,
+    String toPort,
+  ) async {
     if (mcp.onConnect != null) {
       await mcp.onConnect!(fromNodeId, fromPort, toNodeId, toPort);
     }
@@ -7230,6 +8655,193 @@ class _DesktopMcpCanvasExecutor implements McpCanvasExecutor {
     reg.onLoadCanvas?.call(canvasId);
   }
 
+  /// [刀二 畫布開案紀律 2026-11-30 Blue 令] canvas_create——走
+  /// CanvasStore.create 正宮路徑（同 bridge_mcp_server._handleCreateCanvas：
+  /// create 落 canvases.json → onReloadCanvases 刷新清單 → onLoadCanvas 切前景），
+  /// 零平行系統（器官兩層令：工具登記，非新畫布系統）。
+  /// [刀一 案卷編號制] 自動鑄 projects 表案卷（CASE-MMDD-slug）＋對話反向掛鉤。
+  @override
+  Future<Map<String, dynamic>> createCanvas(String title) async {
+    final bundleId = _bundleIdForCanvasTitle(title);
+    // 從對話發起的開案：來源對話 id（反向掛掛鉤對象）——Quick Assistant
+    // 全域共享 ChatController（桌面面板/畫布面板都登記在這條 static 通道）
+    final sourceConvId =
+        BridgeDesktopScreen.activeChatController.value?.currentConversation?.id;
+
+    // 1. 畫布本體——CanvasStore.create（同步寫 canvases.json，根治空陣列病）
+    final canvas = await CanvasStore.create(title: title);
+
+    // 2. 刀一：project 註冊（projects 表 bundle id）＋對話反向掛鉤
+    //   （來源對話補 canvasId／或新建綁定對話）。失敗不擋開畫布，誠實附註。
+    final reg_ = await _registerCanvasProject(
+      canvas: canvas,
+      title: title,
+      bundleId: bundleId,
+      sourceConversationId: sourceConvId,
+    );
+
+    // 3. 前景切換（同 create_canvas REST 端點路徑；reg.onLoadCanvas 會同步
+    //    _activeCanvasId）＋記憶體清單刷新
+    await mcp.onReloadCanvases?.call(canvas.id);
+    reg.onLoadCanvas?.call(canvas.id);
+    return {
+      'canvasId': canvas.id,
+      'title': reg_['title'] ?? title,
+      'caseId': reg_['caseId'],
+      'conversationId': reg_['conversationId'],
+      if (reg_['note'] != null) 'note': reg_['note'],
+    };
+  }
+
+  /// [刀二] canvas_save——當前畫布存檔：
+  /// ① controller flush 未落盤節點（500ms timer 的錢先結清）
+  /// ② canvases.json 註冊（未註冊畫布補登記，同步把節點 canvas_id 歸位）
+  @override
+  Future<Map<String, dynamic>> saveCanvas() async {
+    final ctrl = reg.controller;
+    if (ctrl == null) throw Exception('Canvas not ready——畫布未開啟，無法存檔');
+    await ctrl.flushPendingPersist();
+
+    final canvasId = ctrl.canvasId ?? activeCanvasIdGetter?.call();
+    if (canvasId != null && canvasId.isNotEmpty) {
+      final existing = await CanvasStore.getById(canvasId);
+      if (existing != null) {
+        await CanvasStore.save(existing.copyWith(updatedAt: DateTime.now()));
+        return {'canvasId': canvasId, 'title': existing.title};
+      }
+      // 未註冊畫布（default 病）：建元資料＋把節點 canvas_id 歸位到新 id
+      final canvas = await CanvasStore.create(title: '未命名畫布');
+      await _rehomeNodes(canvasId, canvas.id, ctrl);
+      reg.onLoadCanvas?.call(canvas.id);
+      return {
+        'canvasId': canvas.id,
+        'title': canvas.title,
+        'note': '原畫布 $canvasId 未註冊，已補登記為 ${canvas.id}',
+      };
+    }
+
+    // 無當前 id（理論上路徑②前已切換）——以現有狀態建檔
+    final canvas = await CanvasStore.create(title: '未命名畫布');
+    await _rehomeNodes('default', canvas.id, ctrl);
+    reg.onLoadCanvas?.call(canvas.id);
+    return {'canvasId': canvas.id, 'title': canvas.title};
+  }
+
+  /// 把畫布上所有節點的 canvas_id 改寫到 newId（同 workspace._onSave 節點
+  /// canvasId 同步邏輯——loadCanvasById 靠 canvas_id 找節點，不改寫=切頁清空）
+  Future<void> _rehomeNodes(String oldId, String newId, dynamic ctrl) async {
+    try {
+      final graph = EntityGraphService.withSqliteCanvasStore(
+        memoryStore: MemoryStore(),
+        doorStore: ProjectDoorStore(),
+        assetStore: DigitalAssetRegistryStore(),
+      );
+      for (final node in (ctrl.state.nodes as Map).values) {
+        final props = node.entity.canvasProps;
+        if (props != null && props.canvasId != newId) {
+          await graph.setCanvasProps(node.id, props.copyWith(canvasId: newId));
+        }
+      }
+    } catch (e) {
+      debugPrint('[刀二] _rehomeNodes 失敗（不擋存檔）: $e');
+    }
+  }
+
+  // ── 刀一：案卷編號制（Bundle ID）────────────────────────
+  // 規則：畫布標題含案卷碼（CASE-MMDD-slug）→ 直接採用為 bundle id；
+  // 否則開案自動補一個（標題加後綴）。projects 表 schema 不擴欄
+  // （器官兩層令：bundle id 走 id 主鍵＋tags，非新器官）。
+
+  /// 從標題抽取案卷碼（共用 mcp_canvas_tools.extractCanvasCaseId——單一真相源）
+  String? _bundleIdForCanvasTitle(String title) => extractCanvasCaseId(title);
+
+  /// 生成新案卷 id（共用 mcp_canvas_tools.makeCanvasCaseId——單一真相源）
+  static String makeBundleId(String title, {DateTime? now}) =>
+      makeCanvasCaseId(title, now: now);
+
+  /// canvas_create 的 project 註冊＋對話反向掛鉤（刀一最小閉環）。
+  /// 回傳 {caseId, conversationId, title, note?}。失敗不擋開畫布——
+  /// 失敗原因寫進 note（假成功違反行為憲法）。
+  ///
+  /// 工作流/任務綁定（task_asset_links 已有表）本次留欄位設計不接線——
+  /// scope 保守：canvas_create→project 註冊→conversation 反向掛鉤最小閉環。
+  Future<Map<String, dynamic>> _registerCanvasProject({
+    required CanvasMetadata canvas,
+    required String title,
+    String? bundleId,
+    String? sourceConversationId,
+  }) async {
+    String? caseId;
+    String? convId;
+    String? note;
+    try {
+      // 1. 鑄 case id（標題沒帶→自動補，並把案名同步進畫布標題讓 UI 可見）
+      caseId = bundleId ?? makeBundleId(title);
+      await _registerProjectRow(caseId, title);
+      if (bundleId == null) {
+        await CanvasStore.save(
+          canvas.copyWith(title: '$title（$caseId）', updatedAt: DateTime.now()),
+        );
+      }
+
+      // 2. 對話反向掛鉤
+      if (sourceConversationId != null && sourceConversationId.isNotEmpty) {
+        // 從對話發起：來源對話補 canvasId（已有 canvasId 不搶——改新建綁定對話）
+        final convs = await ConversationStore.getAll();
+        final src = convs
+            .where((c) => c.id == sourceConversationId)
+            .firstOrNull;
+        if (src != null && (src.canvasId == null || src.canvasId!.isEmpty)) {
+          await ConversationStore.save(src.copyWith(canvasId: canvas.id));
+          convId = src.id;
+        }
+      }
+      if (convId == null) {
+        // 新建綁定對話（projectCanvas 型，canvasId 直掛）——畫布對話框的容器
+        final conv = Conversation.createProjectCanvas(
+          canvasId: canvas.id,
+          title: title,
+        );
+        await ConversationStore.save(conv);
+        convId = conv.id;
+      }
+
+      // 3. 畫布 ↔ 對話 掛鉤收尾（caseId 真相源＝projects 表主鍵，
+      //    CanvasMetadata 無 tags 欄、不擴模型欄位——器官兩層令）
+      await CanvasStore.save(canvas.copyWith(conversationId: convId));
+    } catch (e) {
+      debugPrint('[刀一] _registerCanvasProject 失敗: $e');
+      note = '案卷註冊失敗（$e）——畫布已開但 projects/對話掛鉤未完成';
+    }
+    return {
+      'caseId': caseId,
+      'conversationId': convId,
+      'title': title,
+      if (note != null) 'note': note,
+    };
+  }
+
+  /// projects 表 UPSERT（bundle id 作主鍵；org 兩層令：既有表，非新器官）
+  Future<void> _registerProjectRow(String caseId, String title) async {
+    await BrainDatabase.instance.initialize(); // 冪等——未起動才真開庫
+    final db = BrainDatabase.instance.db;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    db.execute(
+      'INSERT INTO projects (id, name, description, status, tags, created_at, updated_at) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?) '
+      'ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at',
+      [
+        caseId,
+        title,
+        'canvas_create 自動案卷（刀一案卷編號制）',
+        'active',
+        jsonEncode(['canvas-case']),
+        now,
+        now,
+      ],
+    );
+  }
+
   /// 將字串轉為 WorkflowNodeType
   WorkflowNodeType _parseWorkflowNodeType(String type) {
     return WorkflowNodeType.values.firstWhere(
@@ -7247,6 +8859,9 @@ class _HomeTile {
   final String subtitle;
   final VoidCallback? onTap;
   final bool isPrimary; // [改善3] 主操作卡片標記
+  /// 四角各自覆寫（null＝BridgeCard 預設）。
+  /// [Blue 12-12 十九刷令] 召喚夥伴右上角 42。
+  final BorderRadius? borderRadius;
 
   const _HomeTile({
     required this.icon,
@@ -7255,6 +8870,7 @@ class _HomeTile {
     required this.subtitle,
     required this.onTap,
     this.isPrimary = false,
+    this.borderRadius,
   });
 
   /// 佔位格子（未來功能，不可點擊）
@@ -7262,9 +8878,10 @@ class _HomeTile {
     required this.icon,
     required this.title,
     required this.subtitle,
-  })  : iconColor = Colors.transparent,
-        onTap = null,
-        isPrimary = false;
+  }) : iconColor = Colors.transparent,
+       onTap = null,
+       isPrimary = false,
+       borderRadius = null;
 }
 
 /// ═══════════════════════════════════════════════════
@@ -7284,7 +8901,14 @@ class _DesktopUiActionExecutor implements UiActionExecutor {
 
     if (_screen._isHomepage) {
       page = 'home';
-      tappable = ['召喚夥伴', '夥伴館', '對話', '畫布', '大腦', '系統']; // 大腦=開網頁版視窗（v262 保留導航名）
+      tappable = [
+        '召喚夥伴',
+        '夥伴館',
+        '對話',
+        '畫布',
+        '大腦',
+        '系統',
+      ]; // 大腦=開網頁版視窗（v262 保留導航名）
       pageSummary = '首頁 — 歡迎畫面';
     } else if (_screen._isCompanionHall) {
       page = 'companion_hall';
@@ -7431,10 +9055,7 @@ class _DesktopUiActionExecutor implements UiActionExecutor {
         details = '頁面: $page — 使用 ui_get_state 查看可點擊元素';
     }
 
-    return {
-      'page': page,
-      'details': details,
-    };
+    return {'page': page, 'details': details};
   }
 
   @override
@@ -7655,10 +9276,13 @@ class _CapabilityCardState extends State<_CapabilityCard> {
                 children: [
                   Icon(Icons.star_outline, size: 14, color: ds.accentYellow),
                   const SizedBox(width: 6),
-                  Text('預設服務',
-                      style: TierStyle.of(context, Tier.cardCaption)
-                          .toTextStyle()
-                          .copyWith(color: ds.textSecondary)),
+                  Text(
+                    '預設服務',
+                    style: TierStyle.of(
+                      context,
+                      Tier.cardCaption,
+                    ).toTextStyle().copyWith(color: ds.textSecondary),
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: DropdownButton<String>(
@@ -7668,14 +9292,20 @@ class _CapabilityCardState extends State<_CapabilityCard> {
                           : '',
                       items: [
                         const DropdownMenuItem(
-                            value: '',
-                            child: Text('自動（第一個可用）',
-                                style: TextStyle(fontSize: 13))),
+                          value: '',
+                          child: Text(
+                            '自動（第一個可用）',
+                            style: TextStyle(fontSize: 13),
+                          ),
+                        ),
                         for (final s in activated)
                           DropdownMenuItem(
-                              value: s.id,
-                              child: Text('${s.providerName}・${s.serviceName}',
-                                  style: const TextStyle(fontSize: 13))),
+                            value: s.id,
+                            child: Text(
+                              '${s.providerName}・${s.serviceName}',
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                          ),
                       ],
                       onChanged: (v) async {
                         await StorageService.saveRoleProvider(capKey, v ?? '');
@@ -7699,12 +9329,15 @@ class _CapabilityCardState extends State<_CapabilityCard> {
   }
 
   Future<void> _check() async {
-    final activated = await ServiceRegistry.instance.activatedServicesFor(widget.group.capability);
-    if (mounted) setState(() {
-      _count = activated.length;
-      _activated = activated.isNotEmpty;
-      _checking = false;
-    });
+    final activated = await ServiceRegistry.instance.activatedServicesFor(
+      widget.group.capability,
+    );
+    if (mounted)
+      setState(() {
+        _count = activated.length;
+        _activated = activated.isNotEmpty;
+        _checking = false;
+      });
   }
 
   @override
@@ -7728,26 +9361,52 @@ class _CapabilityCardState extends State<_CapabilityCard> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(cap.displayName, style: TierStyle.of(context, Tier.cardHeroTitle).toTextStyle()),
-                        Text(cap.description, style: ds.caption.copyWith(color: ds.textTertiary)),
+                        Text(
+                          cap.displayName,
+                          style: TierStyle.of(
+                            context,
+                            Tier.cardHeroTitle,
+                          ).toTextStyle(),
+                        ),
+                        Text(
+                          cap.description,
+                          style: ds.caption.copyWith(color: ds.textTertiary),
+                        ),
                       ],
                     ),
                   ),
                   if (_checking)
-                    const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2))
+                    const SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
                   else
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
                       decoration: BoxDecoration(
-                        color: _activated ? ds.accentGreen.withValues(alpha: 0.12) : ds.textMuted.withValues(alpha: 0.12),
+                        color: _activated
+                            ? ds.accentGreen.withValues(alpha: 0.12)
+                            : ds.textMuted.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: Text(
                         _activated ? '$_count 開通' : '未開通',
-                        style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: _activated ? ds.accentGreen : ds.textMuted, fontWeight: FontWeight.w500),
+                        style: TierStyle.of(context, Tier.cardBody)
+                            .toTextStyle()
+                            .copyWith(
+                              color: _activated ? ds.accentGreen : ds.textMuted,
+                              fontWeight: FontWeight.w500,
+                            ),
                       ),
                     ),
-                  Icon(_expanded ? Icons.expand_less : Icons.expand_more, color: ds.textTertiary),
+                  Icon(
+                    _expanded ? Icons.expand_less : Icons.expand_more,
+                    color: ds.textTertiary,
+                  ),
                 ],
               ),
             ),
@@ -7757,7 +9416,9 @@ class _CapabilityCardState extends State<_CapabilityCard> {
               // （bridge_desktop 版 _CapabilityCard），上一刀只加在
               // capability_center 版。兩份都要有。
               _buildDefaultPicker(cap),
-              ...widget.group.services.map((s) => _ServiceTile(service: s, onChanged: _check)),
+              ...widget.group.services.map(
+                (s) => _ServiceTile(service: s, onChanged: _check),
+              ),
             ],
           ],
         ),
@@ -7817,22 +9478,37 @@ class _ServiceTileState extends State<_ServiceTile> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('${s.providerName} · ${s.serviceName}', style: ds.body.copyWith(fontSize: 14)),
+                Text(
+                  '${s.providerName} · ${s.serviceName}',
+                  style: ds.body.copyWith(fontSize: 14),
+                ),
                 if (s.note != null)
-                  Text(s.note!, style: ds.small.copyWith(color: ds.textTertiary)),
+                  Text(
+                    s.note!,
+                    style: ds.small.copyWith(color: ds.textTertiary),
+                  ),
               ],
             ),
           ),
           if (_hasKey && s.keyRequirement.type != KeyType.none)
             TextButton(
               onPressed: () => _showKeyDialog(context),
-              child: Text('管理', style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: ds.textSecondary)),
+              child: Text(
+                '管理',
+                style: TierStyle.of(
+                  context,
+                  Tier.cardBody,
+                ).toTextStyle().copyWith(color: ds.textSecondary),
+              ),
             )
           else if (s.keyRequirement.type != KeyType.none)
             FilledButton.tonal(
               onPressed: () => _showKeyDialog(context),
               style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 4,
+                ),
                 textStyle: TierStyle.of(context, Tier.cardBody).toTextStyle(),
               ),
               child: Text('設定 ${s.keyRequirement.label}'),
@@ -7935,18 +9611,23 @@ class _TrashDialogState extends State<_TrashDialog> {
       backgroundColor: BridgeDSColors.of(context).surfaceElevated,
       title: Row(
         children: [
-          Icon(Icons.delete_outline, size: 20,
-              color: BridgeDSColors.of(context).textPrimary),
+          Icon(
+            Icons.delete_outline,
+            size: 20,
+            color: BridgeDSColors.of(context).textPrimary,
+          ),
           const SizedBox(width: 8),
-          Text('回收桶',
-              style: TierStyle.of(context, Tier.dialogTitle)
-                  .toTextStyle()
-                  .copyWith(
-                      color: BridgeDSColors.of(context).textPrimary)),
+          Text(
+            '回收桶',
+            style: TierStyle.of(context, Tier.dialogTitle)
+                .toTextStyle()
+                .copyWith(color: BridgeDSColors.of(context).textPrimary),
+          ),
           const Spacer(),
-          Text('${_trash.length} 個對話',
-              style: TierStyle.of(context, Tier.listItemMeta)
-                  .toTextStyle()),
+          Text(
+            '${_trash.length} 個對話',
+            style: TierStyle.of(context, Tier.listItemMeta).toTextStyle(),
+          ),
         ],
       ),
       content: SizedBox(
@@ -7974,16 +9655,18 @@ class _TrashDialogState extends State<_TrashDialog> {
                       // 日期標題——層級低於列表項（list.item.meta 12/mono）
                       Padding(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 6),
+                          horizontal: 8,
+                          vertical: 6,
+                        ),
                         child: Text(
                           day,
-                          style: TierStyle.of(context, Tier.listItemMeta)
-                              .toTextStyle()
-                              .copyWith(fontWeight: FontWeight.w600),
+                          style: TierStyle.of(
+                            context,
+                            Tier.listItemMeta,
+                          ).toTextStyle().copyWith(fontWeight: FontWeight.w600),
                         ),
                       ),
-                      for (final item in items)
-                        _buildTrashRow(item),
+                      for (final item in items) _buildTrashRow(item),
                     ],
                   );
                 },
@@ -7992,9 +9675,10 @@ class _TrashDialogState extends State<_TrashDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: Text('關閉',
-              style: TierStyle.of(context, Tier.buttonSecondary)
-                  .toTextStyle()),
+          child: Text(
+            '關閉',
+            style: TierStyle.of(context, Tier.buttonSecondary).toTextStyle(),
+          ),
         ),
       ],
     );
@@ -8013,8 +9697,11 @@ class _TrashDialogState extends State<_TrashDialog> {
     final conv = item.conversation;
     return ListTile(
       dense: true,
-      leading: Icon(Icons.chat_bubble_outline, size: 18,
-          color: BridgeDSColors.of(context).textTertiary),
+      leading: Icon(
+        Icons.chat_bubble_outline,
+        size: 18,
+        color: BridgeDSColors.of(context).textTertiary,
+      ),
       title: Text(
         conv.title.isEmpty ? '（未命名）' : conv.title,
         maxLines: 1,
@@ -8034,43 +9721,50 @@ class _TrashDialogState extends State<_TrashDialog> {
               if (ok) await widget.onRestored();
               await _refresh();
             },
-            child: Text('還原',
-                style: TierStyle.of(context, Tier.buttonSecondary)
-                    .toTextStyle()),
+            child: Text(
+              '還原',
+              style: TierStyle.of(context, Tier.buttonSecondary).toTextStyle(),
+            ),
           ),
           // [Blue 令] 永久刪除——先警示，由使用者自己決定
           IconButton(
-            icon: Icon(Icons.delete_forever_outlined,
-                size: 18, color: BridgeDSColors.of(context).accentRed),
+            icon: Icon(
+              Icons.delete_forever_outlined,
+              size: 18,
+              color: BridgeDSColors.of(context).accentRed,
+            ),
             tooltip: '永久刪除',
             onPressed: () async {
               final confirmed = await showDialog<bool>(
                 context: context,
                 builder: (ctx) => AlertDialog(
-                  backgroundColor:
-                      BridgeDSColors.of(context).surfaceElevated,
-                  title: Text('永久刪除？',
-                      style: TierStyle.of(context, Tier.dialogTitle)
-                          .toTextStyle()
-                          .copyWith(
-                              color:
-                                  BridgeDSColors.of(context).textPrimary)),
+                  backgroundColor: BridgeDSColors.of(context).surfaceElevated,
+                  title: Text(
+                    '永久刪除？',
+                    style: TierStyle.of(context, Tier.dialogTitle)
+                        .toTextStyle()
+                        .copyWith(
+                          color: BridgeDSColors.of(context).textPrimary,
+                        ),
+                  ),
                   content: Text(
                     '「${conv.title.isEmpty ? '（未命名）' : conv.title}」刪除後無法恢復。',
-                    style: TierStyle.of(context, Tier.dialogBody)
-                        .toTextStyle(),
+                    style: TierStyle.of(context, Tier.dialogBody).toTextStyle(),
                   ),
                   actions: [
                     TextButton(
                       onPressed: () => Navigator.of(ctx).pop(false),
-                      child: Text('取消',
-                          style: TierStyle.of(context, Tier.buttonSecondary)
-                              .toTextStyle()),
+                      child: Text(
+                        '取消',
+                        style: TierStyle.of(
+                          context,
+                          Tier.buttonSecondary,
+                        ).toTextStyle(),
+                      ),
                     ),
                     TextButton(
                       style: TextButton.styleFrom(
-                        foregroundColor:
-                            Theme.of(context).colorScheme.error,
+                        foregroundColor: Theme.of(context).colorScheme.error,
                       ),
                       onPressed: () => Navigator.of(ctx).pop(true),
                       child: const Text('永久刪除'),
@@ -8095,7 +9789,10 @@ class _ProjectTrashDialog extends StatefulWidget {
   final List<ProjectTrashSnapshot> snapshots;
   final Future<void> Function() onRestored;
 
-  const _ProjectTrashDialog({required this.snapshots, required this.onRestored});
+  const _ProjectTrashDialog({
+    required this.snapshots,
+    required this.onRestored,
+  });
 
   @override
   State<_ProjectTrashDialog> createState() => _ProjectTrashDialogState();
@@ -8128,11 +9825,9 @@ class _ProjectTrashDialogState extends State<_ProjectTrashDialog> {
     try {
       // 1. metadata 回 canvases.json（id 已存在則跳過——現行為準）
       final existing = await CanvasStore.getAll();
-      final alreadyBack =
-          existing.any((c) => c.id == snap.canvasId);
+      final alreadyBack = existing.any((c) => c.id == snap.canvasId);
       if (!alreadyBack) {
-        await CanvasStore.save(
-            CanvasMetadata.fromJson(snap.canvas));
+        await CanvasStore.save(CanvasMetadata.fromJson(snap.canvas));
       }
 
       // 2. 節點回 SQLite（CanvasProps 逐節點 set）
@@ -8140,8 +9835,7 @@ class _ProjectTrashDialogState extends State<_ProjectTrashDialog> {
       final restored = await ProjectTrashStore.restoreNodes(
         snap.canvasId,
         writeNode: (entityId, propsJson) async {
-          await nodeStore.set(
-              entityId, CanvasProps.fromJson(propsJson));
+          await nodeStore.set(entityId, CanvasProps.fromJson(propsJson));
         },
       );
 
@@ -8161,14 +9855,18 @@ class _ProjectTrashDialogState extends State<_ProjectTrashDialog> {
       await widget.onRestored();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已還原「${snap.canvas['title'] ?? '（未命名）'}」（$restored 個節點）')),
+          SnackBar(
+            content: Text(
+              '已還原「${snap.canvas['title'] ?? '（未命名）'}」（$restored 個節點）',
+            ),
+          ),
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('還原失敗：$e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('還原失敗：$e')));
       }
     }
     await _refresh();
@@ -8186,18 +9884,23 @@ class _ProjectTrashDialogState extends State<_ProjectTrashDialog> {
       backgroundColor: BridgeDSColors.of(context).surfaceElevated,
       title: Row(
         children: [
-          Icon(Icons.delete_outline, size: 20,
-              color: BridgeDSColors.of(context).textPrimary),
+          Icon(
+            Icons.delete_outline,
+            size: 20,
+            color: BridgeDSColors.of(context).textPrimary,
+          ),
           const SizedBox(width: 8),
-          Text('專案回收桶',
-              style: TierStyle.of(context, Tier.dialogTitle)
-                  .toTextStyle()
-                  .copyWith(
-                      color: BridgeDSColors.of(context).textPrimary)),
+          Text(
+            '專案回收桶',
+            style: TierStyle.of(context, Tier.dialogTitle)
+                .toTextStyle()
+                .copyWith(color: BridgeDSColors.of(context).textPrimary),
+          ),
           const Spacer(),
-          Text('${_snapshots.length} 個專案',
-              style: TierStyle.of(context, Tier.listItemMeta)
-                  .toTextStyle()),
+          Text(
+            '${_snapshots.length} 個專案',
+            style: TierStyle.of(context, Tier.listItemMeta).toTextStyle(),
+          ),
         ],
       ),
       content: SizedBox(
@@ -8225,110 +9928,132 @@ class _ProjectTrashDialogState extends State<_ProjectTrashDialog> {
                       // 日期標題——層級低於列表項（list.item.meta 12/mono）
                       Padding(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 6),
+                          horizontal: 8,
+                          vertical: 6,
+                        ),
                         child: Text(
                           day,
-                          style: TierStyle.of(context, Tier.listItemMeta)
-                              .toTextStyle()
-                              .copyWith(fontWeight: FontWeight.w600),
+                          style: TierStyle.of(
+                            context,
+                            Tier.listItemMeta,
+                          ).toTextStyle().copyWith(fontWeight: FontWeight.w600),
                         ),
                       ),
                       for (final snap in items)
                         ListTile(
                           dense: true,
-                          leading: Icon(Icons.account_tree_outlined,
-                              size: 18,
-                              color:
-                                  BridgeDSColors.of(context).textTertiary),
+                          leading: Icon(
+                            Icons.account_tree_outlined,
+                            size: 18,
+                            color: BridgeDSColors.of(context).textTertiary,
+                          ),
                           title: Text(
                             (snap.canvas['title'] as String?)?.isEmpty ?? true
                                 ? '（未命名畫布）'
                                 : snap.canvas['title'] as String,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TierStyle.of(context, Tier.listItemTitle)
-                                .toTextStyle(),
+                            style: TierStyle.of(
+                              context,
+                              Tier.listItemTitle,
+                            ).toTextStyle(),
                           ),
                           subtitle: Text(
                             '${snap.nodes.length} 個節點'
                             '${snap.conversationId != null ? ' · 含對話' : ''}'
                             ' · ${snap.deletedAt.hour.toString().padLeft(2, '0')}:${snap.deletedAt.minute.toString().padLeft(2, '0')} 刪除',
-                            style: TierStyle.of(context, Tier.listItemMeta)
-                                .toTextStyle(),
+                            style: TierStyle.of(
+                              context,
+                              Tier.listItemMeta,
+                            ).toTextStyle(),
                           ),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               TextButton(
                                 onPressed: () => _restore(snap),
-                                child: Text('還原',
-                                    style: TierStyle.of(
-                                            context, Tier.buttonSecondary)
-                                        .toTextStyle()),
+                                child: Text(
+                                  '還原',
+                                  style: TierStyle.of(
+                                    context,
+                                    Tier.buttonSecondary,
+                                  ).toTextStyle(),
+                                ),
                               ),
                               IconButton(
-                                icon: Icon(Icons.delete_forever_outlined,
-                                    size: 18,
-                                    color: BridgeDSColors.of(context)
-                                        .accentRed),
+                                icon: Icon(
+                                  Icons.delete_forever_outlined,
+                                  size: 18,
+                                  color: BridgeDSColors.of(context).accentRed,
+                                ),
                                 tooltip: '永久刪除',
                                 onPressed: () async {
-                                  final confirmed =
-                                      await showDialog<bool>(
+                                  final confirmed = await showDialog<bool>(
                                     context: context,
                                     builder: (ctx) => AlertDialog(
-                                      backgroundColor:
-                                          BridgeDSColors.of(context)
-                                              .surfaceElevated,
-                                      title: Text('永久刪除專案？',
-                                          style: TierStyle.of(
-                                                  context, Tier.dialogTitle)
-                                              .toTextStyle()
-                                              .copyWith(
-                                                  color:
-                                                      BridgeDSColors.of(
-                                                              context)
-                                                          .textPrimary)),
+                                      backgroundColor: BridgeDSColors.of(
+                                        context,
+                                      ).surfaceElevated,
+                                      title: Text(
+                                        '永久刪除專案？',
+                                        style:
+                                            TierStyle.of(
+                                              context,
+                                              Tier.dialogTitle,
+                                            ).toTextStyle().copyWith(
+                                              color: BridgeDSColors.of(
+                                                context,
+                                              ).textPrimary,
+                                            ),
+                                      ),
                                       content: Text(
                                         '整個專案（畫布節點、對話、專案門）'
                                         '刪除後無法恢復。',
                                         style: TierStyle.of(
-                                                context, Tier.dialogBody)
-                                            .toTextStyle(),
+                                          context,
+                                          Tier.dialogBody,
+                                        ).toTextStyle(),
                                       ),
                                       actions: [
                                         TextButton(
                                           onPressed: () =>
                                               Navigator.of(ctx).pop(false),
-                                          child: Text('取消',
-                                              style: TierStyle.of(context,
-                                                      Tier.buttonSecondary)
-                                                  .toTextStyle()),
+                                          child: Text(
+                                            '取消',
+                                            style: TierStyle.of(
+                                              context,
+                                              Tier.buttonSecondary,
+                                            ).toTextStyle(),
+                                          ),
                                         ),
                                         TextButton(
                                           style: TextButton.styleFrom(
-                                            foregroundColor:
-                                                BridgeDSColors.of(context)
-                                                    .accentRed,
+                                            foregroundColor: BridgeDSColors.of(
+                                              context,
+                                            ).accentRed,
                                           ),
                                           onPressed: () =>
                                               Navigator.of(ctx).pop(true),
-                                          child: Text('永久刪除',
-                                              style: TierStyle.of(context,
-                                                      Tier.buttonSecondary)
-                                                  .toTextStyle()
-                                                  .copyWith(
-                                                      color:
-                                                          BridgeDSColors.of(
-                                                                  context)
-                                                              .accentRed)),
+                                          child: Text(
+                                            '永久刪除',
+                                            style:
+                                                TierStyle.of(
+                                                  context,
+                                                  Tier.buttonSecondary,
+                                                ).toTextStyle().copyWith(
+                                                  color: BridgeDSColors.of(
+                                                    context,
+                                                  ).accentRed,
+                                                ),
+                                          ),
                                         ),
                                       ],
                                     ),
                                   );
                                   if (confirmed == true) {
                                     await ProjectTrashStore.purge(
-                                        snap.canvasId);
+                                      snap.canvasId,
+                                    );
                                     await _refresh();
                                   }
                                 },
@@ -8344,9 +10069,10 @@ class _ProjectTrashDialogState extends State<_ProjectTrashDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: Text('關閉',
-              style: TierStyle.of(context, Tier.buttonSecondary)
-                  .toTextStyle()),
+          child: Text(
+            '關閉',
+            style: TierStyle.of(context, Tier.buttonSecondary).toTextStyle(),
+          ),
         ),
       ],
     );
@@ -8369,37 +10095,43 @@ class _TopBarAutoFit extends StatefulWidget {
 class _TopBarAutoFitState extends State<_TopBarAutoFit> {
   @override
   Widget build(BuildContext context) {
-    return Stack(children: [
-      // 本體：正常畫（受視窗約束）
-      widget.child,
-      // [小葵 2026-10-05 修] 影子量尺——同一份頂列內容包進 IntrinsicWidth
-      // （強迫算 natural width；RenderFlex 支援 computeMinIntrinsicWidth），
-      // 量完上報。0 高 + ClipRect = 視覺零成本。
-      // 之前 OverflowBox(無限寬) 版本失敗：mainAxisSize.max 在 unbounded
-      // 約束下 NEEDS-LAYOUT 永凍（run21 鐵證）。
-      Positioned(
-        left: 0,
-        top: 0,
-        child: ClipRect(
-          child: SizedBox(
-            width: 1,
-            height: 1,
-            child: OverflowBox(
-              alignment: Alignment.topLeft,
-              minWidth: 0,
-              maxWidth: 100000, // 有限超大值——合法佈局，Row 不會 unbounded error
-              minHeight: 0,
-              maxHeight: 1000,
-              child: _ShadowMeasure(
-                onChange: (w) => WindowAutoFitService.instance
-                    .reportRequiredWidth('top_bar', w),
-                child: widget.child,
+    // [Blue 12-12 頂欄按鈕垂直置中令] 本體 child 置中對齊——原預齊 topLeft
+    // 讓 Row 縮成自身高度後貼頂（液態玻璃包殼時引入的回歸：Row 失去原先
+    // Container 撐滿 64pt 的 tight 約束）。置中後恢復「按鈕在頂欄垂直置中」。
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        // 本體：正常畫（受視窗約束）
+        widget.child,
+        // [小葵 2026-10-05 修] 影子量尺——同一份頂列內容包進 IntrinsicWidth
+        // （強迫算 natural width；RenderFlex 支援 computeMinIntrinsicWidth），
+        // 量完上報。0 高 + ClipRect = 視覺零成本。
+        // 之前 OverflowBox(無限寬) 版本失敗：mainAxisSize.max 在 unbounded
+        // 約束下 NEEDS-LAYOUT 永凍（run21 鐵證）。
+        Positioned(
+          left: 0,
+          top: 0,
+          child: ClipRect(
+            child: SizedBox(
+              width: 1,
+              height: 1,
+              child: OverflowBox(
+                alignment: Alignment.topLeft,
+                minWidth: 0,
+                maxWidth: 100000, // 有限超大值——合法佈局，Row 不會 unbounded error
+                minHeight: 0,
+                maxHeight: 1000,
+                child: _ShadowMeasure(
+                  onChange: (w) => WindowAutoFitService.instance
+                      .reportRequiredWidth('top_bar', w),
+                  child: widget.child,
+                ),
               ),
             ),
           ),
         ),
-      ),
-    ]);
+      ],
+    );
   }
 }
 
@@ -8473,4 +10205,3 @@ class _ShadowMeasureState extends State<_ShadowMeasure> {
     widget.onChange(natural ?? box.size.width);
   }
 }
-

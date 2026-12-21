@@ -9,15 +9,15 @@
 // 觸發：BridgeDesktopScreen 啟動時若檢測未跑過就跑一次（idempotent）
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:bridge_app/models/brain_container/memory_source.dart';
 import 'package:bridge_app/services/brain_container/brain_database.dart';
 import 'package:bridge_app/services/brain_container/embedding/embedding_service.dart';
-import 'package:bridge_app/services/brain_container/memory_provenance_service.dart'; // [小葵 2026-11-11] 出處簽章
+import 'package:bridge_app/services/brain_container/memory_gateway.dart'; // [刀3] 落庫收編 writeNote
 
 class HermesLosslessImporter {
   HermesLosslessImporter({
@@ -39,7 +39,7 @@ class HermesLosslessImporter {
     final home = Platform.environment['HOME'] ?? '';
     return File(p.join(
       home,
-      'Library', 'Application Support', 'farm.semiwasabi.bridgeApp',
+      'Library', 'Application Support', 'bridge_app',
       'migration_artifacts', 'conversations_lossless.jsonl',
     ));
   }
@@ -246,67 +246,42 @@ class HermesLosslessImporter {
     }
 
     // 第四輪：寫 DB（帶 embedding）
+    // [記憶收斂戰線・刀3 2026-11-26] 落庫收編 MemoryGateway.writeNote
+    // （report §3.3 W6 行「writeNote(kind:import, timestamp:)，marker 寫入
+    // 轉 gateway 內部」）：舊直寫 INSERT（含 sign() 內嵌＋全庫 FTS rebuild）
+    // 退役——管線原生完成 ④落庫（embedding/embed_model_version 同欄）→
+    // ⑤逐筆 FTS 補建→⑥同步簽章（簽章寫法從「③INSERT 欄內直嵌」對齊到
+    // 報告範本「①同步 sign＋UPDATE」）。指紋去重（第 2.5 輪）原樣保留。
     var written = 0;
-    final now = DateTime.now();
-    final nowMs = now.millisecondsSinceEpoch;
-    database.db.execute('BEGIN TRANSACTION');
-    try {
-      for (var i = 0; i < drafts.length; i++) {
-        final d = drafts[i];
-        final v = vectors[i];
-        if (v == null) continue;
-        final id = 'mem_lossless_${nowMs}_${i.toString().padLeft(6, '0')}_${Random().nextInt(99999)}';
-        final title = d.sessionTitle ?? '對話 ${d.sessionId.substring(0, 12)}';
-        // [小葵 2026-09-25 根因修復] embedding 必須是 f32 little-endian BLOB
-        // （vector_full_scan 擴展只吃 binary）——之前 jsonEncode 成字串，
-        // 917 塊向量形同虛設、語意搜尋永遠查不到（檢索驗收抓包）。
-        final embBytes = Uint8List(v.length * 4);
-        final embView = ByteData.view(embBytes.buffer);
-        for (var j = 0; j < v.length; j++) {
-          embView.setFloat32(j * 4, v[j], Endian.little);
-        }
-        // [小葵 2026-11-11 出處簽章] 匯入即簽（ importer 是合法寫入點）
-        final provSig = await MemoryProvenanceService.instance
-            .sign(id, title, companionId);
-        database.db.execute(
-          'INSERT INTO agent_memories '
-          '(id, title, content, tags, memory_type, embedding, '
-          'created_at, is_archived, owner_companion_id, provenance_sig) '
-          'VALUES (?, ?, ?, ?, ?, ?, datetime(?, \'unixepoch\'), 0, ?, ?)',
-          [
-            id,
-            title,
-            d.content,
-            jsonEncode(['hermes', '對話歷史', '完整匯入']),
-            memoryType,
-            embBytes,
-            (double.parse(d.timestamp)).round(),
-            companionId,
-            provSig,
-          ],
-        );
-        written++;
-      }
-      database.db.execute('COMMIT');
-    } catch (e) {
-      database.db.execute('ROLLBACK');
-      debugPrint('[LosslessImporter] DB 寫入失敗: $e');
-      rethrow;
-    }
-
-    // 第五輪：FTS 同步（external content FTS5 無觸發器）
-    // 'rebuild' 命令格式：VALUES 第一個欄位是特殊指令，後面對應 shadow 表欄位。
-    debugPrint('[LosslessImporter] 同步 FTS…');
-    try {
-      // [外部 content FTS5 重建索引]
-      // 正確語法：INSERT INTO fts(rowid, col1, col2, ...) SELECT ...
-      // 不用 rebuild 特殊指令（語法在純 SQL 模式下較 tricky）
-      database.db.execute(
-        'INSERT INTO agent_memories_fts(rowid, title, content, tags) '
-        'SELECT rowid, title, content, tags FROM agent_memories',
+    for (var i = 0; i < drafts.length; i++) {
+      final d = drafts[i];
+      final v = vectors[i];
+      if (v == null) continue;
+      final title = d.sessionTitle ?? '對話 ${d.sessionId.substring(0, 12)}';
+      final r = await MemoryGateway.instance.writeNote(
+        content: d.content,
+        kind: NoteKind.import,
+        tags: const ['hermes', '對話歷史', '完整匯入'],
+        owner: companionId,
+        source: MemorySource.file,
+        // 來源時間回填（report §3.1 timestamp 參數＝匯入可回填時間；
+        // 舊路 datetime(ts,'unixepoch') 同款 UTC 語義由 gateway 保证）
+        timestamp:
+            DateTime.fromMillisecondsSinceEpoch(
+                (double.parse(d.timestamp)).round() * 1000),
+        title: title,
+        memoryType: memoryType,
+        mirror: false, // W6 歷史落點僅 agent_memories（零漂移）
+        vector: v,
+        vectorModelVersion: embedder.activeModelVersion,
       );
-    } catch (e) {
-      debugPrint('[LosslessImporter] FTS 同步失敗: $e');
+      if (r.agentMemoryId == null) {
+        // 寧紅字不靜默：如實進 failures（寫入照常的 fail-open 由 gateway
+        // 內部管線步驟負責，落庫本體失敗＝整筆沒落地，向上拋）
+        throw StateError(
+            'writeNote 落庫失敗（flags=${r.degradedFlags}，title=$title）');
+      }
+      written++;
     }
 
     _writeMarker(written);
@@ -321,21 +296,29 @@ class HermesLosslessImporter {
   }
 
   void _writeMarker(int written) {
-    final id = 'mem_lossless_marker_${DateTime.now().millisecondsSinceEpoch}';
-    database.db.execute(
-      'INSERT INTO agent_memories '
-      '(id, title, content, tags, memory_type, created_at, '
-      'is_archived, owner_companion_id) '
-      'VALUES (?, ?, ?, ?, ?, datetime(\'now\'), 0, ?)',
-      [
-        id,
-        importMarkerTitle,
-        'marker:$written',
-        'system',
-        'import_marker',
-        companionId,
-      ],
+    // [刀3] marker 寫入轉 gateway（report §3.3 W6 行）——writeNote 管線
+    //   原生補簽：marker 過去完全沒簽，啟動稽核（auditAndQuarantine）會把它
+    //   is_archived=1 隔離 → isAlreadyImported 查 is_archived=0 查無 marker
+    //   ＝冪等雙保險之一失效（幸有 n>800 計數兜底）。走管線後 marker 有章。
+    final r = MemoryGateway.instance.writeNote(
+      content: 'marker:$written',
+      kind: NoteKind.import,
+      tags: const ['system'],
+      owner: companionId,
+      source: MemorySource.file,
+      title: importMarkerTitle,
+      memoryType: 'import_marker',
+      mirror: false,
     );
+    // writeNote 回傳 future——本函式簽名保持同步（呼叫端在 run() 末端，
+    // 落庫本身 sync 段已執行於 await 前，marker 晚一點簽不影響冪等語義：
+    // isAlreadyImported 查的是 title/owner，非 provenance_sig）。
+    r.then((res) {
+      if (res.agentMemoryId == null) {
+        debugPrint('[LosslessImporter] ⚠️ marker 經 gateway 落庫失敗：'
+            '${res.degradedFlags}（下次啟動靠 n>800 雙保險兜底）');
+      }
+    });
   }
 }
 

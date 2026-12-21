@@ -28,12 +28,15 @@ import 'package:bridge_app/theme/bridge_design_system.dart';
 import 'asset_preview.dart';
 import 'package:bridge_app/models/entity_graph/entity.dart';
 import 'package:bridge_app/models/entity_graph/open_canvas_node.dart';
+import 'package:bridge_app/models/entity_graph/node_final_result.dart';
 import 'canvas_controller.dart' show NodeTypePorts;
 import 'package:bridge_app/services/voice/native_audio_bytes_player.dart';
 import 'package:bridge_app/widgets/canvas/v2/port_widget.dart';
 import 'package:bridge_app/widgets/canvas/v2/sub_workflow_picker.dart';
+import 'package:bridge_app/widgets/desktop/wall_paper/quiet_read_dialog.dart';
 import 'package:bridge_app/services/capability/service_registry.dart';
 import 'package:bridge_app/services/semicanvas/canvas_tts_service.dart';
+import 'package:bridge_app/services/material_pool_service.dart'; // [小葵 2026-10-23] 素材池節點選素材包
 import '../../../theme/tier.dart';
 import '../../../theme/tier_style.dart';
 
@@ -179,6 +182,71 @@ class _NodeWidgetState extends State<NodeWidget>
     final bytes = base64.decode(b64);
     _decodeCache[b64] = bytes;
     return bytes;
+  }
+
+  // [小葵 2026-10-23 Blue 令·即時讀包] 素材池節點——不等執行，
+  // 選完素材包立刻從 MaterialPoolService 同源讀包內圖檔成 b64。
+  // 與 executor 同一條資料路徑（packId → items → filePath → bytes），
+  // 看到的=執行時吃的。didUpdateWidget 時 packId 變了就重載。
+  static final _poolGalleryCache = <String, List<String>>{}; // packId → b64s
+  List<String>? _livePoolB64s;
+  String? _loadingPackId;
+
+  void _loadPoolGallery(String packId) {
+    if (packId.isEmpty) return;
+    // 換包：先清舊圖（避免顯示上一包的縮圖）
+    if (_livePoolB64s != null && !_livePoolB64s!.isEmpty) {
+      final cached = _poolGalleryCache[packId];
+      if (!identical(_livePoolB64s, cached)) {
+        if (mounted) setState(() => _livePoolB64s = null);
+      }
+    }
+    if (packId == _loadingPackId) return;
+    final cached = _poolGalleryCache[packId];
+    if (cached != null) {
+      if (mounted) setState(() => _livePoolB64s = cached);
+      return;
+    }
+    _loadingPackId = packId;
+    () async {
+      // [小葵 2026-10-23 Blue 報案] packs 可能還沒載入（load() 只在
+      // vault_screen initState 呼叫——canvas 場景沒人叫）→ 先確保載入
+      if (MaterialPoolService.instance.packs.isEmpty) {
+        await MaterialPoolService.instance.load();
+      }
+      final pack = MaterialPoolService.instance.packs
+          .where((p) => p.id == packId)
+          .firstOrNull;
+      final b64s = <String>[];
+      if (pack != null) {
+        for (final it in pack.items) {
+          final p = it.filePath;
+          if (p.isEmpty) continue;
+          final abs = p.startsWith('file://') ? p.substring(7) : p;
+          final lower = abs.toLowerCase();
+          if (!(lower.endsWith('.png') ||
+              lower.endsWith('.jpg') ||
+              lower.endsWith('.jpeg') ||
+              lower.endsWith('.webp') ||
+              lower.endsWith('.gif'))) {
+            continue;
+          }
+          try {
+            // [小葵 2026-10-23] 相對路徑救濟——用 assetId 查 asset_index 組 folder_root
+            final resolved = await MaterialPoolService.resolveAbsoluteImagePath(it.assetId, abs);
+            final bytes = (resolved != null)
+                ? await File(resolved).readAsBytes()
+                : null;
+            if (bytes != null) b64s.add(base64Encode(bytes));
+          } catch (_) {}
+        }
+      }
+      _poolGalleryCache[packId] = b64s;
+      if (mounted && _loadingPackId == packId) {
+        setState(() => _livePoolB64s = b64s);
+      }
+      _loadingPackId = null;
+    }();
   }
 
   // [教練 Agent 2026-08-25 F-1] 機制 1：AI 注意力光暈
@@ -618,7 +686,11 @@ class _NodeWidgetState extends State<NodeWidget>
     final lastOutput = widget.params['_lastOutput']?.toString();
     final lastImageB64 = widget.params['_lastImageB64']?.toString();
     final lastImageUrl = widget.params['_lastImageUrl']?.toString();
-    final hasError = widget.visualState == CanvasVisualState.blocked;
+    // [小葵 2026-10-29 病例掃尾] hasError 加內容自診斷：visualState 可能已被
+    // 復位（測試通過→done/idle）但 params 還掛 ❌ 病歷文字（時序縫隙）——
+    // 綠底包 ❌ 文字是樣式與內容矛盾。內容自己會說話，縱深防禦。
+    final hasError = widget.visualState == CanvasVisualState.blocked ||
+        (lastOutput != null && lastOutput.startsWith('❌'));
     final hasImage = (lastImageB64 != null && lastImageB64.isNotEmpty) ||
         (lastImageUrl != null && lastImageUrl.isNotEmpty && !lastImageUrl.startsWith('file_id:'));
 
@@ -641,6 +713,9 @@ class _NodeWidgetState extends State<NodeWidget>
           // 舊碼每次 base64.decode 整張重解——解碼期間空白 → 閃爍。
           // 修：解碼結果進靜態快取（b64 前 64 字當 key，同圖只解一次）＋
           // gaplessPlayback（重繪時保留舊幀，不閃白）。
+          // [小葵 2026-10-23 Bug3] _lastImageUrl 可能是本地檔案路徑
+          // （生成器回路徑非 http URL）——Image.network 吃 /Users/... 必炸
+          // 「圖片載入失敗」。分流：b64 → 本地檔案 → 網路。
           child: lastImageB64 != null && lastImageB64.isNotEmpty
               ? Image.memory(
                   _cachedDecode(lastImageB64),
@@ -651,15 +726,26 @@ class _NodeWidgetState extends State<NodeWidget>
                     child: Text('⚠️ 圖片載入失敗', style: TierStyle.of(context, Tier.cardBody).toTextStyle()),
                   ),
                 )
-              : Image.network(
-                  lastImageUrl!,
-                  fit: BoxFit.contain,
-                  gaplessPlayback: true,
-                  errorBuilder: (_, __, ___) => Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Text('⚠️ 圖片載入失敗', style: TierStyle.of(context, Tier.cardBody).toTextStyle()),
-                  ),
-                ),
+              : (lastImageUrl!.startsWith('/') ||
+                      lastImageUrl.startsWith('file://'))
+                  ? Image.file(
+                      File(lastImageUrl.replaceAll('file://', '')),
+                      fit: BoxFit.contain,
+                      gaplessPlayback: true,
+                      errorBuilder: (_, __, ___) => Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Text('⚠️ 圖片載入失敗', style: TierStyle.of(context, Tier.cardBody).toTextStyle()),
+                      ),
+                    )
+                  : Image.network(
+                      lastImageUrl!,
+                      fit: BoxFit.contain,
+                      gaplessPlayback: true,
+                      errorBuilder: (_, __, ___) => Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Text('⚠️ 圖片載入失敗', style: TierStyle.of(context, Tier.cardBody).toTextStyle()),
+                      ),
+                    ),
         ),
       );
     }
@@ -1140,11 +1226,446 @@ class _NodeWidgetState extends State<NodeWidget>
       mainAxisSize: MainAxisSize.min,
       children: [
         ...widgets,
-        resultWidget,
+        // [12-09 刀A·結果即節點] 交付節點有終態結果 → 結果牆渲染
+        // （節點本體變成結果本身；空/未跑/中繼節點 → null 走現行 resultWidget，
+        // 零回歸）。
+        finalResultWall ?? resultWidget,
         if (adoptUi != null) adoptUi,
       ],
     );
   }
+
+  // ── [12-09 刀A·結果即節點] 終態結果 inline 渲染 ─────────
+
+  /// 交付節點的終態結果渲染入口。
+  ///
+  /// 讀取 params['_finalResult']（同真相源——回寫鏈只寫這一處）。
+  /// 四型各走各的渲染；點開一律走靜讀彈窗（QuietReadDialog，此刻牆同款）
+  /// 或 showAssetPreview（圖/檔案本體），禁新發窗型。
+  Widget? get finalResultWall {
+    // 只有交付節點（output）渲染終態結果——中繼節點（llm/imageGen…）
+    // 的執行縮圖維持現行行為。
+    if (widget.nodeType != WorkflowNodeType.output) return null;
+    // 失敗病歷（❌/⚡ 運算中）優先走現行顯示，不用終態結果蓋掉。
+    // （與 _buildInlineWidgets 內 hasError 同判定的唯讀重現。）
+    final lastOutput = widget.params['_lastOutput']?.toString();
+    final hasError = widget.visualState == CanvasVisualState.blocked ||
+        (lastOutput != null && lastOutput.startsWith('❌'));
+    if (hasError) return null;
+    final r = NodeFinalResult.fromParams(widget.params);
+    if (r == null) return null; // 空/未跑 → 現行樣式零回歸
+
+    final Widget body = switch (r.kind) {
+      NodeResultKind.text => _finalResultText(r),
+      NodeResultKind.image => _finalResultImage(r),
+      NodeResultKind.web => _finalResultWeb(r),
+      NodeResultKind.file => _finalResultFile(r),
+    };
+
+    // 開全文 handler：文字/網頁 → 靜讀彈窗；圖 → showAssetPreview；檔案 → meta
+    // 顯示「點開全文」時統一走靜讀（檔案本體由檔案卡「開啟」按鈕直接開）。
+    VoidCallback? openFull;
+    switch (r.kind) {
+      case NodeResultKind.text:
+        openFull = () => _openQuietRead(
+              title: widget.title,
+              text: r.payload,
+              label: r.kindLabel,
+            );
+      case NodeResultKind.web:
+        openFull = () => _openQuietRead(
+              title: widget.title,
+              text: r.payload,
+              label: 'HTML 全文',
+            );
+      case NodeResultKind.image:
+        openFull = () => showAssetPreview(
+              context,
+              title: widget.title,
+              imageBytes: (r.imageB64 != null && r.imageB64!.isNotEmpty)
+                  ? base64.decode(r.imageB64!)
+                  : null,
+              imageUrl: (r.imageUrl != null && r.imageUrl!.startsWith('http'))
+                  ? r.imageUrl
+                  : null,
+            );
+      case NodeResultKind.file:
+        openFull = r.filePath != null && r.filePath!.isNotEmpty
+            ? () => _openQuietRead(
+                  title: r.filePath!.split('/').last,
+                  text: r.payload.isNotEmpty
+                      ? r.payload
+                      : '檔案：${r.filePath}',
+                  label: r.kindLabel,
+                )
+            : null;
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(top: 6),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: BridgeDSColors.of(context).accentGreen.withValues(alpha: 0.35),
+          width: 1,
+        ),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            body,
+            _finalResultMeta(r, onOpen: openFull),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 完成時間列（四型共用的腳註）。點擊＝開靜讀彈窗看全文
+  /// （SelectableText 會吃掉 body 的 tap——腳註是明確可點的「點開全文」）。
+  Widget _finalResultMeta(NodeFinalResult r, {VoidCallback? onOpen}) {
+    final colors = BridgeDSColors.of(context);
+    final label = r.completedLabel.isEmpty ? '已完成' : '完成 ${r.completedLabel}';
+    final captionStyle = TierStyle.of(context, Tier.cardCaption)
+        .toTextStyle()
+        .copyWith(color: colors.textMuted);
+    return InkWell(
+      onTap: onOpen,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+        child: Row(
+          children: [
+            Text('${r.kindIcon} ${r.kindLabel}',
+                style: TierStyle.of(context, Tier.cardCaption)
+                    .toTextStyle()
+                    .copyWith(color: colors.accentGreen)),
+            // 窄卡（460 以下）塞不下三段——flex 收斂防爆條
+            Expanded(
+              child: Text(
+                '${onOpen != null ? '點開全文 · ' : ''}$label',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.right,
+                style: captionStyle,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 文字型：節點直接是那份文字（可讀排版；超長截斷，點開靜讀彈窗看全文）。
+  Widget _finalResultText(NodeFinalResult r) {
+    final colors = BridgeDSColors.of(context);
+    return GestureDetector(
+      onTap: () => _openQuietRead(
+        title: widget.title,
+        text: r.payload,
+        label: r.kindLabel,
+      ),
+      child: Container(
+        color: colors.accentGreen.withValues(alpha: 0.06),
+        padding: const EdgeInsets.fromLTRB(10, 10, 10, 4),
+        constraints: const BoxConstraints(maxHeight: 200),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SingleChildScrollView(
+              child: SelectableText(
+                r.inlinePayload,
+                style: TierStyle.of(context, Tier.cardBody)
+                    .toTextStyle()
+                    .copyWith(
+                      color: colors.textPrimary,
+                      height: 1.65,
+                      fontFamily: 'SF Pro Text',
+                    ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 圖型：終態圖放大鋪滿節點寬（比照 imageGen 縮圖先例但鋪滿）。
+  /// b64 優先 → 本地檔案 → 網路。點開 showAssetPreview 全幅。
+  Widget _finalResultImage(NodeFinalResult r) {
+    final colors = BridgeDSColors.of(context);
+    Widget image;
+    if (r.imageB64 != null && r.imageB64!.isNotEmpty) {
+      image = Image.memory(
+        _cachedDecode(r.imageB64!),
+        fit: BoxFit.cover,
+        width: double.infinity,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => _finalResultImageFallback(),
+      );
+    } else if (r.imageUrl != null && r.imageUrl!.isNotEmpty) {
+      final u = r.imageUrl!;
+      if (u.startsWith('/') || u.startsWith('file://')) {
+        image = Image.file(
+          File(u.replaceAll('file://', '')),
+          fit: BoxFit.cover,
+          width: double.infinity,
+          gaplessPlayback: true,
+          errorBuilder: (_, __, ___) => _finalResultImageFallback(),
+        );
+      } else {
+        image = Image.network(
+          u,
+          fit: BoxFit.cover,
+          width: double.infinity,
+          gaplessPlayback: true,
+          errorBuilder: (_, __, ___) => _finalResultImageFallback(),
+        );
+      }
+    } else {
+      image = _finalResultImageFallback();
+    }
+
+    return GestureDetector(
+      onTap: () => showAssetPreview(
+        context,
+        title: widget.title,
+        imageBytes: (r.imageB64 != null && r.imageB64!.isNotEmpty)
+            ? base64.decode(r.imageB64!)
+            : null,
+        imageUrl: (r.imageUrl != null && r.imageUrl!.startsWith('http'))
+            ? r.imageUrl
+            : null,
+      ),
+      child: Container(
+        color: colors.surface,
+        constraints: const BoxConstraints(maxHeight: 240),
+        width: double.infinity,
+        child: image,
+      ),
+    );
+  }
+
+  /// 圖載入失敗的誠實降級（不假成功、不灰坑）。
+  Widget _finalResultImageFallback() {
+    final colors = BridgeDSColors.of(context);
+    return Container(
+      padding: const EdgeInsets.all(14),
+      alignment: Alignment.center,
+      child: Text(
+        '⚠️ 圖片載入失敗——點我重試或查看成果',
+        style: TierStyle.of(context, Tier.cardCaption)
+            .toTextStyle()
+            .copyWith(color: colors.textMuted),
+      ),
+    );
+  }
+
+  /// 網頁型：程式化網頁感佔位（底圖+浮字，永不灰坑）。
+  /// 沒有真截圖管線前，這裡是「程式化網頁感」的誠實佔位——
+  /// 點開靜讀彈窗看 HTML 全文。不假裝是渲染截圖。
+  Widget _finalResultWeb(NodeFinalResult r) {
+    final colors = BridgeDSColors.of(context);
+    // 從 HTML 抽 <title> 當浮字（拿得到就人話，拿不到用節點標題）
+    var titleText = widget.title;
+    final m =
+        RegExp(r'<title[^>]*>([^<]{1,80})</title>', caseSensitive: false)
+            .firstMatch(r.payload);
+    if (m != null && m.group(1)!.trim().isNotEmpty) {
+      titleText = m.group(1)!.trim();
+    }
+    return GestureDetector(
+      onTap: () => _openQuietRead(
+        title: titleText,
+        text: r.payload,
+        label: 'HTML 全文',
+      ),
+      child: Container(
+        height: 150,
+        color: const Color(0xFF1A2332),
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        child: Stack(
+          children: [
+            // 程式化網頁感：頂部「瀏覽器列」＋內文橫條
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: Row(
+                children: [
+                  for (final c in [
+                    const Color(0xFFEF5350),
+                    const Color(0xFFFFB74D),
+                    const Color(0xFF66BB6A),
+                  ])
+                    Container(
+                      width: 7,
+                      height: 7,
+                      margin: const EdgeInsets.only(right: 4),
+                      decoration:
+                          BoxDecoration(color: c, shape: BoxShape.circle),
+                    ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Container(
+                      height: 12,
+                      decoration: BoxDecoration(
+                        color: colors.surfaceElevated.withValues(alpha: 0.5),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Positioned(
+              top: 26,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    titleText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TierStyle.of(context, Tier.cardTitle)
+                        .toTextStyle()
+                        .copyWith(color: colors.textPrimary, fontSize: 15),
+                  ),
+                  const SizedBox(height: 8),
+                  for (final w in [0.9, 0.75, 0.82, 0.6])
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: FractionallySizedBox(
+                        widthFactor: w,
+                        child: Container(
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: colors.textMuted.withValues(alpha: 0.25),
+                            borderRadius: BorderRadius.circular(3.5),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Positioned(
+              right: 8,
+              bottom: 6,
+              child: Text('🌐 網頁',
+                  style: TierStyle.of(context, Tier.cardCaption)
+                      .toTextStyle()
+                      .copyWith(color: colors.textMuted, fontSize: 10)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 檔案型：檔案卡（名稱+圖示+秒開）。點「開啟」直接 open（macOS）。
+  Widget _finalResultFile(NodeFinalResult r) {
+    final colors = BridgeDSColors.of(context);
+    final path = r.filePath ?? '';
+    final name = path.isEmpty ? '（未知檔案）' : path.split('/').last;
+    final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
+    final isPdf = ext == 'pdf';
+    final isVideo = ['mp4', 'webm', 'mov', 'avi', 'mkv'].contains(ext);
+    final isAudio = ['mp3', 'wav', 'm4a', 'aiff', 'flac'].contains(ext);
+    final kindLabel = isPdf
+        ? '📄 PDF'
+        : (isVideo ? '🎬 影片' : (isAudio ? '🎵 音檔' : '📎 檔案'));
+    final exists = path.isNotEmpty && File(path).existsSync();
+    final sizeLabel = exists ? _fileSizeLabel(path) : '';
+
+    return Container(
+      color: colors.accentGreen.withValues(alpha: 0.06),
+      padding: const EdgeInsets.fromLTRB(10, 10, 10, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Text(kindLabel),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TierStyle.of(context, Tier.cardBody)
+                      .toTextStyle()
+                      .copyWith(color: colors.textPrimary),
+                ),
+              ),
+              if (exists)
+                TextButton.icon(
+                  onPressed: () => Process.run('open', [path]),
+                  icon: const Icon(Icons.launch, size: 14),
+                  label: const Text('開啟'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: Text(
+                    '（檔案已移動或不存在）',
+                    style: TierStyle.of(context, Tier.cardCaption)
+                        .toTextStyle()
+                        .copyWith(color: colors.textMuted),
+                  ),
+                ),
+            ],
+          ),
+          if (sizeLabel.isNotEmpty)
+            Text(sizeLabel,
+                style: TierStyle.of(context, Tier.cardCaption)
+                    .toTextStyle()
+                    .copyWith(color: colors.textMuted)),
+        ],
+      ),
+    );
+  }
+
+  /// 檔案大小的人話標（KB/MB）。
+  static String _fileSizeLabel(String path) {
+    try {
+      final size = File(path).lengthSync();
+      if (size > 1048576) return '${(size / 1048576).toStringAsFixed(1)} MB';
+      if (size > 1024) return '${(size / 1024).toStringAsFixed(0)} KB';
+      return '$size B';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// 靜讀彈窗（此刻牆同款 Dialog+Tier，禁新發窗型）。
+  /// 全幅模式——交付節點結果全文可讀性優先。
+  void _openQuietRead(
+      {required String title, required String text, required String label}) {
+    showDialog(
+      context: context,
+      builder: (ctx) => QuietReadDialog(
+        kicker: '結果即節點｜$label',
+        title: title,
+        sections: [QuietReadSection(label: label, text: text)],
+        fullWidth: true,
+      ),
+    );
+  }
+
 
   /// [教練 Agent 2026-08-21] 從文字 output 抽媒體 URL（影片/音樂生成結果
   /// 現在只是 output 裡的一條 URL）
@@ -1160,6 +1681,36 @@ class _NodeWidgetState extends State<NodeWidget>
       }
     }
     return null;
+  }
+
+  /// [畫圖本能 Phase 2.1] mermview 渲染快取預覽——渲染圖掛在碼編輯區下方，
+  /// 不遮蓋碼本身（碼=真相源永遠可見）。解碼失敗如實顯示佔位，不假裝有圖。
+  Widget _diagramRenderPreview(String b64) {
+    Widget placeholder(String text) => Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text(text,
+              style: TierStyle.of(context, Tier.cardCaption)
+                  .toTextStyle()
+                  .copyWith(color: BridgeDSColors.of(context).textMuted)),
+        );
+    try {
+      final bytes = base64Decode(b64);
+      if (bytes.isEmpty) return placeholder('（渲染快取為空——碼仍是真相源）');
+      return Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: Image.memory(
+            bytes,
+            fit: BoxFit.contain,
+            errorBuilder: (_, __, ___) =>
+                placeholder('（渲染快取損壞——碼仍是真相源）'),
+          ),
+        ),
+      );
+    } catch (_) {
+      return placeholder('（渲染快取無效——碼仍是真相源）');
+    }
   }
 
   /// 根據節點型別返回對應的 inline widget 列表。
@@ -1583,11 +2134,103 @@ class _NodeWidgetState extends State<NodeWidget>
           _buildNextFireLabel(),
         ];
       case WorkflowNodeType.materialPool: // [教練 Agent 2026-08-25 F-1] 素材池
+        // [小葵 2026-10-23 Blue 令] 來源模式——可指向 vault 已打包的素材包
+        // [小葵 2026-10-23 Blue 報案] packs 空時（canvas 場景沒人叫 load）
+        // 下拉也空——觸發載入，載完 notifyListeners → 這裡是 sync build，
+        // 用 Future.microtask setState 刷新下拉
+        if (MaterialPoolService.instance.packs.isEmpty) {
+          MaterialPoolService.instance.load().then((_) {
+            if (mounted) setState(() {});
+          });
+        }
+        final packs = MaterialPoolService.instance.packs;
+        // [小葵 2026-10-23 Blue 令·圖卡預覽] 素材包內容圖卡牆——
+        // 執行過（_galleryB64s 有值）顯示縮圖網格，點擊放大 showAssetPreview。
+        // 不要文字列表——圖卡方便使用者思考。
+        final poolGalleryB64s = (widget.params['_galleryB64s'] as List?)
+                ?.map((e) => e.toString())
+                .where((e) => e.isNotEmpty)
+                .toList() ??
+            const <String>[];
+        // [小葵 2026-10-23 Blue 令·即時讀包] 觸發：materialPool 面板 build 時
+        // 若有 packId 就預載圖卡（有快取直接用；讀完 setState 重繪）。
+        final livePackId = widget.params['packId']?.toString() ?? '';
+        if (livePackId.isNotEmpty) {
+          _loadPoolGallery(livePackId);
+        }
+        // 圖卡來源優先序：即時讀包（_livePoolB64s）> 執行產物（_galleryB64s）
+        final effectivePoolB64s = (_livePoolB64s != null && _livePoolB64s!.isNotEmpty)
+            ? _livePoolB64s!
+            : poolGalleryB64s;
+        Widget? poolGalleryWall;
+        if (effectivePoolB64s.isNotEmpty) {
+          poolGalleryWall = Container(
+            margin: const EdgeInsets.only(top: 6),
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(
+                color: BridgeDSColors.of(context).accentPurple.withValues(alpha: 0.3),
+                width: 1,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('🖼️ 素材包內容（${effectivePoolB64s.length} 張）',
+                    style: TierStyle.of(context, Tier.cardCaption).toTextStyle()),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 5,
+                  runSpacing: 5,
+                  children: [
+                    for (final b in effectivePoolB64s)
+                      GestureDetector(
+                        onTap: () => showAssetPreview(context,
+                            title: widget.title, imageBytes: base64.decode(b)),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: SizedBox(
+                            width: 88,
+                            height: 88,
+                            child: FittedBox(
+                              fit: BoxFit.cover,
+                              clipBehavior: Clip.hardEdge,
+                              child: Image.memory(
+                                _cachedDecode(b),
+                                gaplessPlayback: true,
+                                errorBuilder: (_, __, ___) => const SizedBox(
+                                    width: 88,
+                                    height: 88,
+                                    child: Center(
+                                        child: Icon(Icons.broken_image, size: 24))),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        }
         return [
+          _inlineDropdown(
+            key: 'packId',
+            label: '素材包',
+            value: widget.params['packId']?.toString() ?? '',
+            items: ['', ...packs.map((p) => p.id)],
+            labels: [
+              '（不指定——用主題發想）',
+              ...packs.map((p) => '${p.title}（${p.itemCount} 件）'),
+            ],
+          ),
+          if (poolGalleryWall != null) poolGalleryWall,
           _inlineTextArea(
             key: 'topic',
             label: '發想主題',
-            hint: 'AI 針對什麼產候選？可含 {input} 帶入上游',
+            hint: 'AI 針對什麼產候選？可含 {input} 帶入上游（素材包模式下忽略）',
           ),
           _inlineDropdown(
             key: 'count',
@@ -1623,6 +2266,27 @@ class _NodeWidgetState extends State<NodeWidget>
             label: '房間',
             hint: '留空 = 全部房間',
           ),
+        ];
+      case WorkflowNodeType.diagram: // [畫圖本能 Phase 2.1 2026-11-27] 結構圖
+        // 碼=本體真相源：Mermaid 碼編輯區永遠顯示（改碼=改圖）。
+        // 渲染快取 _renderedB64 有值→顯示 mermview 渲染圖；
+        // 渲染失敗→如实顯示「渲染失敗，顯示原始碼」，絕不假裝渲染成功。
+        return [
+          _inlineTextArea(
+            key: 'mermaid',
+            label: 'Mermaid 碼（真相源）',
+            hint: 'graph TD\n  A[開始] --> B{判斷}',
+          ),
+          if (widget.params['_renderedB64']?.toString().isNotEmpty == true)
+            _diagramRenderPreview(widget.params['_renderedB64'].toString())
+          else if (widget.params['_renderFailed'] == true)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text('⚠️ 渲染失敗——以上為原始碼（寧降級不假成功）',
+                  style: TierStyle.of(context, Tier.cardCaption)
+                      .toTextStyle()
+                      .copyWith(color: BridgeDSColors.of(context).textMuted)),
+            ),
         ];
     }
   }

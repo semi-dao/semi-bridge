@@ -128,6 +128,10 @@ class MemoryHit {
   /// [指紋章 2026-10-21 ②刀1] 記憶誕生日（M/d，供注入出處標籤）
   final String? createdAtLabel;
 
+  /// [2026-12-08 五環節版位落地·刀2] 記憶誕生毫秒（語意近鄰路徑帶出，
+  /// 供心流驚喜位 90 天冷檔過濾；FTS 路徑不帶＝null＝不可證冷檔）。
+  final int? createdAtMs;
+
   const MemoryHit({
     required this.id,
     required this.content,
@@ -135,6 +139,7 @@ class MemoryHit {
     required this.score,
     this.speakerName,
     this.createdAtLabel,
+    this.createdAtMs,
   });
 
   @override
@@ -770,6 +775,7 @@ class HybridSearchService {
           content: row['content'] as String,
           room: row['room'] as String,
           score: baseScore * decay,
+          createdAtMs: createdAt,
         );
       }).toList();
     } catch (e) {
@@ -836,6 +842,8 @@ class HybridSearchService {
               : '[$type] $title — ${row['content'] as String}',
           room: 'agent_memory',
           score: baseScore * decay,
+          // [刀2] 冷檔過濾用毫秒（ISO 解析失敗＝null＝不可證冷檔）
+          createdAtMs: created?.millisecondsSinceEpoch,
           // [指紋章 2026-10-21 ②刀1] 誰的記憶＋何時——檢索即帶出處
           speakerName: CompanionStore().fingerprintName(
               (row['owner_companion_id'] as String?) ?? 'shared'),

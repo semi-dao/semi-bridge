@@ -13,6 +13,7 @@ import 'package:bridge_app/services/compass/red_flag_reporter.dart';
 import 'package:flutter/foundation.dart';
 
 import '../agent_loop/agent_loop_tools/dream_once_tool.dart';
+import '../growth/growth_ledger.dart'; // [RSI P1] 夢卡順路 emit（fail-open）
 import 'dream_service.dart';
 import '../compass/compass_self_gauge.dart';
 import 'dream_rhythm.dart';
@@ -76,10 +77,26 @@ class DreamScheduler {
         metrics: metrics,
         regrets: regrets,
         pendingWounds: const [],
-        dreamers: const ['semiwasabi'],
+        dreamers: const ['companion'],
       );
       debugPrint('[DreamScheduler] 淺眠夢完成（${result.sessionId}，'
           '${result.conclusions} 卡）');
+
+      // [RSI P1 2026-11-27 Task 1.2] 夢卡順路 emit——夢結論卡落成入 GrowthLedger
+      // （digestion 的 dream_card 素材源；session 綁 sourceRef 可溯源）。
+      // fail-open：emit 失敗不擋夢。
+      if (result.conclusions > 0) {
+        try {
+          GrowthLedger.instance.emit(
+            sourceOrgan: 'dream_scheduler',
+            sourceRef: result.sessionId,
+            kind: 'dream_card',
+            payload: {'conclusions': result.conclusions},
+          );
+        } catch (e) {
+          debugPrint('[DreamScheduler] growth emit 失敗（fail-open）: $e');
+        }
+      }
 
       // [T9② 2026-10-17] 紅旗 → 羅盤開口排隊——夢裡看到的不安，
       // 醒來（下次開 App）用一兩句人話說給使用者聽。開口閘在

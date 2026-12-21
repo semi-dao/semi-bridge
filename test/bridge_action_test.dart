@@ -497,11 +497,11 @@ void main() {
     final memories = await MemoryStore.getAll();
 
     expect(insights.length, greaterThanOrEqualTo(3));
-    expect(memories, containsAll(insights));
-    expect(
-      memories,
-      contains('Transurfing洞察：遇到新工具或新平台時，最佳策略是把資訊消費轉成具體作品或任務輸出。'),
-    );
+    // ⚠ [記憶收斂戰線・刀4 2026-11-26] W8 prefs 寫路封存：洞察提取照舊
+    // 回傳（純函式段不動），但不再寫進 prefs 字串清單（幽靈副本死亡，
+    // prefs 只減不增）。真相源改走 MemoryGateway.writeFact——本斷言由
+    // 「prefs 已含洞察」改為「prefs 不再被寫入」（新契約锁定）。
+    expect(memories, isEmpty);
   });
 
   test('memory store recalls matching Transurfing insights', () async {

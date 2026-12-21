@@ -7,6 +7,7 @@ import 'package:bridge_app/models/brain_container/memory_source.dart';
 import 'package:bridge_app/models/brain_container/connection_type.dart';
 import 'package:bridge_app/services/brain_container/connections/connection_repository.dart';
 import 'package:bridge_app/services/brain_container/embedding/embedding_service.dart';
+import 'package:bridge_app/services/brain_container/memory_health.dart'; // [OPTIMIZE W2+W5 2026-11-24] until 讀時過濾
 
 /// 記憶檢索管線。
 ///
@@ -71,12 +72,19 @@ class MemoryRetrievalPipeline {
       final results = <RetrievalResult>[];
 
       for (final mem in similar) {
+        // [OPTIMIZE W2+W5 2026-11-24] until 讀時過濾（fail-open）：
+        // 內容尾端帶 `· until YYYY-MM-DD` 且已過期 → 本條不進 prompt
+        // （隱藏非刪除，DB 與 FTS 本體不動）。欄級 expires_at/superseded
+        // 過濾在 findSimilarMemories SQL（v18 既有）；此處補內容級後綴
+        // 這條路——寫入端未走管線的存量條目也吃得到的雙保险。
+        if (MemoryHealth.isExpired(mem.content)) continue;
+
         final similarity = 1.0 - mem.distance;
 
         // 主結果
         results.add(RetrievalResult(
           memoryId: mem.memoryId,
-          content: mem.content,
+          content: MemoryHealth.cleanContent(mem.content),
           room: mem.room,
           similarity: similarity,
           recallReason: RecallReason.vectorSimilarity,

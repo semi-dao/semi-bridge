@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "prompts": [
+    {
+      "path": "prompts/task_completeness.md",
+      "id": "task_completeness",
+      "version": "1.0.0",
+      "sha256": "83e221b10c9d7d9b64059bca78a9c2dbb1197d6a97d122e573add789da0dfe84"
+    }
+  ]
+}

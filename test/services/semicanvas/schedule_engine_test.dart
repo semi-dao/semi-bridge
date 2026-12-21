@@ -307,4 +307,27 @@ void main() {
       expect(next, DateTime(2026, 8, 1, 14, 30));
     });
   });
+  // ═══════════════════════════════════════════════════════
+  //  [P0-1 大搬家雷一 2026-12-02] paused 執行閘（鏡像雙跑防呆）
+  // ═══════════════════════════════════════════════════════
+  group('paused 執行閘（大搬家鏡像雙跑防呆）', () {
+    test('params.paused=true 一律不自動觸發（任何排程型別/到點時刻）', () {
+      final now = DateTime(2026, 12, 4, 17, 30); // 到點時刻
+      expect(engine.shouldFire({'scheduleType': 'weekly', 'weekday': 5, 'time': '17:30', 'paused': true}, now, 'n1'), isFalse);
+      expect(engine.shouldFire({'scheduleType': 'daily', 'time': '17:30', 'paused': true}, now, 'n2'), isFalse);
+      expect(engine.shouldFire({'scheduleType': 'once', 'date': '2026-12-04', 'time': '17:30', 'paused': true}, now, 'n3'), isFalse);
+    });
+    test('paused 未設/false 不誤傷既有卡（None≠true）', () {
+      final now = DateTime(2026, 12, 4, 17, 30);
+      expect(engine.shouldFire({'scheduleType': 'daily', 'time': '17:30'}, now, 'n4'), isTrue, reason: '無 paused 欄=照常觸發');
+      expect(engine.shouldFire({'scheduleType': 'daily', 'time': '17:30', 'paused': false}, now, 'n5'), isTrue, reason: 'paused=false=上線態照常觸發');
+    });
+    test('paused 字串变體也攔（vLLM 字串化病防御——代價不對稱）', () {
+      final now = DateTime(2026, 12, 4, 17, 30);
+      // 鏡像卡 params 經 MCP/LLM 路徑可能被字串化——'true'/'1' 亦視為暫停
+      // （漏跑只延後，雙跑=雙倍錢＋產出打架）
+      expect(engine.shouldFire({'scheduleType': 'daily', 'time': '17:30', 'paused': 'true'}, now, 'n6'), isFalse);
+      expect(engine.shouldFire({'scheduleType': 'daily', 'time': '17:30', 'paused': '1'}, now, 'n7'), isFalse);
+    });
+  });
 }

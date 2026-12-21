@@ -15,6 +15,7 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'causal_ledger_service.dart';
+import '../growth/growth_ledger.dart'; // [RSI P1] fork 順路 emit（fail-open）
 
 /// 一次狀態分叉的完整記錄
 @immutable
@@ -62,6 +63,11 @@ class ForkOutcome {
 class CausalForkService {
   CausalForkService._();
   static final CausalForkService instance = CausalForkService._();
+
+  /// [RSI P0 2026-11-27 Task 0.1] 記帳寫入後的縫接點（emit）——composition
+  /// root（app.dart）掛 GrowthEngine fork→branch 鏡像。未註冊時 null，
+  /// 零副作用（測試天然不觸發鏡像，不污染真生命樹庫）。fail-open。
+  static void Function(CausalEntry entry)? onForkRecorded;
 
   int _forkCounter = 0;
   final _activeForks = <String, ForkDiff>{};
@@ -114,15 +120,39 @@ class CausalForkService {
       diverged: diffs.isNotEmpty,
     );
     _activeForks[forkId] = fd;
+    final entry = CausalEntry(
+      toolName: 'causal_fork',
+      intervention: intervention,
+      contextDigest: 'L4 狀態分叉：$baselineDescription',
+      observedOutcome: '[${fd.diverged ? '分叉差異' : '無差異'}] ${diffs.take(3).join('; ')}',
+      success: true,
+      at: DateTime.now(),
+    );
     try {
-      CausalLedger.instance.record(CausalEntry(
-        toolName: 'causal_fork',
-        intervention: intervention,
-        contextDigest: 'L4 狀態分叉：$baselineDescription',
-        observedOutcome: '[${fd.diverged ? '分叉差異' : '無差異'}] ${diffs.take(3).join('; ')}',
-        success: true,
-        at: DateTime.now(),
-      ));
+      CausalLedger.instance.record(entry);
+      // [RSI P1 2026-11-27 Task 1.2] fork 順路 emit 進匯流表（消化佇列的
+      // fork 素材源；record() 通用攔截刻意排除 causal_fork，這裡是專屬路）。
+      try {
+        GrowthLedger.instance.emit(
+          sourceOrgan: 'causal_fork',
+          sourceRef: forkId,
+          kind: 'fork',
+          payload: {
+            'intervention': intervention,
+            'diverged': fd.diverged,
+            'diffs': diffs.length,
+          },
+        );
+      } catch (e) {
+        debugPrint('[CausalFork] growth emit 失敗（fail-open）: $e');
+      }
+      // [RSI P0 2026-11-27 Task 0.1] 寫入後 emit → 鏡像進生命樹（fail-open：
+      // 鏡像炸了不影響分叉本體；未註冊時 null 檢查直接跳過）
+      try {
+        onForkRecorded?.call(entry);
+      } catch (e) {
+        debugPrint('[CausalFork] 鏡像 emit 失敗（fail-open）: $e');
+      }
     } catch (_) {} // fail-open：分叉成功但不因記帳失敗而毀
 
     debugPrint('[CausalFork] $forkId 完成：${diffs.length} 項差異');

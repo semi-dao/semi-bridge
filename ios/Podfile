@@ -39,5 +39,13 @@ end
 post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_ios_build_settings(target)
+    # [12-19 修復，比照 12-10 先例] Xcode 27 拒收 IPHONEOS_DEPLOYMENT_TARGET < 15
+    # 的舊 plugin target（9.0/12.0/13.0/14.0 全數 Target Integrity 打槍）——統一抬 16.0
+    target.build_configurations.each do |config|
+      current = config.build_settings['IPHONEOS_DEPLOYMENT_TARGET']
+      if current.nil? || current.to_f < 16.0
+        config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '16.0'
+      end
+    end
   end
 end

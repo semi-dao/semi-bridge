@@ -9,10 +9,21 @@ import 'desktop_bridge_gateway_protocol.dart';
 import 'desktop_bridge_pairing_contract.dart';
 import 'mobile/mobile_device_token_store.dart' show DeviceTokenService;
 import 'mobile/mobile_task_whitelist.dart';
+// [手機發送喚醒agent 刀A 2026-11-22] 沿用 ChatRelayHandler 的 controller
+// 接線真相源（bridge_desktop_screen wireChatRelay 已接），零新接線。
+import 'mobile/chat_relay_handler.dart';
 import 'vector_db/asset_index_service.dart';
 import 'vector_db/hybrid_search_service.dart';
 import 'conversation_store.dart';
 import 'file_tag_store.dart';
+// [2026-11-22 陀飛輪+夢磚] dreamList 通道糧道（生命樹夢境主幹）
+import 'life_tree/life_tree_store.dart';
+// [SPEC §9.2-1 殘項清償 2026-11-24] projectDoorList/companionList 糧道
+import 'project_door_store.dart';
+import 'companion_store.dart';
+// [SPEC §9.5 按鈕③地基 2026-11-24] taskToggle/taskRunNow/artifacts 糧道
+import 'hermes_cron_service.dart';
+import 'vector_db/folder_origin_service.dart';
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as imglib;
@@ -20,7 +31,8 @@ import 'vector_db/asset_sandbox.dart';
 import 'vector_db/vector_sketch_service.dart';
 import '../models/conversation.dart';
 import '../models/schedule_card.dart' show ScheduleWarmth;
-import 'schedule_registry.dart' show ScheduleRegistry;
+import 'schedule_registry.dart' show ScheduleRegistry, ScheduleRegistryException;
+import 'now/now_content.dart' show pickRecentRealDreams; // [此刻牆 2026-12-02]
 
 typedef DesktopBridgeRuntimePayloadProvider = Map<String, dynamic> Function();
 typedef DesktopBridgeGatewayLifecycleListener = void Function();
@@ -113,6 +125,25 @@ class DesktopBridgeLocalGatewayHandle {
         'parentId': parentId,
         'event': event,
         'squadId': squadId,
+        'at': DateTime.now().toIso8601String(),
+      },
+    ));
+  }
+
+  /// 向所有已連線手機推播對話變動。
+  ///
+  /// [手機發送喚醒agent 刀B 2026-11-22] 某對話寫入新訊息（手機 append /
+  /// agent 回應落盤）時廣播。手機若正看該對話即 debounce 重抓 history。
+  /// 機制同 vaultChanged/squadChanged：走 [pushToAll] 廣播全部連線。
+  void pushConversationChanged({
+    required String conversationId,
+    DateTime? updatedAt,
+  }) {
+    pushToAll(DesktopBridgeGatewayPush(
+      type: DesktopBridgeGatewayMessageType.conversationChanged,
+      payload: {
+        'conversationId': conversationId,
+        'updatedAt': (updatedAt ?? DateTime.now()).toIso8601String(),
         'at': DateTime.now().toIso8601String(),
       },
     ));
@@ -451,7 +482,18 @@ class DesktopBridgeLocalGateway {
         return _handleConversationDelete(request);
       }
       if (request.type == DesktopBridgeGatewayMessageType.conversationAppend) {
-        return _handleConversationAppend(request);
+        return _handleConversationAppend(request, handle);
+      }
+      // [手機寫入端① 2026-11-26] 新建對話回流——桌面 ConversationStore 為
+      // 真相源語意不變：手機不本地自生，經本 request 請桌面（唯一寫者）
+      // 落盤後回傳真 conversation。⚠️ 必 return（11-15 教訓：漏 return
+      // 掉進 protocol fallback 被退件）。
+      if (request.type == DesktopBridgeGatewayMessageType.conversationCreate) {
+        return _handleConversationCreate(request, handle);
+      }
+      // [手機寫入端② 2026-11-26] vault 標籤寫回（最小面：tag 增刪）
+      if (request.type == DesktopBridgeGatewayMessageType.vaultTagUpdate) {
+        return _handleVaultTagUpdate(request, handle);
       }
       if (request.type == DesktopBridgeGatewayMessageType.vaultSearch) {
         return _handleVaultSearch(request);
@@ -465,9 +507,27 @@ class DesktopBridgeLocalGateway {
       if (request.type == DesktopBridgeGatewayMessageType.vaultFile) {
         return await _handleVaultFile(request);
       }
+      // [2026-11-22 陀飛輪+夢磚] 時刻磚夢列：最近夢境結論卡（fail-open）
+      if (request.type == DesktopBridgeGatewayMessageType.dreamList) {
+        return _handleDreamList(request);
+      }
+      // [SPEC §9.2-1 殘項清償 2026-11-24] 門清單／夥伴清單（讀 store，fail-open）
+      if (request.type == DesktopBridgeGatewayMessageType.projectDoorList) {
+        return await _handleProjectDoorList(request);
+      }
+      if (request.type == DesktopBridgeGatewayMessageType.companionList) {
+        return await _handleCompanionList(request);
+      }
       // [SPEC §8.3 2026-11-14] 手機任務面板
       if (request.type == DesktopBridgeGatewayMessageType.taskList) {
         return _handleTaskList(request);
+      }
+      // [SPEC §9.5 按鈕③地基 2026-11-24] 上線/下架＋立即執行一次
+      if (request.type == DesktopBridgeGatewayMessageType.taskToggle) {
+        return await _handleTaskToggle(request);
+      }
+      if (request.type == DesktopBridgeGatewayMessageType.taskRunNow) {
+        return await _handleTaskRunNow(request);
       }
 
       // --- 同步請求：委派給 protocol ---
@@ -893,8 +953,13 @@ class DesktopBridgeLocalGateway {
   /// [SPEC §8.2] 手機 → 桌面：發送訊息到對話。
   /// payload: {conversationId, role, content}
   /// role = 'user' | 'assistant'
+  ///
+  /// [手機發送喚醒agent 刀A 2026-11-22] append 成功後非同步觸發 agent 回應
+  /// （fire-and-forget，不阻塞本回應）。解法見 _triggerAgentForMobileMessage
+  /// 註解：只走「指定對話＝桌面活躍對話」直送路，否則先切對話再送、不切回。
   Future<DesktopBridgeGatewayResponse> _handleConversationAppend(
-      DesktopBridgeGatewayRequest request) async {
+      DesktopBridgeGatewayRequest request,
+      DesktopBridgeLocalGatewayHandle handle) async {
     try {
       final convId = request.payload['conversationId'] as String? ?? '';
       final role = request.payload['role'] as String? ?? 'user';
@@ -936,6 +1001,31 @@ class DesktopBridgeLocalGateway {
           error: 'conversation not found.',
         );
       }
+
+      // ── [手機發送喚醒agent 刀A 2026-11-22] 手機 user 訊息 → 喚醒 agent ──
+      // 「指定對話 vs 活躍對話」解法（單寫者制，詳見 _triggerAgentForConversation）：
+      // controller 可用時**不在此直寫 store**——交由 sendDirectMessage 走完整
+      // 主鏈（人格注入/自動命名/落盤全沿用，零重複訊息）。controller 不可用
+      // （未接線/測試環境）→ 落入下方舊 store append 路，行為回溯相容。
+      // role=assistant（手機代寫助手訊息，罕用）不動觸發發，照舊純 append。
+      if (role == 'user') {
+        final controller = ChatRelayHandler.controllerProvider?.call();
+        if (controller != null && !_agentInFlight.contains(convId)) {
+          _agentInFlight.add(convId);
+          unawaited(_triggerAgentForConversation(
+              controller, convId, content, handle));
+          return DesktopBridgeGatewayResponse(
+            requestId: request.id,
+            type: DesktopBridgeGatewayMessageType.conversationAppend,
+            ok: true,
+            payload: {
+              'conversationId': convId,
+              'messageId': 'agent-relay',
+              'agentTriggered': true,
+            },
+          );
+        }
+      }
       
       // 建立新訊息
       final newMessage = Message(
@@ -947,13 +1037,34 @@ class DesktopBridgeLocalGateway {
       );
       
       // 更新對話
+      // [2026-11-22 桌面側欄樹狀歸位] 刀2：自動命名補漏——Gateway 直存
+      // ConversationStore 繞過 controller 的 _maybeAutoTitle，手機端訊息
+      // 進未命名對話永遠掛（未命名）。此路徑最小版：首則 user 訊息前 12 字
+      // （空白折行壓扁＝敏感過濾照舊：不帶控制字元/多行原文進標題）。
+      String? autoTitle;
+      if (role == 'user' &&
+          (conv.title == '未命名對話' || conv.title.isEmpty)) {
+        var t = content
+            .replaceAll(RegExp(r'\n+'), ' ')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+        if (t.isNotEmpty) {
+          autoTitle = t.length <= 12 ? t : t.substring(0, 12);
+        }
+      }
       final updatedConv = conv.copyWith(
+        title: autoTitle, // null → copyWith 保留原標題
         messages: [...conv.messages, newMessage],
         updatedAt: DateTime.now(),
       );
       
       await ConversationStore.save(updatedConv);
-      
+
+      // [刀B 2026-11-22] 直寫 store 路（controller 不可用的 fallback／
+      // role=assistant 代寫路）也要廣播——手機正看此對話即重抓。
+      handle.pushConversationChanged(
+          conversationId: convId, updatedAt: updatedConv.updatedAt);
+
       return DesktopBridgeGatewayResponse(
         requestId: request.id,
         type: DesktopBridgeGatewayMessageType.conversationAppend,
@@ -974,6 +1085,291 @@ class DesktopBridgeLocalGateway {
   }
 
   int _messageCounter = 0;
+
+  /// [手機寫入端① 2026-11-26] 手機新建對話回流。
+  ///
+  /// 真相源語意：桌面 ConversationStore 是唯一真相源，新建由桌面端落盤
+  /// （gateway 代筆＝仍是「桌面寫」），手機端不再靠本地佔位等 append
+  /// 撿回。冪等防呆：payload 可帶 clientConversationId（手機臨時 id），
+  /// 同 id 已存在＝直接回現有的（重試/多端連發不雙生）。
+  /// 落盤後 pushConversationChanged 廣播（新建＝該對話發生變動語意，
+  /// 比照 squadChanged「新節點出現在樹上」推重抓）＋順手喚醒桌面侧欄
+  /// refreshConversations（既有 controllerProvider 接線，零新接線）。
+  Future<DesktopBridgeGatewayResponse> _handleConversationCreate(
+      DesktopBridgeGatewayRequest request,
+      DesktopBridgeLocalGatewayHandle handle) async {
+    try {
+      final title = (request.payload['title'] as String? ?? '')
+          .replaceAll(RegExp(r'[\r\n]+'), ' ')
+          .trim();
+      final projectDoorId = request.payload['projectDoorId'] as String?;
+      final groupId = request.payload['groupId'] as String?;
+      // 冪等鍵：手機臨時 id（mob-*）或其他穩定 id。白名單 regex 防注入。
+      final clientId = request.payload['clientConversationId'] as String?;
+      final reuseId = clientId != null &&
+              RegExp(r'^[\w\-.]{1,64}$').hasMatch(clientId)
+          ? clientId
+          : null;
+
+      if (reuseId != null) {
+        final existing = (await ConversationStore.getAll())
+            .where((c) => c.id == reuseId)
+            .firstOrNull;
+        if (existing != null) {
+          return DesktopBridgeGatewayResponse(
+            requestId: request.id,
+            type: DesktopBridgeGatewayMessageType.conversationCreate,
+            ok: true,
+            payload: {
+              'conversation': _conversationSummary(existing),
+              'reused': true,
+            },
+          );
+        }
+      }
+
+      final now = DateTime.now();
+      final conv = Conversation(
+        id: reuseId ??
+            '${now.millisecondsSinceEpoch}_c$_messageCounter', // 防撞同 ms
+        title: title.isEmpty ? '未命名對話' : title,
+        createdAt: now,
+        updatedAt: now,
+        messages: const [],
+        projectDoorId:
+            (projectDoorId != null && projectDoorId.isNotEmpty)
+                ? projectDoorId
+                : null,
+        groupId: (groupId != null && groupId.isNotEmpty) ? groupId : null,
+      );
+      _messageCounter++;
+      await ConversationStore.save(conv);
+
+      // 新建＝該對話發生變動——語意掛進既有 conversationChanged 廣播
+      handle.pushConversationChanged(
+          conversationId: conv.id, updatedAt: conv.updatedAt);
+      // 桌面侧栏即时刷新（既有 controllerProvider 接線；null/失敗靜默，
+      // 桌面切 tab 本就會 _loadConversations，這只是順路）
+      try {
+        final controller = ChatRelayHandler.controllerProvider?.call();
+        if (controller != null) {
+          await controller.refreshConversations();
+        }
+      } catch (_) {}
+
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.conversationCreate,
+        ok: true,
+        payload: {
+          'conversation': _conversationSummary(conv),
+          'reused': false,
+        },
+      );
+    } catch (e) {
+      // 寫入類頻道誠實紅字（寧假失敗不假成功）
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.conversationCreate,
+        ok: false,
+        error: 'conversationCreate failed: $e',
+      );
+    }
+  }
+
+  /// conversation summary 欄位組裝（同 conversationList item 格式子集——
+  /// 手機 UI 併入清單讀的就是這些欄）
+  Map<String, dynamic> _conversationSummary(Conversation c) => {
+        'id': c.id,
+        'title': c.title,
+        'type': c.type.label,
+        'companionId': c.companionId,
+        'projectDoorId': c.projectDoorId,
+        'taskBinding': c.taskBinding,
+        'parentConversationId': c.parentConversationId,
+        'canvasId': c.canvasId,
+        'groupId': c.groupId,
+        'updatedAt': c.updatedAt.toIso8601String(),
+        'messageCount': c.messages.length,
+        'lastPreview': '',
+      };
+
+  /// [手機寫入端② 2026-11-26] vault 標籤寫回（最小寫回面＝tag 增刪）。
+  ///
+  /// 範圍取捨：只做標籤（標籤是純索引資料、寫 FileTagStore 不碰檔案本體、
+  /// 失敗可回滾）——檔案上傳/內容編輯屬後續波次，本刀不做。
+  /// 安全鐵則同 vaultFile：path 必須在 vault manifest 內（防手機端對任意
+  /// 路徑寫標籤＝資料主權綠區守則）。標籤本身走 FileTag.normalizeName
+  /// 正規化（小寫去空白），add/remove 皆冪等。
+  /// 寫成功 → vaultChanged 推播（payload 帶 tagUpdated 標記）雙向同步：
+  /// 手機 vault 頁靠 vaultVersion bump 重抓；桌面端 FileTagStore 即真相源
+  /// （prefs 單檔，桌面下次讀取自然看到新值）。
+  Future<DesktopBridgeGatewayResponse> _handleVaultTagUpdate(
+      DesktopBridgeGatewayRequest request,
+      DesktopBridgeLocalGatewayHandle handle) async {
+    try {
+      final path = request.payload['path'] as String? ?? '';
+      final add = (request.payload['add'] as List? ?? const [])
+          .map((e) => e.toString())
+          .where((s) => s.trim().isNotEmpty)
+          .toList();
+      final remove = (request.payload['remove'] as List? ?? const [])
+          .map((e) => e.toString())
+          .where((s) => s.trim().isNotEmpty)
+          .toList();
+      if (path.isEmpty) {
+        return DesktopBridgeGatewayResponse(
+          requestId: request.id,
+          type: DesktopBridgeGatewayMessageType.vaultTagUpdate,
+          ok: false,
+          error: 'path required.',
+        );
+      }
+      if (add.isEmpty && remove.isEmpty) {
+        return DesktopBridgeGatewayResponse(
+          requestId: request.id,
+          type: DesktopBridgeGatewayMessageType.vaultTagUpdate,
+          ok: false,
+          error: 'add/remove at least one label required.',
+        );
+      }
+
+      // 路徑白名單：manifest 裡才給寫（防任意路徑貼標籤，同 vaultFile 讀側）
+      await _vaultSandbox.ensurePrefsLoaded();
+      final indexService = _vaultIndex();
+      await indexService.loadManifests();
+      final entry = indexService.allFiles
+          .cast<ManifestFile?>()
+          .firstWhere((mf) => mf!.path == path, orElse: () => null);
+      if (entry == null) {
+        return DesktopBridgeGatewayResponse(
+          requestId: request.id,
+          type: DesktopBridgeGatewayMessageType.vaultTagUpdate,
+          ok: false,
+          error: 'File not in vault manifest.',
+        );
+      }
+
+      // 寫 FileTagStore（add 先 remove 後——同名同時出現時 remove 贏，
+      // 語意＝「明確移除」優先於殘留）
+      final tagStore = FileTagStore();
+      for (final label in add) {
+        await tagStore.tagFile(path, label);
+      }
+      for (final label in remove) {
+        await tagStore.untagFile(path, label);
+      }
+      final after = await tagStore.tagsForFile(path);
+
+      // 雙向同步：vaultChanged 推播（tagUpdated 標記——手機 vault 頁
+      // vaultVersion bump 自然重抓標籤清單＋檔案列表）
+      handle.pushToAll(DesktopBridgeGatewayPush(
+        type: DesktopBridgeGatewayMessageType.vaultChanged,
+        payload: {
+          'newFiles': 0,
+          'updatedFiles': 0,
+          'taggedFiles': 1,
+          'tagUpdatedPath': path,
+          'at': DateTime.now().toIso8601String(),
+        },
+      ));
+
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.vaultTagUpdate,
+        ok: true,
+        payload: {
+          'path': path,
+          'tags': after.map((t) => t.label).toList(),
+        },
+      );
+    } catch (e) {
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.vaultTagUpdate,
+        ok: false,
+        error: 'vaultTagUpdate failed: $e',
+      );
+    }
+  }
+
+  /// [刀A 2026-11-22] 防重入：agent 回應進行中的對話 id 集合。
+  /// 同一對話 append 連發時，第二則在第一則回應跑完前不再重複觸發。
+  final Set<String> _agentInFlight = {};
+
+  /// [刀A 2026-11-22] 「指定對話 vs 活躍對話」解法（單寫者制）：
+  ///
+  /// sendDirectMessage 注入的是 controller 當前活躍對話（_currentConversation）。
+  /// 若手機指定的對話恰好＝活躍對話：直接送，零風險。
+  /// 若不是：先 switchConversation 切過去再送——**送完不切回**：
+  ///   1. switchConversation 本身會先 save 舊對話再 reload 新對話，切回反而
+  ///      多一次「save 正在被 agent 回應修改的對話」競態窗口（agent 主鏈結尾
+  ///      自己會 save，中途切回可能把半寫狀態存回去）。
+  ///   2. 「手機訊息把桌面帶到該對話」是共視語意（Discord/Teams 同行為），
+  ///      不是副作用。桌面使用者主動切走＝controller 更新，agent 主鏈落盤
+  ///      仍寫 _currentConversation＝agent 自己切過去的那則，無錯置。
+  ///   3. 若 agent 正忙（isLoading，插嘴機制會把訊息注入現行 queue——那是
+  ///      活躍對話的 queue，會錯置）：等它 idle 再切再送（輪詢上限 60s，
+  ///      逾時降級為純 append 直寫 store，訊息不丟）。
+  /// sendDirectMessage 內部自帶 user 訊息入列＋落盤＋自動命名，故此路不另寫
+  /// store（避免重複訊息）。完成後 push conversationChanged 通知手機重抓。
+  Future<void> _triggerAgentForConversation(dynamic controller, String convId,
+      String text, DesktopBridgeLocalGatewayHandle handle) async {
+    try {
+      // 已在該對話 → 直送；否則切過去（不等 agent idle 的判断在下面循環）
+      if (controller.currentConversation?.id != convId) {
+        // agent 忙碌時延後（插嘴會錯置到別的對話的 queue）
+        for (var i = 0; i < 120 && controller.isLoading == true; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+        }
+        if (controller.currentConversation?.id != convId) {
+          if (controller.isLoading == true) {
+            // 60s 仍忙——降級純 append（不丟訊息），不冒錯置險
+            await _fallbackAppendWithoutAgent(convId, text, handle);
+            return;
+          }
+          final target = await ConversationStore.getById(convId);
+          if (target != null) {
+            await controller.switchConversation(target);
+          }
+        }
+      }
+      await controller.sendDirectMessage(text);
+    } catch (_) {
+      // 誠實兜底：agent 路失敗 → 至少把訊息寫進 store（訊息永不丟）
+      try {
+        await _fallbackAppendWithoutAgent(convId, text, handle);
+      } catch (_) {}
+    } finally {
+      _agentInFlight.remove(convId);
+      // [刀B] agent 回應（assistant 訊息）落盤後廣播——手機正看即重抓
+      handle.pushConversationChanged(conversationId: convId);
+    }
+  }
+
+  /// [刀A 兜底] agent 路走不通（controller 忙爆超时/拋錯）→ 純 append 直寫
+  /// store（＝舊行為），保證手機訊息不蒸發。
+  Future<void> _fallbackAppendWithoutAgent(String convId, String content,
+      DesktopBridgeLocalGatewayHandle handle) async {
+    final conv = (await ConversationStore.getAll())
+        .where((c) => c.id == convId)
+        .firstOrNull;
+    if (conv == null) return;
+    final msg = Message(
+      id: '${DateTime.now().millisecondsSinceEpoch}_$_messageCounter',
+      role: 'user',
+      content: content,
+      timestamp: DateTime.now(),
+    );
+    _messageCounter++;
+    final updated = conv.copyWith(
+      messages: [...conv.messages, msg],
+      updatedAt: DateTime.now(),
+    );
+    await ConversationStore.save(updated);
+    handle.pushConversationChanged(
+        conversationId: convId, updatedAt: updated.updatedAt);
+  }
 
   /// [SPEC 開光手機版 2026-11-13] 手機視網膜照片落地——base64 PNG 存
   /// App Support/phone_retina/latest.png（覆蓋式快照；Blue 不在電腦前
@@ -1179,11 +1575,19 @@ class DesktopBridgeLocalGateway {
       files.sort((a, b) => b.modified.compareTo(a.modified));
       final total = files.length;
       const imgExtsForKind = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'};
+      // [2026-12-18 標籤驅動此刻牆·刀3] 手機牆同吃標籤：tags 由 asset_index
+      // 一次撈全注入池項（fail-open：DB 未開＝空表＝退回路徑規則）。
+      final tagsByKeyForPhone = indexService.getAllTagsIndex();
       final page = files
           .skip(offset)
           .take(limit)
           .map((mf) {
-            final j = mf.toJson();
+            final withTags = mf.tags.isEmpty
+                ? (mf.copyWithTags(tagsByKeyForPhone[mf.path] ??
+                    tagsByKeyForPhone['${mf.folder}/${mf.path}'] ??
+                    const []))
+                : mf;
+            final j = withTags.toJson();
             // kind：副檔名判斷（手機端免重算）——圖=image 其餘=text。
             j['kind'] = imgExtsForKind
                     .contains(mf.path.toLowerCase().split('.').last)
@@ -1204,6 +1608,114 @@ class DesktopBridgeLocalGateway {
         type: DesktopBridgeGatewayMessageType.vaultList,
         ok: false,
         error: 'vaultList failed: $e',
+      );
+    }
+  }
+
+  /// [2026-11-22 陀飛輪+夢磚] dreamList：最近夢境結論卡（時刻磚夢列）。
+  /// 資料源 = LifeTreeStore.recentDreams（生命樹夢境主幹，桌面端 sqlite 同步
+  /// API——recentDreams 內部已 fail-open 回空表）。回 payload.dreams 依
+  /// created_at 新→舊，每筆 {conclusion, decision, createdAt}。
+  DesktopBridgeGatewayResponse _handleDreamList(
+    DesktopBridgeGatewayRequest request,
+  ) {
+    try {
+      final limit = ((request.payload['limit'] as num?)?.toInt() ?? 2)
+          .clamp(1, 20);
+      // [11-24 Blue 令] 列「最近的真夢」：①過濾空殼結論 ②同 conclusion
+      // 去重 ③一天一夢（同日多張卡=同一場夢 session 拆卡，取最新一筆代表
+      // 當天）。[此刻牆 2026-12-02 搬家清單3] 判讀收編 now_content.dart
+      // 單一真相源——手機時刻磚／桌面此刻帶／本通道三處共用同一過濾。
+      final picked = pickRecentRealDreams(limit: limit);
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.dreamList,
+        ok: true,
+        payload: {'dreams': picked},
+      );
+    } catch (e) {
+      // fail-open：夢資料讀不到（DB 未建/無權限）＝回空列表而非錯誤——
+      // 時刻磚沒有夢列依然是一面完整的牆。
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.dreamList,
+        ok: true,
+        payload: const {'dreams': []},
+      );
+    }
+  }
+
+  /// [SPEC §9.2-1 殘項清償 2026-11-24] projectDoorList：專案門清單。
+  /// 資料源 = ProjectDoorStore.loadAll()（SharedPreferences
+  /// bridge_project_doors_v0，內部已按 updatedAt 新→舊排序且过滤 isValid）。
+  /// 每筆精簡為 {id, name, createdAt}——name=門的 title（對話 tab L1
+  /// 工作區列的名稱糧道，取代 id 前 8 碼妥協）。fail-open：讀不到=空表。
+  Future<DesktopBridgeGatewayResponse> _handleProjectDoorList(
+    DesktopBridgeGatewayRequest request,
+  ) async {
+    try {
+      final doors = await const ProjectDoorStore().loadAll();
+      final limit = ((request.payload['limit'] as num?)?.toInt() ?? 100)
+          .clamp(1, 200);
+      final items = [
+        for (final d in doors.take(limit))
+          {
+            'id': d.id,
+            'name': d.title,
+            'createdAt': d.createdAt.toIso8601String(),
+          },
+      ];
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.projectDoorList,
+        ok: true,
+        payload: {'total': items.length, 'doors': items},
+      );
+    } catch (e) {
+      // fail-open：同 dreamList——清單讀不到回空表而非錯誤。
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.projectDoorList,
+        ok: true,
+        payload: const {'total': 0, 'doors': []},
+      );
+    }
+  }
+
+  /// [SPEC §9.2-1 殘項清償 2026-11-24] companionList：夥伴清單。
+  /// 資料源 = CompanionStore.all（單例，bridge_companions_v1）。未 init 時
+  /// 先補 init()（冪等，從 prefs 載入）。每筆 {id, name, avatar?}——
+  /// avatar=定稿主形象圖路徑（未生成=欄位省略）。fail-open：任何異常回空表。
+  Future<DesktopBridgeGatewayResponse> _handleCompanionList(
+    DesktopBridgeGatewayRequest request,
+  ) async {
+    try {
+      final store = CompanionStore();
+      if (!store.isInitialized) {
+        await store.init();
+      }
+      final limit = ((request.payload['limit'] as num?)?.toInt() ?? 100)
+          .clamp(1, 200);
+      final items = [
+        for (final c in store.all.take(limit))
+          {
+            'id': c.id,
+            'name': c.name,
+            if (c.avatarImagePath != null) 'avatar': c.avatarImagePath,
+          },
+      ];
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.companionList,
+        ok: true,
+        payload: {'total': items.length, 'companions': items},
+      );
+    } catch (e) {
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.companionList,
+        ok: true,
+        payload: const {'total': 0, 'companions': []},
       );
     }
   }
@@ -1405,11 +1917,18 @@ class DesktopBridgeLocalGateway {
 
   /// [SPEC §8.3 2026-11-14] 手機任務面板：列出排程任務
   /// 回傳 ScheduleCard 轉換的 TaskCardData（id/名稱/狀態/前次成敗/產出檔案）
+  ///
+  /// [SPEC §9.5 按鈕③地基 2026-11-24] 兩欄新增（UI 隊資料源）：
+  /// - `enabled`：下架任務不再消失，帶 enabled:false 顯示下架態
+  ///   （includeDisabled=true 改這裡，桌面看板走預設 false 行為不變）。
+  /// - `artifacts`：產出檔案清單 ≤3 筆 [{name, time}]（FolderOriginService
+  ///   task_asset_links 反查，fail-open 無連結=空列表）。
   Future<DesktopBridgeGatewayResponse> _handleTaskList(
     DesktopBridgeGatewayRequest request,
   ) async {
     try {
-      final cards = await ScheduleRegistry.instance.loadAll();
+      final cards = await ScheduleRegistry.instance
+          .loadAll(includeDisabled: true);
       final taskList = <Map<String, dynamic>>[];
       for (final card in cards) {
         taskList.add({
@@ -1423,6 +1942,11 @@ class DesktopBridgeLocalGateway {
           'lastRunError': card.lastRunError,
           'warmth': card.warmth == ScheduleWarmth.life ? 'life' : 'work',
           'warmLine': card.warmLine,
+          'enabled': card.enabled,
+          'artifacts': FolderOriginService.instance
+              .artifactsForTask(card.id)
+              .map((a) => {'name': a['name'], 'time': a['time']})
+              .toList(),
         });
       }
       return DesktopBridgeGatewayResponse(
@@ -1437,6 +1961,88 @@ class DesktopBridgeLocalGateway {
         type: DesktopBridgeGatewayMessageType.taskList,
         ok: false,
         error: 'taskList failed: $e',
+      );
+    }
+  }
+
+  /// [SPEC §9.5 按鈕③地基 2026-11-24] 上線/下架：改 Hermes jobs.json 的
+  /// enabled（原子寫 temp→rename，同款 hermes pause/resume 的欄位語義）。
+  /// payload: {id, enabled}。回 {enabled: 新值}；id 不存在/檔案異常誠實 ok:false。
+  Future<DesktopBridgeGatewayResponse> _handleTaskToggle(
+    DesktopBridgeGatewayRequest request,
+  ) async {
+    final id = request.payload['id']?.toString();
+    final enabled = request.payload['enabled'];
+    if (id == null || id.isEmpty || enabled is! bool) {
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.taskToggle,
+        ok: false,
+        error: 'taskToggle 需要 {id: String, enabled: bool}',
+      );
+    }
+    try {
+      final newValue =
+          await ScheduleRegistry.instance.setJobEnabled(id, enabled);
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.taskToggle,
+        ok: true,
+        payload: {'enabled': newValue},
+      );
+    } on ScheduleRegistryException catch (e) {
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.taskToggle,
+        ok: false,
+        error: 'taskToggle failed: $e',
+      );
+    } catch (e) {
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.taskToggle,
+        ok: false,
+        error: 'taskToggle failed: $e',
+      );
+    }
+  }
+
+  /// [SPEC §9.5 按鈕③地基 2026-11-24] 立即執行一次：hermes cron run 觸發。
+  /// payload: {id}。成功 {started:true}（排入下个 scheduler tick 非同步跑）；
+  /// 觸發通道不存在/失敗誠實 ok:false——不假成功。
+  Future<DesktopBridgeGatewayResponse> _handleTaskRunNow(
+    DesktopBridgeGatewayRequest request,
+  ) async {
+    final id = request.payload['id']?.toString();
+    if (id == null || id.isEmpty) {
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.taskRunNow,
+        ok: false,
+        error: 'taskRunNow 需要 {id: String}',
+      );
+    }
+    try {
+      await HermesCronService.instance.runJobNow(id);
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.taskRunNow,
+        ok: true,
+        payload: {'started': true},
+      );
+    } on HermesCronException catch (e) {
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.taskRunNow,
+        ok: false,
+        error: 'taskRunNow failed: $e',
+      );
+    } catch (e) {
+      return DesktopBridgeGatewayResponse(
+        requestId: request.id,
+        type: DesktopBridgeGatewayMessageType.taskRunNow,
+        ok: false,
+        error: 'taskRunNow failed: $e',
       );
     }
   }

@@ -31,6 +31,7 @@
 		B4B40002004BF00000000A02 /* ScreenCaptureNative.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4B40001004BF00000000A01 /* ScreenCaptureNative.swift */; };
 		B4B40002004BF00000000B02 /* ComputerUseNative.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4B40001004BF00000000B01 /* ComputerUseNative.swift */; };
 		B4B40002004BF00000000C02 /* SystemRoutineNative.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4B40001004BF00000000C01 /* SystemRoutineNative.swift */; };
+		D7D70002004BF00000000D02 /* DragRescue.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7D70001004BF00000000D01 /* DragRescue.swift */; };
 		91416C4A0AAC2EEA5A74211F /* Pods_RunnerTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = EBA9AC0301DAAAEFD511CCAD /* Pods_RunnerTests.framework */; };
 		F1E147AA896205B422947B07 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E46E29D072EFA7BF9D405050 /* Pods_Runner.framework */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
@@ -83,6 +84,7 @@
 		B4B40001004BF00000000A01 /* ScreenCaptureNative.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenCaptureNative.swift; sourceTree = "<group>"; };
 		B4B40001004BF00000000B01 /* ComputerUseNative.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputerUseNative.swift; sourceTree = "<group>"; };
 		B4B40001004BF00000000C01 /* SystemRoutineNative.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemRoutineNative.swift; sourceTree = "<group>"; };
+		D7D70001004BF00000000D01 /* DragRescue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DragRescue.swift; sourceTree = "<group>"; };
 		33CEB47222A05771004F2AC0 /* Flutter-Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Debug.xcconfig"; sourceTree = "<group>"; };
 		33CEB47422A05771004F2AC0 /* Flutter-Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Release.xcconfig"; sourceTree = "<group>"; };
 		33CEB47722A0578A004F2AC0 /* Flutter-Generated.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = "Flutter-Generated.xcconfig"; path = "ephemeral/Flutter-Generated.xcconfig"; sourceTree = "<group>"; };
@@ -193,6 +195,7 @@
 				B4B40001004BF00000000A01 /* ScreenCaptureNative.swift */,
 				B4B40001004BF00000000B01 /* ComputerUseNative.swift */,
 				B4B40001004BF00000000C01 /* SystemRoutineNative.swift */,
+				D7D70001004BF00000000D01 /* DragRescue.swift */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
 				33CC11242044D66E0003C045 /* Resources */,
@@ -464,6 +467,7 @@
 				B4B40002004BF00000000A02 /* ScreenCaptureNative.swift in Sources */,
 				B4B40002004BF00000000B02 /* ComputerUseNative.swift in Sources */,
 				B4B40002004BF00000000C02 /* SystemRoutineNative.swift in Sources */,
+				D7D70002004BF00000000D02 /* DragRescue.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
 			);
@@ -505,7 +509,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = farm.semiwasabi.bridgeApp.RunnerTests;
+				PRODUCT_BUNDLE_IDENTIFIER = bridge_app.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/bridge_app.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/bridge_app";
@@ -520,7 +524,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = farm.semiwasabi.bridgeApp.RunnerTests;
+				PRODUCT_BUNDLE_IDENTIFIER = bridge_app.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/bridge_app.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/bridge_app";
@@ -535,7 +539,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = farm.semiwasabi.bridgeApp.RunnerTests;
+				PRODUCT_BUNDLE_IDENTIFIER = bridge_app.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/bridge_app.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/bridge_app";
@@ -583,7 +587,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 11.0;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;
@@ -666,7 +670,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 11.0;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				MTL_ENABLE_DEBUG_INFO = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
@@ -679,6 +683,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
+				ARCHS = (arm64);
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ANALYZER_NONNULL = YES;
@@ -716,7 +721,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 11.0;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;

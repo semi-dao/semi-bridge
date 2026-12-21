@@ -148,6 +148,37 @@ class FolderOriginService {
     }
   }
 
+  /// [SPEC §9.5 按鈕③地基 2026-11-24] 任務產出檔案清單（taskList 的
+  /// artifacts 糧道——UI 隊產出檔案區資料源）。
+  ///
+  /// task_asset_links JOIN asset_index 反查（schema：from_v12_to_v13），
+  /// 依檔案修改時間新→舊，上限 [limit] 筆，每筆 {name, time(iso8601)}。
+  /// DB 未初始化/表不存在/無連結 → fail-open 回空列表（taskList 不因 artefacts 爆）。
+  List<Map<String, String>> artifactsForTask(String taskId, {int limit = 3}) {
+    if (taskId.isEmpty) return const [];
+    try {
+      final db = BrainDatabase.instance.db;
+      final rows = db.select(
+        'SELECT a.file_name AS name, a.file_modified AS modified '
+        'FROM task_asset_links l JOIN asset_index a ON a.id = l.asset_id '
+        'WHERE l.task_id = ? '
+        'ORDER BY a.file_modified DESC LIMIT ?',
+        [taskId, limit],
+      );
+      return [
+        for (final r in rows)
+          {
+            'name': (r['name'] as String? ?? ''),
+            'time': DateTime.fromMillisecondsSinceEpoch(
+              (r['modified'] as int? ?? 0),
+            ).toIso8601String(),
+          }
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
   /// 主題詞表：term → related（屬性聯動查詢擴展用）。
   List<String> expandQuery(String term) {
     try {

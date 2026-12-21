@@ -19,6 +19,7 @@ import 'package:bridge_app/theme/tier_style.dart';
 import 'package:bridge_app/widgets/trust/agent_seal.dart'; // [Blue 令] 蓋章制度
 import 'package:bridge_app/screens/life_tree_screen.dart'; // [小葵 2026-10-05 Blue 令] 生命樹觀景窗
 import 'package:bridge_app/services/life_tree/life_tree_store.dart'; // 入口卡統計
+import 'package:go_router/go_router.dart'; // [B隊 2026-11-26] semi靈魂入口導航
 
 class CompassScreen extends StatefulWidget {
   const CompassScreen({super.key});
@@ -138,6 +139,11 @@ class _CompassScreenState extends State<CompassScreen> {
                 _panoramaSummary(),
                 const SizedBox(height: BridgeDS.spaceMD),
                 _lifeTreeCard(),
+                const SizedBox(height: BridgeDS.spaceMD),
+                // [B隊 2026-11-26 Blue 拍板] semi靈魂入口卡——照生命樹入口卡
+                // 同款形態（InkWell+漸層卡），點進腦容器房間卡頁（/brain-container
+                // 路由早已註冊、全 App 零觸發＝孤島，接上即復活）。
+                _soulEntryCard(),
                 const SizedBox(height: BridgeDS.spaceLG),
                 _timeline(surgeries),
                 const SizedBox(height: BridgeDS.spaceLG),
@@ -199,6 +205,54 @@ class _CompassScreenState extends State<CompassScreen> {
                       '$dreams 張夢卡'
                       '${regrets > 0 ? ' · $regrets 條遺憾想請你看' : ' · 遺憾清單乾淨'}'
                       ' — 點開看她睡著時反思了什麼',
+                      style: TextStyle(
+                          color: cs.textSecondary, fontSize: 12)),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right,
+                size: 18, color: cs.textMuted),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// [B隊 2026-11-26 Blue 拍板] semi靈魂入口卡——腦容器（她的記憶房間）
+  /// 瀏覽入口。形態照 _lifeTreeCard 先例：InkWell + 漸層 Container +
+  /// chevron，導去 /brain-container（go_router，非內嵌——腦容器自帶返回鍵）。
+  Widget _soulEntryCard() {
+    final cs = BridgeDSColors.of(context);
+    return InkWell(
+      borderRadius: BorderRadius.circular(10.0),
+      onTap: () => context.push('/brain-container'),
+      child: Container(
+        padding: const EdgeInsets.all(BridgeDS.spaceMD),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [cs.surface, cs.surfaceElevated],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderRadius: BorderRadius.circular(10.0),
+          border: Border.all(color: cs.borderSubtle),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.spa_outlined,
+                color: cs.accentPurple, size: 22),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('semi靈魂 — 她的記憶房間',
+                      style: TextStyle(
+                          color: cs.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500)),
+                  const SizedBox(height: 2),
+                  Text('走進腦容器，看她把經歷分房間存放的房間卡',
                       style: TextStyle(
                           color: cs.textSecondary, fontSize: 12)),
                 ],

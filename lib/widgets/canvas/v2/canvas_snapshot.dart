@@ -274,5 +274,6 @@ String _nodeTypeName(WorkflowNodeType type) {
     WorkflowNodeType.schedule => '排程',
     WorkflowNodeType.knowledge => 'Vault知識', // [教練 Agent 2026-08-16]
     WorkflowNodeType.materialPool => '素材池', // [教練 Agent 2026-08-25 F-1]
+    WorkflowNodeType.diagram => '結構圖', // [畫圖本能 Phase 2.1 2026-11-27]
   };
 }

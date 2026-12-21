@@ -116,6 +116,42 @@ class TemplateTutorialService {
     } catch (_) {}
   }
 
+  // ── [教學框記憶刀② 2026-11-27 第八輪閉環驗收] ──────────────────
+  // 病例：「畫布工作區」歡迎覆蓋層用 static _welcomeShownThisSession 記憶，
+  // 只有 App session 級——重啟 App 又彈（小葵開光代操實證：重啟後又彈，
+  // 得手動點「空白畫布」才關）。修：首次顯示後持久化 flag，之後不再
+  // 自動彈。手動入口保留（sidebar 說明按鈕 → startInteractiveTutorial
+  // 強制重顯，不受此 flag 約束）。
+  static bool? _welcomeGuideSeenCache;
+
+  /// 歡迎覆蓋層是否已看過（記憶體快取；null=本 session 尚未讀回）
+  bool get welcomeGuideSeen => _welcomeGuideSeenCache ?? false;
+
+  /// 啟動時讀回「已看過」標記（重啟不失憶）
+  Future<bool> loadWelcomeGuideFlag() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _welcomeGuideSeenCache = prefs.getBool('canvas_welcome_guide_seen') ?? false;
+    } catch (_) {
+      // 讀不到 prefs＝保守當作未看過（寧可多彈一次不可漏教學入口）
+    }
+    return _welcomeGuideSeenCache ?? false;
+  }
+
+  /// 標記已看過（冪等——覆蓋層首次顯示/按任一按鈕時呼叫）
+  Future<void> markWelcomeGuideSeen() async {
+    if (_welcomeGuideSeenCache == true) return;
+    _welcomeGuideSeenCache = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('canvas_welcome_guide_seen', true);
+    } catch (_) {}
+  }
+
+  /// 測試用：清掉記憶體快取（強制下次從 prefs 讀回）
+  @visibleForTesting
+  static void resetWelcomeGuideCacheForTest() => _welcomeGuideSeenCache = null;
+
   // ── [2026-08-27 Blue 抓包] 教學進度持久化 ─────────────────────
   /// 舊行為：範本選擇/節點進度只在記憶體——重啟 App 後忘記
   /// 用到哪個範本、建到第幾顆，resume 只能重問四範本（使用者

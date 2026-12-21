@@ -11,7 +11,9 @@
 import 'dart:async';
 import 'dart:io';
 
+import '../growth/growth_engine.dart'; // [RSI P2] 消化佇列掛心跳
 import 'compass_models.dart';
+import 'compass_self_gauge.dart';
 import 'compass_store.dart';
 
 /// 心跳檢查器（給特定器官用的健康探針）
@@ -137,10 +139,89 @@ class CompassHeartbeat {
   }
 }
 
+/// [RSI P0 2026-11-27 Task 0.2] 紅旗停帳探針——decision_cards MAX(opened_at)
+/// 距今天數入 compass_health（organ_id='redflag.stall_days'，照 recordHealth
+/// 既有落帳樣板）。>7 天零新卡=紅（失靈嫌疑）；資料源故障=-1→琥珀（誠實標
+/// 故障不假裝綠）。康復證據=新卡開張（數值歸零）。
+class RedFlagStallProbe implements OrganHealthProbe {
+  @override
+  final String organId = 'redflag.stall_days';
+
+  @override
+  Future<OrganHealthEvidence> probe() async {
+    final days = CompassSelfGauge.instance.redFlagStallDays();
+    return OrganHealthEvidence(
+      status: days < 0
+          ? CompassHealth.amber
+          : days > 7
+              ? CompassHealth.red
+              : CompassHealth.green,
+      summary: days < 0
+          ? 'decision_cards 不可讀（資料源故障）'
+          : '距最後一張決策卡 $days 天',
+      checkedAt: DateTime.now(),
+    );
+  }
+}
+
+/// [RSI P2 2026-11-27 Task 2.1] 生長消化探針——把 GrowthEngine.digestTick
+/// 掛進 CompassHeartbeat 60s 節拍（非新排程器；計劃書 L3 設計）。
+/// 引擎內部自帶重入鎖＋夢窗跳過（地雷：不搶 02:00-05:00 夢境資源）。
+class GrowthDigestProbe implements OrganHealthProbe {
+  @override
+  final String organId = 'growth.digest';
+
+  @override
+  Future<OrganHealthEvidence> probe() async {
+    var actions = 0;
+    try {
+      actions = GrowthEngine.instance.digestTick();
+    } catch (e) {
+      return OrganHealthEvidence(
+        status: CompassHealth.amber,
+        summary: '消化輪失敗（fail-open）: $e',
+        checkedAt: DateTime.now(),
+      );
+    }
+    return OrganHealthEvidence(
+      status: CompassHealth.green,
+      summary: actions > 0 ? '本輪消化 $actions 項動作' : '消化佇列清空',
+      checkedAt: DateTime.now(),
+    );
+  }
+}
+
+/// [RSI P2 2026-11-27 Task 2.2] 行為差異指標探針——四指標每 tick 入
+/// compass_health（tree.new_branch_7d / dream.card_cited_7d /
+/// redflag.stall_days / fork.mirrored_ratio）。stall_days 已由
+/// RedFlagStallProbe 落帳，這裡補另外三條。
+class BehaviorMetricsProbe implements OrganHealthProbe {
+  @override
+  final String organId = 'growth.behavior_metrics';
+
+  @override
+  Future<OrganHealthEvidence> probe() async {
+    final m = CompassSelfGauge.instance.behaviorMetrics();
+    return OrganHealthEvidence(
+      status: CompassHealth.green,
+      summary: '7d: new_branch=${m['tree.new_branch_7d']} '
+          'card_cited=${m['dream.card_cited_7d']} '
+          'mirrored_ratio=${m['fork.mirrored_ratio']}',
+      checkedAt: DateTime.now(),
+    );
+  }
+}
+
 /// 預設探針註冊（首播用）
 void registerDefaultProbes(CompassHeartbeat hb) {
   hb.register(HttpEndpointProbe('local.engine', 'http://127.0.0.1:18789/health'));
   hb.register(HttpEndpointProbe('local.kokoro', 'http://127.0.0.1:18900/health'));
   hb.register(ProcessAliveProbe('local.engine', 'llama-server'));
   hb.register(ProcessAliveProbe('local.kokoro', 'kokoro'));
+  // [RSI P0 2026-11-27 Task 0.2] 紅旗停帳 gauge（60s tick 落 compass_health）
+  hb.register(RedFlagStallProbe());
+  // [RSI P2 2026-11-27 Task 2.1/2.2] 消化佇列＋行為差異指標（同 60s 節拍，
+  // 引擎自帶夢窗跳過與重入鎖）
+  hb.register(GrowthDigestProbe());
+  hb.register(BehaviorMetricsProbe());
 }

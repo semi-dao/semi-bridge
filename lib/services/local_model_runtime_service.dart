@@ -240,6 +240,20 @@ class BridgeLocalRuntimeState {
     if (value is String) return bool.tryParse(value);
     return null;
   }
+
+  /// [小葵 2026-12-21 復活失敗根治·刀2] 還原給 native 的欄位面（失敗分類器/
+  /// 糾正重試用）——只保留分類需要的欄位，未滿欄位省略。
+  Map<String, Object?> stateToMap() => {
+        'phase': phase.name,
+        'detail': detail,
+        if (modelFilePath != null) 'modelFilePath': modelFilePath,
+        if (expectedModelFilePath != null)
+          'expectedModelFilePath': expectedModelFilePath,
+        if (activeModelName != null) 'activeModelName': activeModelName,
+        if (modelId != null) 'modelId': modelId,
+        if (healthDetail != null) 'healthDetail': healthDetail,
+        if (serverHealthy != null) 'serverHealthy': serverHealthy,
+      };
 }
 
 class LocalModelRuntimeService {
@@ -464,8 +478,19 @@ class LocalModelRuntimeService {
   }
 
   /// [教練 Agent 2026-07-20] 啟動 server，可指定 modelId 切換模型
-  Future<BridgeLocalRuntimeState> startServer({String? modelId}) async {
-    final Map<String, Object?>? payload = modelId != null ? {'modelId': modelId} : null;
+  /// [小葵 2026-12-21 復活失敗根治·刀2] 新增 modelFilePath——復活鏈「糾正路徑→
+  /// 重試」明確指定正體模型檔（Swift 端防呆：mmproj/不存在路徑不采信）。
+  Future<BridgeLocalRuntimeState> startServer({
+    String? modelId,
+    String? modelFilePath,
+  }) async {
+    final Map<String, Object?>? payload =
+        (modelId != null || modelFilePath != null)
+            ? {
+                if (modelId != null) 'modelId': modelId,
+                if (modelFilePath != null) 'modelFilePath': modelFilePath,
+              }
+            : null;
     final nativeState = await _invokeBridgeRuntime(
       BridgeLocalRuntimeCommand.startServer,
       payload: payload,

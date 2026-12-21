@@ -153,7 +153,7 @@ class BridgeShortcuts extends StatelessWidget {
               if (QuickAssistantManager.isOpen) {
                 QuickAssistantManager.close();
               } else {
-                QuickAssistantManager.open(context, chatController, 'any-page');  // [教練 Agent 2026-08-03] 簡化：先傳 any-page
+                QuickAssistantManager.open(context, chatController, BridgeDesktopScreen.livePageTag.value); // [12-02 頁面感知] 活體真實頁面（原 any-page 太瞎）
               }
               return null;
             },

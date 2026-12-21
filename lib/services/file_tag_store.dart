@@ -159,6 +159,40 @@ class FileTagStore {
     return all[index];
   }
 
+  /// [2026-12-18 標籤驅動此刻牆·刀1] 批次全量替換指定標籤的檔案清單。
+  ///
+  /// 重貼引擎专用：標籤→檔案的對應一次算好、一次落地（`_save` 僅一次），
+  /// 避免逐筆 tagFile/untagFile 造成 O(n²) 的 SharedPreferences 寫入。
+  /// 語意與 tagFile/untagFile 一致（label 正規化、標籤不存在自動建立、
+  /// 清單變空時不刪標籤——保留標籤供 UI 顯示 0 件）；不動其他標籤。
+  /// 回傳實際寫入的檔案數（去重後）。
+  Future<int> bulkSetTagFiles(
+    String label,
+    Iterable<String> filePaths, {
+    String? color,
+  }) async {
+    final normalized = FileTag.normalizeName(label);
+    final paths = {
+      for (final p in filePaths)
+        if (p.trim().isNotEmpty) p,
+    };
+    final all = List<FileTag>.of(await loadAll());
+    final index = all.indexWhere((t) => t.name == normalized);
+    if (index >= 0) {
+      all[index] = all[index].copyWith(filePaths: paths.toList());
+    } else {
+      all.add(FileTag(
+        name: normalized,
+        label: label.trim(),
+        filePaths: paths.toList(),
+        color: color,
+        createdAt: DateTime.now(),
+      ));
+    }
+    await _save(all);
+    return paths.length;
+  }
+
   // ──────────────────────────────────────────────
   // 測試用
   // ──────────────────────────────────────────────

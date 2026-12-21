@@ -187,6 +187,7 @@ class OpenCanvasNode {
       WorkflowNodeType.schedule => (322.0, 120.0),
       WorkflowNodeType.knowledge => (322.0, 220.0),  // [教練 Agent 2026-08-16] vault 知識節點
       WorkflowNodeType.materialPool => (322.0, 300.0), // [教練 Agent 2026-08-25 F-1] 素材池（含採用UI）
+      WorkflowNodeType.diagram => (322.0, 260.0),     // [畫圖本能 Phase 2.1] 結構圖（碼預覽＋渲染快取位）
     };
   }
 
@@ -252,6 +253,7 @@ String workflowNodeTypeLabel(WorkflowNodeType type) {
     case WorkflowNodeType.schedule: return '排程任務';
     case WorkflowNodeType.knowledge: return 'Vault 知識'; // [教練 Agent 2026-08-16]
     case WorkflowNodeType.materialPool: return '素材池'; // [教練 Agent 2026-08-25 F-1]
+    case WorkflowNodeType.diagram: return '結構圖'; // [畫圖本能 Phase 2.1 2026-11-27]
   }
 }
 
@@ -274,6 +276,7 @@ String workflowNodeTypeDescription(WorkflowNodeType type) {
     case WorkflowNodeType.subWorkflow: return '嵌入另一個工作流';
     case WorkflowNodeType.schedule: return '每天/每週/指定日期時間觸發任務';
     case WorkflowNodeType.materialPool: return 'AI 產候選發想，人採用→共視產物'; // [教練 Agent 2026-08-25 F-1]
+    case WorkflowNodeType.diagram: return 'Mermaid 結構圖——碼為本體，渲染為快取'; // [畫圖本能 Phase 2.1]
     case WorkflowNodeType.knowledge: return 'vault 向量庫檢索，把大腦記憶變成工作流原料'; // [教練 Agent 2026-08-16]
   }
 }
@@ -298,6 +301,7 @@ String workflowNodeTypeIcon(WorkflowNodeType type) {
     case WorkflowNodeType.schedule: return '⏰';
     case WorkflowNodeType.knowledge: return '📚'; // [教練 Agent 2026-08-16] vault 知識節點
     case WorkflowNodeType.materialPool: return '💡'; // [教練 Agent 2026-08-25 F-1] 素材池
+    case WorkflowNodeType.diagram: return '🗺️'; // [畫圖本能 Phase 2.1] 結構圖
   }
 }
 
@@ -321,6 +325,7 @@ Color workflowNodeTypeColor(WorkflowNodeType type) {
     case WorkflowNodeType.schedule: return const Color(0xFFFF7043); // 深橙
     case WorkflowNodeType.knowledge: return const Color(0xFF5C6BC0); // 靛紫 [教練 Agent 2026-08-16] vault 知識節點
     case WorkflowNodeType.materialPool: return const Color(0xFFFFD54F); // 金黃 [教練 Agent 2026-08-25 F-1] 素材池（共視產物色）
+    case WorkflowNodeType.diagram: return const Color(0xFF4DB6AC); // 青綠 [畫圖本能 Phase 2.1] 結構圖（與 mermview 圖表語意對齊）
   }
 }
 

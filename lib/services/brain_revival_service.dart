@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import 'activity/background_task_registry.dart';
+import 'local_model_failure_classifier.dart';
 import 'local_model_runtime_service.dart';
+import 'macos_desktop_shell_channel.dart';
 import 'storage_service.dart';
 
 /// [小葵 2026-10-01 F5] 大腦自動復活 v2——引擎級（Blue 令：適用所有開源模型）。
@@ -83,6 +86,60 @@ class BrainRevivalService {
   bool _reviving = false;
   DateTime? _lastRevivalAttemptAt; // [F5d] 上次「嘗試」（成敗都算）
   int _deathCount = 0;
+
+  // ═══ [小葵 2026-12-21 復活失敗根治·刀2] 自動糾正重試測試用接縫 ═══
+  // 失敗分類器（純函數注入面）＋「state map → 正體模型路徑」解析器。
+  // 正式行為走預設實作（真實 fs 掃描）；單測注入假解析器做 fake seam。
+  @visibleForTesting
+  bool Function(Map<String, Object?>) failureClassifier =
+      LocalModelFailureClassifier.isWrongModelFileFailure;
+  @visibleForTesting
+  String? Function(Map<String, Object?> state)? canonicalResolverOverride;
+
+  final MacosDesktopShellChannel _desktopChannel =
+      const MacosDesktopShellChannel();
+
+  /// state map → 該 modelId 的正體模型檔路徑（排除 mmproj 副檔、size 最大者勝）。
+  /// ⚠️ 本機實證（12-21）：`models/<id>/manifest.json` 可能根本不存在——正體
+  /// 判定只信「目錄掃描＋排除規則」，manifest 記錄存在時僅作參考。
+  Future<String?> _canonicalModelPath(Map<String, Object?> state) async {
+    final override = canonicalResolverOverride;
+    if (override != null) return override(state);
+    final modelId = state['modelId'] as String?;
+    if (modelId == null || modelId.isEmpty) return null;
+    try {
+      final response =
+          await _desktopChannel.localRuntime({'action': 'listInstalledModels'});
+      final list = (response?['installedModels'] as List?) ?? const [];
+      for (final item in list) {
+        if (item is! Map) continue;
+        if (item['modelId'] != modelId) {
+          continue;
+        }
+        final fileName = item['fileName'] as String?;
+        if (fileName == null ||
+            fileName.toLowerCase().contains('mmproj')) continue;
+        final home = await _applicationSupportHome();
+        if (home == null) return null;
+        final path =
+            '$home/Library/Application Support/Bridge/LocalRuntime/models/$modelId/$fileName';
+        return File(path).existsSync() ? path : null;
+      }
+    } catch (e) {
+      debugPrint('[BrainRevival] 正體模型解析失敗（fail-safe）: $e');
+    }
+    return null;
+  }
+
+  Future<String?> _applicationSupportHome() async {
+    try {
+      // HOME 環境變數在 macOS 用戶環境穩定（App 同用戶執行）
+      final home = Platform.environment['HOME'];
+      return (home == null || home.isEmpty) ? null : home;
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// 生命週期單一真相源（U2 徽章訂閱此 stream）
   final _lifecycleController = StreamController<BrainLifecycle>.broadcast();
@@ -258,10 +315,42 @@ class BrainRevivalService {
     ));
     try {
       // 引擎級：不帶 modelId = Swift 側用記住的現役模型（任何 GGUF 通用）
-      final state = await runtime.startServer();
-      final url = state.serverUrl;
-      final healthy = state.serverHealthy == true ||
+      var state = await runtime.startServer();
+      var url = state.serverUrl;
+      var healthy = state.serverHealthy == true ||
           (url != null && await _probe(url));
+      // ── [小葵 2026-12-21 復活失敗根治·刀2] 自動糾正重試 ──
+      // 失敗原因＝「餵錯檔/載入即死」（state 的 modelFilePath/activeModelName
+      // 誤指 mmproj 副檔或欄位指向不存在的檔）時：解析正體模型檔 → 帶 modelId
+      // 重試一次（Swift 端經 listInstalledModels 正體路徑重啟）。
+      // fail-safe：任何其他失敗原因（OOM/記憶體壓力/引擎檔遺失…）行為不變，
+      // 一次糾正重試為止，絕不無限迴圈。
+      if (!healthy) {
+        final stateMap = state.stateToMap();
+        final wrongFile = failureClassifier(stateMap);
+        if (wrongFile) {
+          final canonical = await _canonicalModelPath(stateMap);
+          debugPrint(
+              '[BrainRevival] 判定「餵錯檔/載入即死」→ 糾正路徑重試一次：$canonical');
+          if (canonical != null) {
+            _emit(BrainPhase.restarting,
+                '偵測到模型檔誤指副檔——已糾正為正體模型並重試');
+            try {
+              // 先清場（stopServer 含孤兒 pkill），再帶 modelId＋正體路徑明確重啟
+              await runtime.stopServer();
+              state = await runtime.startServer(
+                modelId: state.modelId,
+                modelFilePath: canonical,
+              );
+              url = state.serverUrl;
+              healthy = state.serverHealthy == true ||
+                  (url != null && await _probe(url));
+            } catch (e) {
+              debugPrint('[BrainRevival] 糾正重試例外（維持原失敗判定）: $e');
+            }
+          }
+        }
+      }
       if (healthy) {
         _consecutiveFailures = 0;
         _emit(BrainPhase.alive, '已復活（累計第 $_deathCount 次死亡）');

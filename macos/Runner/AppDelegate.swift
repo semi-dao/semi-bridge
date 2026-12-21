@@ -41,6 +41,10 @@ class AppDelegate: FlutterAppDelegate {
   private var _activity: NSObjectProtocol?
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
+    // [小葵 2026-12-05] 拖曳救援守衛上崗——macOS 27 拖曳 bug（performWindowDrag
+    // WithEvent: 回歸）的備胎：其他 App 標題欄拖不動時自動改走 AX 搬窗。
+    DragRescue.start()
+
     // [無限插槽 C1 2026-10-06 移植自 semi-bridge f339fae] 子視窗 plugin 註冊——
     // desktop_multi_window 的子引擎是「裸引擎」：不會跑
     // RegisterGeneratedPlugins，所以 window_manager / hotkey 等 plugin

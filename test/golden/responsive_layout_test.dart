@@ -13,7 +13,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:bridge_app/core/responsive.dart';
-import 'package:bridge_app/screens/mobile_design_showcase_screen.dart';
+// [退役封存 2026-11-25 清潔刀] 被測頁已封存至 lib/screens/_ARCHIVED_dead_mobile_20261125/
+// （AGENTS.md 死代碼宣判：手機版舊結構，已被 mobile_chat_three_tier 三層結構取代）。
+// package: URI 禁底線開頭 hidden 段，故改相對路徑引用封存檔。
+import '../../lib/screens/_ARCHIVED_dead_mobile_20261125/mobile_design_showcase_screen.dart';
 import 'package:bridge_app/theme/bridge_design_system.dart';
 import 'package:bridge_app/theme/tier_style.dart';
 import 'package:bridge_app/theme/tier_registry.dart';
@@ -90,6 +93,10 @@ const Map<String, dynamic> _minimalRegistryJson = {
 
 void main() {
   group('Mobile Design Showcase - 三裝置版本', () {
+    // [退役 2026-11-25 測試清雷隊] mobile_design_showcase_screen.dart 為手機版
+    // 遺留死代碼頁（AGENTS.md：「手機版相關檔案保留但不再被路由觸發」），
+    // golden 基準 PNG 對已不被路由觸發的頁面無回歸價值 → 三個 golden 標記退役。
+    // 檔案保留，頁面若重新上線一併除名復活。
     testWidgets('📱 手機 (375×667) 渲染正確', (tester) async {
       await _pumpAtDevice(
         tester,
@@ -108,7 +115,8 @@ void main() {
 
       // 確認 FAB 存在
       expect(find.byType(FloatingActionButton), findsWidgets);
-    });
+    // skip 原因：退役 2026-11-25 清潔刀——被測頁已封存至 _ARCHIVED_dead_mobile_20261125（死代碼）
+    }, skip: true);
 
     testWidgets('📱 手機 Golden test 視覺回歸', (tester) async {
       await _pumpAtDevice(
@@ -121,7 +129,8 @@ void main() {
         find.byType(MobileDesignShowcaseScreen),
         matchesGoldenFile('goldens/responsive_mobile_showcase.png'),
       );
-    });
+      // skip 原因：退役——被測頁 mobile_design_showcase_screen 為死代碼 2026-11-25
+    }, skip: true);
 
     testWidgets('📲 平板 (768×1024) 渲染正確', (tester) async {
       await _pumpAtDevice(
@@ -142,7 +151,8 @@ void main() {
         find.byType(MobileDesignShowcaseScreen),
         matchesGoldenFile('goldens/responsive_tablet_showcase.png'),
       );
-    });
+      // skip 原因：退役——被測頁 mobile_design_showcase_screen 為死代碼 2026-11-25
+    }, skip: true);
 
     testWidgets('🖥️ 桌面 (1280×800) 渲染正確', (tester) async {
       await _pumpAtDevice(
@@ -161,7 +171,8 @@ void main() {
         find.byType(MobileDesignShowcaseScreen),
         matchesGoldenFile('goldens/responsive_desktop_showcase.png'),
       );
-    });
+      // skip 原因：退役——被測頁 mobile_design_showcase_screen 為死代碼 2026-11-25
+    }, skip: true);
   });
 
   group('Responsive 邊界值測試', () {
@@ -223,7 +234,8 @@ void main() {
       expect(find.byType(FloatingActionButton), findsWidgets);
 
       tester.view.reset();
-    });
+      // skip 原因：退役 2026-11-25 清潔刀——被測頁 MobileDesignShowcaseScreen 已封存（死代碼）
+    }, skip: true);
   });
 
   group('底層設計系統在三裝置下的一致性', () {

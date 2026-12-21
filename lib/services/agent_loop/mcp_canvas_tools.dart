@@ -6,6 +6,10 @@
 import 'dart:convert';
 
 import 'agent_tool.dart';
+import 'package:bridge_app/models/entity_graph/entity.dart' show WorkflowNodeType; // [畫圖本能 Phase 2]
+import 'package:bridge_app/services/canvas/mermaid_parser.dart'; // [畫圖本能 Phase 2.3]
+import 'package:bridge_app/services/slots/slot_registry.dart'; // [畫圖本能 Phase 2.2] mermview 渲染沿用
+import 'package:bridge_app/services/slots/slot_web_bridge.dart'; // [畫圖本能 Phase 2.2] 單渲染引擎（slot_invoke 通道）
 import 'package:bridge_app/services/vault/canvas_snapshot_service.dart';
 import 'package:bridge_app/widgets/canvas/v2/canvas_controller.dart' show NodeTypePorts;
 import 'package:bridge_app/widgets/canvas/v2/canvas_mcp_registry.dart';
@@ -67,6 +71,15 @@ abstract class McpCanvasExecutor {
   /// 載入指定畫布
   void loadCanvas(String canvasId);
 
+  /// [刀二 畫布開案紀律 2026-11-30 Blue 令] 開新畫布——CanvasStore.create
+  /// 正宮路徑（同步落 canvases.json，根治「canvases.json 空陣列＝畫布未註冊」病）
+  /// ＋前景切換。回傳 {'canvasId': ..., 'title': ...}。
+  Future<Map<String, dynamic>> createCanvas(String title);
+
+  /// [刀二] 存檔當前畫布——節點 pending 持久化 flush ＋ canvases.json
+  /// 註冊（未註冊的現況畫布補登記）。回傳 {'canvasId': ..., 'title': ...}。
+  Future<Map<String, dynamic>> saveCanvas();
+
   /// [教練 Agent 2026-08-16 使用者要求 3] 更新節點參數（merge 模式）
   Future<Map<String, dynamic>> updateNodeParams(
       String nodeId, Map<String, dynamic> params);
@@ -78,6 +91,115 @@ abstract class McpCanvasExecutor {
 // ═══════════════════════════════════════════════════
 // 工具定義 — 每個 MCP 端點一個 AgentTool
 // ═══════════════════════════════════════════════════
+
+/// [時序刀① 2026-11-28 第九輪病例] canvas 寫入工具的 ready 等待閘——
+/// 病例：App 重啟後畫布 tab 從未開啟時，CanvasMcpRegistry.controller=null
+/// （只有 CanvasV2Workspace._startMcpServer 在 initState 注入，
+/// canvas_v2_workspace.dart L376-378），寫入端 mcp.onAddNode 見
+/// ctrl==null 直接 throw「Canvas not ready」（bridge_desktop_screen.dart
+/// L1109）。讀取端 canvas_get_state 卻通過——mcp.onGetState 有持久層
+/// fallback（同檔 L1053-1089）＝讀寫不對稱：讀通、寫死。
+/// 修：寫入前先探 ready（getSnapshot 的 canvasConnected 旗標，
+/// canvas_mcp_registry.dart getSnapshot 未接線時回 false——與
+/// registry.isCanvasReady 同一個 controller null 訊號），未 ready 先
+/// navigateToCanvas 喚醒掛載（workspace initState 會把 controller 進
+/// registry），再輪詢（間 500ms，上限 30s），逾時才誠實報錯。
+/// 已 ready＝零延遲直過，不拖慢正常路徑。
+Future<bool> awaitCanvasReady(
+  McpCanvasExecutor executor, {
+  Duration timeout = const Duration(seconds: 30),
+  Duration poll = const Duration(milliseconds: 500),
+}) async {
+  Future<bool> probe() async {
+    try {
+      final snap = await executor.getSnapshot();
+      // 只有「明確未就緒」（canvasConnected:false）才算沒 ready——
+      // 其他形狀（正常快照/測試 stub）視為就緒，交由後續寫入路徑自證。
+      return snap['canvasConnected'] != false;
+    } catch (_) {
+      return false; // 探測本身炸掉＝未就緒，進輪詢
+    }
+  }
+  if (await probe()) return true;
+  // 喚醒畫布掛載（冪等：已在畫布 tab 時無副作用）
+  try {
+    executor.navigateToCanvas();
+  } catch (_) {/* 喚醒失敗不縮短等待——輪詢照常到 timeout */}
+  final deadline = DateTime.now().add(timeout);
+  while (DateTime.now().isBefore(deadline)) {
+    await Future<void>.delayed(poll);
+    if (await probe()) return true;
+  }
+  return false;
+}
+
+/// [落地刀 2026-11-28 第九輪病例] 寫後讀驗證——寫入類工具回成功收據前，
+/// 必須從「agent 之後會讀到的同一讀面」（executor.getState，含持久層
+/// fallback）讀回節點本體自證。
+/// 病例：canvas_add_diagram 收據宣稱「節點與碼已落地」，但隨後
+/// canvas_get_state/canvas_look 讀回 0 節點（conv 1795751113331，
+/// 2026-11-28 17:20；同日上午另一張 11 節點圖同樣收據說 stored 實際缺席）。
+/// 舊行為只憑「addNode 回了非空 ID」就宣稱成功——寫入路徑與讀取面斷線
+/// （殭屍 controller／畫布切換）時收據說謊＝假成功，違反行為憲法「寧紅字
+/// 不假成功」。修：回讀缺席就回紅字「寫入未落地：畫布連線異常」，
+/// 呼叫端負責 rollback，成功收據絕不出口的。
+/// 回傳 null=驗證通過；非 null=失敗原因字串（紅字本體）。
+Future<String?> verifyNodesLanded(
+  McpCanvasExecutor executor,
+  List<String> nodeIds, {
+  int attempts = 3,
+  Duration gap = const Duration(milliseconds: 300),
+}) async {
+  if (nodeIds.isEmpty) return null;
+  String? reason;
+  for (var i = 0; i < attempts; i++) {
+    if (i > 0) await Future<void>.delayed(gap); // 留 persist/notify 的餘裕
+    try {
+      final state = await executor.getState();
+      final ids = (state['nodes'] as List? ?? [])
+          .map((n) => (n as Map)['id']?.toString())
+          .whereType<String>()
+          .toSet();
+      final missing = nodeIds.where((id) => !ids.contains(id)).toList();
+      if (missing.isEmpty) return null;
+      reason = '回讀 ${state['source'] == 'persisted' ? '持久層' : '畫布'}，'
+          '${missing.length} 個節點缺席（${missing.join('、')}）';
+    } catch (e) {
+      reason = '回讀本身失敗（$e）';
+    }
+  }
+  return '寫入未落地：畫布連線異常——$reason';
+}
+
+/// ready 等待逾時的誠實錯誤文案（統一口徑，測試錨點）
+String canvasNotReadyTimeoutMessage(Duration timeout) =>
+    'Canvas not ready——已喚醒畫布 tab 並等待 ${timeout.inSeconds} 秒，'
+    'canvas controller 仍未就緒（畫布頁可能無法開啟）。'
+    '請手動打開畫布工作區後重試。';
+
+// ── [刀一 案卷編號制 2026-11-30] Bundle ID 工具面 ──────────────────
+// 規則：CASE-<MMDD>-<slug>；畫布標題已含案卷碼→沿用，否則開案自動補。
+// projects 表 id 主鍵＝case id（既有表，器官兩層令：非新器官）。
+
+final RegExp canvasCaseIdPattern =
+    RegExp(r'CASE-\d{4}-[a-z0-9][a-z0-9-]*', caseSensitive: false);
+
+/// 從標題抽取既有案卷碼（無→null）
+String? extractCanvasCaseId(String title) =>
+    canvasCaseIdPattern.firstMatch(title)?.group(0)?.toUpperCase();
+
+/// 生成新案卷 id：CASE-<MMDD>-<slug>（slug=title 拉丁字元，全非拉丁走時間戳尾）
+String makeCanvasCaseId(String title, {DateTime? now}) {
+  final d = now ?? DateTime.now();
+  final mmdd = '${d.month.toString().padLeft(2, '0')}${d.day.toString().padLeft(2, '0')}';
+  var slug = title
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+      .replaceAll(RegExp(r'^-+|-+$'), '');
+  if (slug.length > 24) slug = slug.substring(0, 24);
+  if (slug.isEmpty) slug = 'x${d.millisecondsSinceEpoch % 100000}';
+  return 'CASE-$mmdd-$slug';
+}
 
 /// canvas_get_state — 取得畫布狀態
 class CanvasGetStateTool extends AgentTool {
@@ -109,20 +231,53 @@ class CanvasGetStateTool extends AgentTool {
     }
   }
 
+  // [端口讀取口 2026-11-30 Blue 令] 節點行附 ports＋params 摘要——
+  // canvas_connect 需要 fromPort/toPort，原本格式化丟掉 ports＝逼 agent
+  // 猜端口名（「很容易再造假成功」病例）。真相源本來就有，只是沒印出來。
   String _formatNodes(List nodes) {
     if (nodes.isEmpty) return '（無節點）';
     return nodes.map((n) {
       final m = n as Map<String, dynamic>;
-      return '  - ${m['id']}: ${m['type']} @ (${m['x']}, ${m['y']})'
-          '${m['title'] != null ? '「${m['title']}」' : ''}';
+      final pos = m['position'] as Map<String, dynamic>? ?? {};
+      final ports = (m['ports'] as List? ?? [])
+          .map((p) {
+            final pm = p as Map<String, dynamic>;
+            return '${pm['name']}(${pm['isOutput'] == true ? 'out' : 'in'}:${pm['dataType'] ?? '?'})';
+          })
+          .join(', ');
+      final params = m['params'] as Map<String, dynamic>? ?? {};
+      final paramBrief = params.isEmpty
+          ? ''
+          : ' params={' +
+              params.entries
+                  .map((e) => '${e.key}=${jsonEncode(e.value)}')
+                  .take(6)
+                  .join(', ') +
+              (params.length > 6 ? ', …' : '') +
+              '}';
+      return '  - ${m['id']}: ${m['type']}'
+          '${m['nodeType'] != null ? ' [${m['nodeType']}]' : ''}'
+          ' @ (${pos['x']}, ${pos['y']})'
+          '${m['title'] != null ? '「${m['title']}」' : ''}'
+          '${ports.isEmpty ? '' : ' ports=[$ports]'}'
+          '$paramBrief';
     }).join('\n');
   }
 
+  // [連線真相 2026-11-30] snapshot 的 connections 是巢狀 {from:{nodeId,port},
+  // to:{nodeId,port}}——舊格式化讀平面鍵 fromNodeId＝永遠 null:null（22:27
+  // 病例：agent 忠實回報三條 null:null，其實連線資料一直在）。改讀巢狀。
   String _formatConnections(List conns) {
     if (conns.isEmpty) return '（無連線）';
     return conns.map((c) {
       final m = c as Map<String, dynamic>;
-      return '  - ${m['fromNodeId']}:${m['fromPort']} → ${m['toNodeId']}:${m['toPort']}';
+      final from = m['from'] as Map<String, dynamic>? ?? {};
+      final to = m['to'] as Map<String, dynamic>? ?? {};
+      final fromId = from['nodeId'] ?? m['fromNodeId'];
+      final fromPort = from['port'] ?? m['fromPort'];
+      final toId = to['nodeId'] ?? m['toNodeId'];
+      final toPort = to['port'] ?? m['toPort'];
+      return '  - $fromId:$fromPort → $toId:$toPort';
     }).join('\n');
   }
 }
@@ -204,7 +359,12 @@ class CanvasGetAnnotationsTool extends AgentTool {
 /// canvas_add_node — 新增工作流節點
 class CanvasAddNodeTool extends AgentTool {
   final McpCanvasExecutor executor;
-  CanvasAddNodeTool(this.executor);
+  // [時序刀①] ready 等待參數（測試可縮短；預設 30s/500ms）
+  final Duration readyTimeout;
+  final Duration readyPoll;
+  CanvasAddNodeTool(this.executor,
+      {this.readyTimeout = const Duration(seconds: 30),
+      this.readyPoll = const Duration(milliseconds: 500)});
 
   @override
   String get name => 'canvas_add_node';
@@ -216,9 +376,10 @@ class CanvasAddNodeTool extends AgentTool {
   List<AgentToolParamSpec> get paramSpecs => [
     const AgentToolParamSpec(
       name: 'type',
-      description: '節點類型：input/llm/tool/imageGen/videoGen/musicGen/tts/condition/merge/output/subWorkflow/schedule。'
+      description: '節點類型：input/llm/tool/imageGen/videoGen/musicGen/tts/condition/merge/output/subWorkflow/schedule/diagram。'
           '[v213] input 也有 trigger 輸入接頭——排程(schedule)節點的 output 可接在 input 的 trigger 上，'
-          '語意=排程到點時觸發 input 匯入。不傳 x/y 會自動排版（不疊節點）。',
+          '語意=排程到點時觸發 input 匯入。不傳 x/y 會自動排版（不疊節點）。'
+          '[畫圖本能 Phase 2] 結構圖請優先直接用 canvas_add_diagram（建節點＋渲染一次完成）。',
       required: true,
     ),
     const AgentToolParamSpec(
@@ -245,6 +406,16 @@ class CanvasAddNodeTool extends AgentTool {
   @override
   Future<AgentToolResult> execute(Map<String, dynamic> args) async {
     try {
+      // [時序刀① 2026-11-28 第九輪病例] 寫入前等 canvas ready——
+      // 舊行為：canvas 未完成掛載就直接 executor.addNode →
+      // mcp.onAddNode throw「Canvas not ready」（讀取端 get_state 有
+      // 持久層 fallback 卻通過＝讀通寫死的時序病）。
+      if (!await awaitCanvasReady(executor,
+          timeout: readyTimeout, poll: readyPoll)) {
+        return AgentToolResult.failure(
+            canvasNotReadyTimeoutMessage(readyTimeout),
+            toolName: name);
+      }
       final type = args['type'] as String? ?? 'input';
       // [v213 Blue 抓包] 沒傳座標時全疊在 (300,200)——節點壓節點、線穿節點。
       // 改：沒傳座標 → 依畫布現有節點數自動排在空位（S 形排版，
@@ -316,6 +487,20 @@ class CanvasAddNodeTool extends AgentTool {
           await executor.updateNodeParams(nodeId, {'prompt': prompt});
         } catch (_) {/* 更新失敗不擋節點，體檢會抓 */}
       }
+      // [落地刀 2026-11-28 第九輪病例] 寫後讀驗證——收據出口前回讀節點
+      // 真的在讀面上，讀不回＝移除殘留並回紅字（寧紅字不假成功）。
+      final landing = await verifyNodesLanded(executor, [nodeId]);
+      if (landing != null) {
+        String rollbackNote = '';
+        try {
+          await executor.removeNode(nodeId);
+          rollbackNote = '（已自動移除未落地節點 $nodeId，畫布零殘留）';
+        } catch (_) {
+          rollbackNote = '（⚠️ 節點 $nodeId 移除失敗，請手動清理）';
+        }
+        return AgentToolResult.failure('$landing$rollbackNote',
+            toolName: name);
+      }
       return AgentToolResult.success(
         '已新增 $type 節點（ID: $nodeId）於座標 ($px, $py)'
         '${prompt != null ? '，prompt 已設定' : ''}'
@@ -323,6 +508,180 @@ class CanvasAddNodeTool extends AgentTool {
       );
     } catch (e) {
       return AgentToolResult.failure(e.toString());
+    }
+  }
+}
+
+/// [畫圖本能 Phase 2.2 2026-11-27] canvas_add_diagram — 建 diagram 節點＋渲染
+/// 一次呼叫完成「建結構圖節點＋渲染」，取代 Phase 1 的兩步（產碼＋slot_invoke）。
+/// 渲染引擎沿用 mermview 插槽（slot_invoke 通道，勿做雙引擎）。
+/// 插槽沒開＝渲染降級（節點照建、碼照存、如實回報），絕不假裝渲染成功。
+class CanvasAddDiagramTool extends AgentTool {
+  final McpCanvasExecutor executor;
+
+  /// 注入點（測試用）：渲染器回傳 PNG base64（null=渲染不可用/失敗）。
+  /// 預設走 mermview 插槽軟通道。
+  final Future<String?> Function(String mermaid)? renderer;
+
+  // [時序刀① 2026-11-28 第九輪病例] ready 等待參數（測試可縮短；預設 30s/500ms）
+  final Duration readyTimeout;
+  final Duration readyPoll;
+
+  CanvasAddDiagramTool(this.executor,
+      {this.renderer,
+      this.readyTimeout = const Duration(seconds: 30),
+      this.readyPoll = const Duration(milliseconds: 500)});
+
+  @override
+  String get name => 'canvas_add_diagram';
+
+  @override
+  String get description =>
+      '在畫布新增一個結構圖（diagram）節點並渲染——一次完成。'
+      'mermaid=Mermaid 碼（graph/flowchart，碼是真相源）。'
+      '渲染沿用 mermview 插槽；插槽沒開時節點照建、碼照存，如實回報降級。'
+      '要讓人拖動/編輯圖裡每個節點，接著呼叫 canvas_auto_layout(expand_diagram: 節點ID)。';
+
+  @override
+  List<AgentToolParamSpec> get paramSpecs => [
+        const AgentToolParamSpec(
+          name: 'mermaid',
+          description: 'Mermaid 碼本體（例：graph TD + 換行 + A[開始] --> B{判斷}）',
+          required: true,
+        ),
+        const AgentToolParamSpec(
+          name: 'title',
+          description: '選填：節點標題（預設「🗺️ 結構圖」）',
+          required: false,
+        ),
+        const AgentToolParamSpec(
+          name: 'x',
+          description: '世界座標 X（不傳自動排位）',
+          required: false,
+        ),
+        const AgentToolParamSpec(
+          name: 'y',
+          description: '世界座標 Y（不傳自動排位）',
+          required: false,
+        ),
+      ];
+
+  @override
+  Future<AgentToolResult> execute(Map<String, dynamic> args) async {
+    final mermaid = args['mermaid']?.toString().trim() ?? '';
+    if (mermaid.isEmpty) {
+      return AgentToolResult.failure('mermaid 碼必填——碼是結構圖的真相源。');
+    }
+    // 先本地解析 Sanity：構不成圖（<2 節點或 0 條邊）的碼直接誠實拒絕
+    // （比上畫布再失敗省事）。純散文行即使被當成 id 註冊，沒有邊也過不了這關。
+    final graph = MermaidParser.parse(mermaid);
+    if (!graph.isExpandable) {
+      return AgentToolResult.failure(
+          '這段 Mermaid 碼構不成圖（節點 ${graph.nodes.length}、邊 ${graph.edges.length}，'
+          '需 ≥2 節點＋≥1 邊）——無法上畫布。'
+          '未理解行：${graph.unparsedLines.take(5).join(' / ')}');
+    }
+    // [時序刀① 2026-11-28 第九輪病例] 寫入前等 canvas ready——
+    // 病例：App 重啟後畫布頁未掛載時，本地 Mermaid 解析通過、但
+    // executor.addNode 那側 throw「Canvas not ready」連續失敗 5 次
+    // （get_state 走持久層 fallback 卻成功＝讀通寫死）。
+    // 放在 Sanity 之後：垃圾碼不必白等 30s 就能誠實拒絕。
+    if (!await awaitCanvasReady(executor,
+        timeout: readyTimeout, poll: readyPoll)) {
+      return AgentToolResult.failure(
+          canvasNotReadyTimeoutMessage(readyTimeout), toolName: name);
+    }
+    try {
+      // ① 建 diagram 節點（走 canvas_add_node 同一條 executor 正路）
+      // [殘骸刀① 2026-11-28 第十輪病例] rollback——nodeId 一旦落地，
+      // 之後任何一步炸（updateNodeParams 寫碼失敗等）都先把殘留節點移除再
+      // 回報失敗：舊行為 catch 只回錯、半死節點留在畫布上＝殘骸來源
+      // （第十輪畫布 60 節點裡 26+ 個早期失敗世代殘骸的成因之一）。
+      final state = await executor.getSnapshot();
+      final existing = (state['nodes'] as List?)?.length ?? 0;
+      final autoX =
+          (args['x'] as num?)?.toDouble() ?? 200.0 + (existing % 4) * 280;
+      final autoY =
+          (args['y'] as num?)?.toDouble() ?? 150.0 + (existing ~/ 4) * 220;
+      final nodeId =
+          await executor.addNode(WorkflowNodeType.diagram.name, autoX, autoY);
+      if (nodeId.isEmpty) {
+        return AgentToolResult.failure('畫布拒絕新增節點（executor 未接線？）。');
+      }
+      try {
+        final title = args['title']?.toString().trim();
+        await executor.updateNodeParams(nodeId, {
+          'mermaid': mermaid,
+          if (title != null && title.isNotEmpty) 'label': title,
+        });
+
+        // ② 渲染：沿用 mermview 插槽軟通道（單渲染引擎鐵則，不做第二套）
+        final render = renderer ?? _renderViaMermviewSlot;
+        String? pngB64;
+        try {
+          pngB64 = await render(mermaid);
+        } catch (_) {
+          pngB64 = null;
+        }
+        String renderNote;
+        if (pngB64 != null && pngB64.isNotEmpty) {
+          await executor
+              .updateNodeParams(nodeId, {'_renderedB64': pngB64, '_renderFailed': false});
+          renderNote = '渲染完成（mermview）。';
+        } else {
+          // 寧降級不假成功：渲染不可用如實標記，碼仍是真相源
+          await executor.updateNodeParams(nodeId, {'_renderFailed': true});
+          renderNote = '渲染降級：mermview 插槽未開或渲染失敗——'
+              '節點與碼已落地，開插槽後可重試渲染。';
+        }
+        // [落地刀 2026-11-28 第九輪病例] 寫後讀驗證：收據出口前從
+        // agent 讀得到的同一讀面回讀節點本體——讀不回＝寫入未落地，
+        // 走 rollback 回紅字，絕不回假成功收據（寧紅字不假成功鐵則）。
+        final landing = await verifyNodesLanded(executor, [nodeId]);
+        if (landing != null) {
+          throw Exception(landing);
+        }
+        return AgentToolResult.success(
+            '已新增 diagram 節點（ID: $nodeId，圖含 ${graph.nodes.length} 節點'
+            '、${graph.edges.length} 邊）。$renderNote');
+      } catch (e) {
+        // rollback：殘骸不留畫布（移除失敗也如實附註，不吞錯）
+        String rollbackNote = '';
+        try {
+          await executor.removeNode(nodeId);
+          rollbackNote = '（已自動移除半成品節點 $nodeId，畫布零殘留）';
+        } catch (rmErr) {
+          rollbackNote = '（⚠️ 半成品節點 $nodeId 移除失敗：$rmErr——請手動清理）';
+        }
+        return AgentToolResult.failure('$e$rollbackNote');
+      }
+    } catch (e) {
+      return AgentToolResult.failure(e.toString());
+    }
+  }
+
+  /// mermview 插槽軟通道渲染（預設路徑）——找運行中的「畫圖表」插槽，
+  /// dispatch Mermaid 碼後截圖。回傳 base64 PNG；不可用如實回 null。
+  static Future<String?> _renderViaMermviewSlot(String mermaid) async {
+    try {
+      final reg = SlotRegistry.instance;
+      await reg.ensureLoaded();
+      final slot = reg.all
+          .where((s) => s.isRunning && !s.sourceRepo.startsWith('skill://'))
+          .where((s) =>
+              s.userLabel.contains('畫圖表') ||
+              s.userLabel.toLowerCase().contains('mermview') ||
+              s.userLabel.toLowerCase().contains('mermaid'))
+          .firstOrNull;
+      if (slot == null) return null;
+      // 注入碼（slot_invoke 同款軟通道協定）
+      await SlotWebBridge.instance
+          .dispatch(slot: slot, instruction: 'render $mermaid');
+      final png = await SlotWebBridge.instance.captureScreenshot(slot.id);
+      if (png == null || png.isEmpty) return null;
+      return base64Encode(png);
+    } catch (_) {
+      return null; // 誠實：插槽沒開就是沒開
     }
   }
 }
@@ -568,6 +927,92 @@ class CanvasLoadTool extends AgentTool {
       }
       executor.loadCanvas(canvasId);
       return AgentToolResult.success('已載入畫布 $canvasId。');
+    } catch (e) {
+      return AgentToolResult.failure(e.toString());
+    }
+  }
+}
+
+/// [刀二 畫布開案紀律 2026-11-30 Blue 令] canvas_create — 開新畫布
+///
+/// 病例（模擬真人測試 2026-11-30）：41 顆節點全擠在 canvas_id='default'
+/// ——agent 沒有「開新案先開新畫布」的工具，所有案子的節點倒同一張畫布；
+/// 且 canvases.json 空陣列（default 畫布從未經 CanvasStore 註冊）。
+/// 接线走 CanvasStore.create 正宮路徑（bridge_mcp_server._handleCreateCanvas
+/// 同一條：create→onReloadCanvases 刷新清單→onLoadCanvas 切前景），
+/// 禁平行新系統（器官兩層令：這是「工具登記」，不是新建畫布系統）。
+class CanvasCreateTool extends AgentTool {
+  final McpCanvasExecutor executor;
+  CanvasCreateTool(this.executor);
+
+  @override
+  String get name => 'canvas_create';
+
+  @override
+  String get description =>
+      '開一張新畫布並切換為前景（回傳 canvasId）。開始新案子的畫布工作前必用——'
+      '禁止把新案節點畫進已有他案節點的畫布。';
+
+  @override
+  List<AgentToolParamSpec> get paramSpecs => [
+    const AgentToolParamSpec(
+      name: 'title',
+      description: '畫布標題（案名），例：關係圖重构',
+      required: false,
+      defaultValue: '未命名畫布',
+    ),
+  ];
+
+  @override
+  Future<AgentToolResult> execute(Map<String, dynamic> args) async {
+    try {
+      final title = ((args['title'] as String?) ?? '').trim().isEmpty
+          ? '未命名畫布'
+          : (args['title'] as String).trim();
+      final result = await executor.createCanvas(title);
+      final canvasId = result['canvasId'] as String?;
+      if (canvasId == null || canvasId.isEmpty) {
+        return AgentToolResult.failure('新畫布建立失敗：未回傳 canvasId（$result）');
+      }
+      return AgentToolResult.success(
+          '已開新畫布「${result['title'] ?? title}」（canvasId: $canvasId）'
+          '並切換為前景。完成工作後記得 canvas_save。');
+    } catch (e) {
+      return AgentToolResult.failure(e.toString());
+    }
+  }
+}
+
+/// [刀二] canvas_save — 存檔/持久化當前畫布
+///
+/// 病例：agent 在畫布上做完工作從不存檔 → canvases.json 空陣列、
+/// 重啟後畫布內容與註冊資料消失（「未存檔態」）。canvas_save 補上
+/// 存檔的手：節點 pending 持久化 flush ＋ canvases.json 補登記。
+class CanvasSaveTool extends AgentTool {
+  final McpCanvasExecutor executor;
+  CanvasSaveTool(this.executor);
+
+  @override
+  String get name => 'canvas_save';
+
+  @override
+  String get description =>
+      '存檔當前畫布（節點落地＋canvases.json 註冊）。畫布工作完成時必呼叫，'
+      '沒存檔的工作＝未交付。';
+
+  @override
+  List<AgentToolParamSpec> get paramSpecs => [];
+
+  @override
+  Future<AgentToolResult> execute(Map<String, dynamic> args) async {
+    try {
+      final result = await executor.saveCanvas();
+      final canvasId = result['canvasId'] as String? ?? '';
+      if (canvasId.isEmpty) {
+        return AgentToolResult.failure('存檔失敗：找不到當前畫布（$result）');
+      }
+      return AgentToolResult.success(
+          '已存檔畫布「${result['title'] ?? canvasId}」（canvasId: $canvasId）。');
     } catch (e) {
       return AgentToolResult.failure(e.toString());
     }
@@ -894,7 +1339,13 @@ class CanvasGetSnapshotTool extends AgentTool {
 /// 不需要自己算每個節點座標。
 class CanvasAutoLayoutTool extends AgentTool {
   final McpCanvasExecutor executor;
-  CanvasAutoLayoutTool(this.executor);
+
+  // [殘骸刀① 2026-11-28 第十輪病例] expand 分支的 ready 等待參數（測試可縮短）
+  final Duration readyTimeout;
+  final Duration readyPoll;
+  CanvasAutoLayoutTool(this.executor,
+      {this.readyTimeout = const Duration(seconds: 30),
+      this.readyPoll = const Duration(milliseconds: 500)});
 
   @override
   String get name => 'canvas_auto_layout';
@@ -902,22 +1353,209 @@ class CanvasAutoLayoutTool extends AgentTool {
   @override
   String get description => '一鍵自動排版：依連線拓撲分層排開所有節點，'
       '消除重疊與擠壓。發現節點疊在一起、連線打結、畫面混亂時直接呼叫，'
-      '不需要逐節點 canvas_move_node。執行後回報每個節點的新位置。';
+      '不需要逐節點 canvas_move_node。執行後回報每個節點的新位置。\n'
+      '【畫圖本能 Phase 2.3】帶 expand_diagram=diagram 節點 ID（或 "all"）時，'
+      '先把該結構圖節點內的 Mermaid 碼展開成畫布真節點＋連線（可拖可改），'
+      '再順手排版。解析失敗如實回報，不假裝展開。';
 
   @override
-  List<AgentToolParamSpec> get paramSpecs => [];
+  List<AgentToolParamSpec> get paramSpecs => [
+    const AgentToolParamSpec(
+      name: 'expand_diagram',
+      description: '選填：要展開的 diagram 節點 ID；"all"=畫布上所有 diagram 節點。',
+      required: false,
+    ),
+  ];
 
   @override
   Future<AgentToolResult> execute(Map<String, dynamic> args) async {
     try {
+      // ── [畫圖本能 Phase 2.3 2026-11-27] diagram→節點圖自動展開 ──
+      // 複用 addNode/connect（不另開引擎）：Mermaid 碼的節點/邊直接映射成
+      // 畫布真節點（input 型，label=節點名）＋連線，展開後人可拖可改。
+      final expandTarget = args['expand_diagram']?.toString().trim() ?? '';
+      var expandReport = '';
+      if (expandTarget.isNotEmpty) {
+        // [殘骸刀① 2026-11-28 第十輪病例] 展開前等 canvas ready——
+        // 病例：canvas_add_diagram 因 not-ready 失敗時，同場 canvas_auto_layout
+        // (expand_diagram:) 照跑：getState 走持久層 fallback 讀到舊 diagram 節點，
+        // 但 executor.addNode 每次 throw「Canvas not ready」→ _expandDiagramNode
+        // 回「建節點失敗——展開中止」，殘留一堆半死展開嘗試（第九輪 5 次失敗
+        // 殘骸的來源之一）。expand 分支是寫入路徑，同受讀通寫死時序病威脅，
+        // 補同閘：未 ready 先喚醒＋輪詢，逾時如實拒絕（純排版分支不受影響）。
+        if (!await awaitCanvasReady(executor,
+            timeout: readyTimeout, poll: readyPoll)) {
+          return AgentToolResult.failure(
+              'expand_diagram 需要畫布可寫入。${canvasNotReadyTimeoutMessage(readyTimeout)}',
+              toolName: name);
+        }
+        final state = await executor.getState();
+        final allNodes = (state['nodes'] as List? ?? [])
+            .map((n) => n as Map<String, dynamic>)
+            .toList();
+        final diagramNodes = allNodes
+            .where((n) => n['nodeType'] == WorkflowNodeType.diagram.name)
+            .where((n) =>
+                expandTarget == 'all' || n['id'] == expandTarget)
+            .toList();
+        if (diagramNodes.isEmpty) {
+          return AgentToolResult.failure(
+            '找不到要展開的 diagram 節點（expand_diagram="$expandTarget"）。'
+            '畫布上的 diagram 節點：'
+            '${allNodes.where((n) => n['nodeType'] == WorkflowNodeType.diagram.name).map((n) => n['id']).join('、')}',
+          );
+        }
+        final parts = <String>[];
+        for (final dn in diagramNodes) {
+          final r = await _expandDiagramNode(dn['id'] as String);
+          parts.add(r);
+          // 寧降級不假成功：單節點展開失敗如實進報告，不中斷其他節點
+        }
+        expandReport = '\n展開結果：\n${parts.join('\n')}';
+      }
+
       final result = await executor.autoLayout();
       final moved = result['moved'] as int? ?? 0;
       return AgentToolResult.success(
         '自動排版完成：調整了 $moved 個節點位置。'
-        '請用 canvas_get_snapshot 確認效果。');
+        '請用 canvas_get_snapshot 確認效果。$expandReport');
     } catch (e) {
       return AgentToolResult.failure(e.toString());
     }
+  }
+
+  /// 展開一個 diagram 節點 → 畫布真節點＋連線。
+  /// 回傳給 agent 的誠實報告字串（成功/降級都如實）。
+  Future<String> _expandDiagramNode(String diagramNodeId) async {
+    Map<String, dynamic> params;
+    try {
+      params = await executor.getNodeParams(diagramNodeId);
+    } catch (e) {
+      return '  - $diagramNodeId：讀參數失敗（$e）——未展開';
+    }
+    final mermaid = params['mermaid']?.toString() ?? '';
+    if (mermaid.trim().isEmpty) {
+      return '  - $diagramNodeId：節點裡沒有 Mermaid 碼——未展開';
+    }
+    final graph = MermaidParser.parse(mermaid);
+    if (!graph.isExpandable) {
+      // 寧降級不假成功：解析不出一張可展開的圖就直說，附未解析行
+      return '  - $diagramNodeId：解析失敗，未展開。'
+          '無法理解的行：${graph.unparsedLines.take(5).join(' / ').isEmpty ? '(無可辨識語法)' : graph.unparsedLines.take(5).join(' / ')}'
+          '（節點 ${graph.nodes.length}、邊 ${graph.edges.length}——不足以構成圖）';
+    }
+    // 落點：以原 diagram 節點為原點，S 形網格（後續 autoLayout 會再分層）
+    final state = await executor.getState();
+    final self = (state['nodes'] as List? ?? [])
+        .map((n) => n as Map<String, dynamic>)
+        .firstWhere((n) => n['id'] == diagramNodeId,
+            orElse: () => {'position': {'x': 200, 'y': 200}});
+    final ox = ((self['position'] as Map?)?['x'] as num?)?.toDouble() ?? 200;
+    final oy = ((self['position'] as Map?)?['y'] as num?)?.toDouble() ?? 200;
+
+    // [排版刀① 2026-11-27 第八輪閉環驗收] 落點由 S 形宣告序網格改為
+    // 拓撲分層——舊法病例：「Agent Loop 依賴結構圖」展開後左側分支節點
+    // （輸入/服務群/文字/記憶檢索/條件重試）垂直疊成一直條、右側有攤開
+    // （S 形網格 x 只有 3 欄、分支全擠同欄；autoLayout 若在別的 controller
+    // 上跑或跳過，殘留的就是這個落點）。
+    // 新法：depth＝最長上游路徑（同 registry.autoLayout 的層定義），
+    // 同層 x 對齊（欄步距 300），層內 y 以 rowStep 均分置中——
+    // rowStep 240 ≥ 1.2×節點預設高 70，分支攤開互不重疊。
+    // 展開後 registry.autoLayout 仍會再全域精排一輪（barycenter 少交叉）。
+    final merDepth = <String, int>{};
+    int depthOf(String id, Set<String> visiting) {
+      if (merDepth.containsKey(id)) return merDepth[id]!;
+      if (visiting.contains(id)) return 0; // 環保護（同 autoLayout 慣例）
+      visiting.add(id);
+      var d = 0;
+      for (final e in graph.edges) {
+        if (e.to == id && e.from != id) {
+          final ud = depthOf(e.from, visiting);
+          if (ud + 1 > d) d = ud + 1;
+        }
+      }
+      visiting.remove(id);
+      merDepth[id] = d;
+      return d;
+    }
+    for (final mn in graph.nodes) {
+      depthOf(mn.id, <String>{});
+    }
+    // 分層（層內維持 Mermaid 宣告序——確定性：同碼必產同座標）
+    final byLayer = <int, List<int>>{};
+    for (var i = 0; i < graph.nodes.length; i++) {
+      byLayer
+          .putIfAbsent(merDepth[graph.nodes[i].id] ?? 0, () => [])
+          .add(i);
+    }
+    const colStep = 300.0;
+    const rowStep = 240.0; // ≥ 1.2×節點預設高 70——垂直不重疊下限
+    final idMap = <String, String>{}; // mermaid id → canvas node id
+    for (final layer in (byLayer.keys.toList()..sort())) {
+      final indices = byLayer[layer]!;
+      // 錯開原 diagram 節點（右下偏移）；同層同一欄、層內垂直置中
+      final x = ox + 260.0 + layer * colStep;
+      final totalH = (indices.length - 1) * rowStep;
+      final y0 = oy + 240.0 - totalH / 2;
+      for (var ni = 0; ni < indices.length; ni++) {
+        final mn = graph.nodes[indices[ni]];
+        final y = y0 + ni * rowStep;
+        final canvasId = await executor.addNode(
+            WorkflowNodeType.input.name, x, y);
+        if (canvasId.isEmpty) {
+          return '  - $diagramNodeId：建節點失敗（addNode 回空 ID）——展開中止';
+        }
+        try {
+          await executor.updateNodeParams(canvasId, {
+            'label': mn.label,
+            'content': mn.label,
+          });
+        } catch (_) {/* label 寫入失敗不擋展開——節點已在畫布 */}
+        idMap[mn.id] = canvasId;
+      }
+    }
+    // [落地刀 2026-11-28 第九輪病例] 寫後讀驗證：宣稱「展開 N 個節點」前
+    // 從同一讀面回讀——缺席的從 idMap 剔除並如實進報告（不假稱展開成功，
+    // 下游連線也不會再嘗試接向幽靈節點）。
+    String? landingNote;
+    if (idMap.isNotEmpty) {
+      final landing = await verifyNodesLanded(executor, idMap.values.toList());
+      if (landing != null) {
+        final present = (await executor.getState())['nodes'] as List? ?? [];
+        final presentIds = present.map((n) => (n as Map)['id']?.toString()).toSet();
+        final dropped =
+            idMap.values.where((id) => !presentIds.contains(id)).toList();
+        idMap.removeWhere((_, id) => !presentIds.contains(id));
+        landingNote = '（⚠️ ${dropped.length} 個節點寫入未落地：$landing）';
+      }
+    }
+    var connected = 0;
+    var failedEdges = 0;
+    for (final e in graph.edges) {
+      final from = idMap[e.from];
+      final to = idMap[e.to];
+      if (from == null || to == null) {
+        failedEdges++;
+        continue;
+      }
+      try {
+        // input 節點埠：output(出) → trigger(入，v213 通用觸發埠)
+        await executor.connect(from, 'output', to, 'trigger');
+        connected++;
+      } catch (_) {
+        failedEdges++;
+      }
+    }
+    final unparsed = graph.unparsedLines.isEmpty
+        ? ''
+        : '（${graph.unparsedLines.length} 行未理解，未展開：'
+            '${graph.unparsedLines.take(3).join(' / ')}）';
+    if (idMap.isEmpty && landingNote != null) {
+      // 全數未落地＝展開根本沒成功——誠實失敗，不掛成功語意
+      return '  - $diagramNodeId：展開失敗$landingNote';
+    }
+    return '  - $diagramNodeId：展開 ${idMap.length} 個節點、$connected 條連線'
+        '${failedEdges > 0 ? '（$failedEdges 條邊接線失敗，如實回報）' : ''}$unparsed${landingNote ?? ''}';
   }
 }
 
@@ -947,8 +1585,18 @@ class CanvasMoveNodeTool extends AgentTool {
   Future<AgentToolResult> execute(Map<String, dynamic> args) async {
     try {
       final nodeId = args['node_id'] as String?;
-      final x = (args['x'] as num?)?.toDouble();
-      final y = (args['y'] as num?)?.toDouble();
+      // [DGX 2026-12-01] vLLM qwen3_xml 習慣把數字參數字串化——
+      // num? cast 對 "300" 直接 null。拆殼：字串數字轉 num。
+      double? parseNum(dynamic v) {
+        if (v is num) return v.toDouble();
+        if (v is String) {
+          final parsed = double.tryParse(v.trim());
+          if (parsed != null) return parsed;
+        }
+        return null;
+      }
+      final x = parseNum(args['x']);
+      final y = parseNum(args['y']);
 
       if (nodeId == null || x == null || y == null) {
         return AgentToolResult.failure('缺少必要參數：node_id, x, y');
@@ -1183,7 +1831,17 @@ class CanvasUpdateNodeTool extends AgentTool {
   Future<AgentToolResult> execute(Map<String, dynamic> args) async {
     try {
       final nodeId = args['node_id'] as String?;
-      final params = args['params'];
+      // [DGX 2026-12-01] vLLM qwen3_xml 的 arguments 習慣把巢狀物件
+      // 字串化（params 傳進來是 JSON 字串不是 Map）——拆殼再驗。
+      // 病例 18:12 畫布考：params="{\"label\":...}" 連敗 10 次。
+      var params = args['params'];
+      if (params is String) {
+        try {
+          params = jsonDecode(params) as Map<String, dynamic>;
+        } catch (_) {
+          params = null;
+        }
+      }
       if (nodeId == null || params is! Map<String, dynamic>) {
         return AgentToolResult.failure('缺少必要參數：node_id, params（JSON 物件）');
       }

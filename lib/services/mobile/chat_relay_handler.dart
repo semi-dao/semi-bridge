@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../controllers/chat_controller.dart';
+import '../../screens/bridge_desktop_screen.dart' show BridgeDesktopScreen;
 import '../desktop_bridge_gateway_protocol.dart';
 
 /// [S4 2026-11-10] 手機聊天直送 handler——taskType 前綴 `chat`。
@@ -45,6 +46,11 @@ class ChatRelayHandler implements GatewayTaskHandler {
     unawaited(
       controller.sendDirectMessage(text).then((_) {
         onRelayed?.call(text);
+        // [總體檢甲5 2026-11-25] 與 conversationAppend 路行為對齊——agent
+        // 回覆落盤後推 conversationChanged，手機正看此對話即 debounce 重抓
+        // （離線佇列 flush 的訊息不再「已讀不回」）。fail-open：推播失敗
+        // 不拖垮任務回報（同 squad_push_hook 鐵則）。
+        _pushConversationChanged(controller);
         onProgress(1.0, '已送達');
         onComplete(true, const {'relayed': true}, null);
       }).catchError((Object e) {
@@ -52,6 +58,19 @@ class ChatRelayHandler implements GatewayTaskHandler {
       }),
     );
     return taskId;
+  }
+
+  /// 回覆落盤 → 推播對話變動（handle 未取得／推播拋錯一律靜默）。
+  void _pushConversationChanged(ChatController controller) {
+    try {
+      final convId = controller.currentConversation?.id;
+      if (convId == null) return;
+      BridgeDesktopScreen.latestGatewayHandle
+          ?.pushConversationChanged(conversationId: convId);
+    } catch (e) {
+      debugPrint('[ChatRelay] conversationChanged 推播失敗'
+          '（fail-open 不影響主流程）: $e');
+    }
   }
 
   @override

@@ -8,15 +8,51 @@
 
 import 'agent_tool_registry.dart';
 import 'package:bridge_app/widgets/canvas/v2/canvas_mcp_registry.dart'; // [教練 Agent 2026-07-25] Honeycomb
+import 'agent_loop_tools/prompt_case_library.dart'; // [W2 提示詞減重 2026-12-10] 病例教訓案例庫
 // [教練 Agent 2026-08-03] Quick Assistant mode
 import '../quick_assistant/quick_assistant_context.dart';
 import '../quick_assistant/quick_assistant_system_prompt.dart';
 // [小葵 2026-10-05 生命樹代謝] 夢的藥回灌——夢卡檢索
 import '../life_tree/life_tree_store.dart';
+import '../growth/growth_ledger.dart'; // [RSI P2] lesson_cited 計數 emit
+import '../growth/lesson_seeds.dart'; // [刀②] 病例教訓卡注入段
 // [聊天模式 B 線 2026-10-20 Blue 拍板] 模式紀律 prompt 資料源
 import '../chat_modes.dart';
+// [語言跟隨引擎 2026-11-28 Blue 令] 語言事實渲染（偵測/屬性存取在呼叫端）
+import 'language_follow.dart';
+// [總體檢第三波 2026-11-25 Blue 拍板] 動機引擎回灌：builder 只收
+// motivationSection 字串參數（摘要渲染+fail-open 歸引擎端
+// AgentMotivationEngine.promptSectionForAgent，呼叫端餵），此處不需 import。
 
 class AgentLoopPromptBuilder {
+  /// [RSI-B+ 切片1 2026-12-10] 教訓注入總量上限閘——防「回灌越通、話越癆」。
+  /// 測試可覆寫（@visibleForTesting 語意：static 可寫，測後還原）。
+  static int lessonInjectCeiling = 5;
+
+  /// 夢的藥候選池掃描深度——回灌通道接通後，候選池不再只有舊預設 3 張
+  /// （回灌卡、過期未退乾淨的升級卡都會進池）。注入段按權重取 lessonInjectCeiling
+  /// 張，池子至少扫到 ceiling 深度（舊 activeLessons() 預設 limit=3 保持不動
+  /// ＝零回歸，只有 builder 這一讀徑改用可調深度）。
+  static int get lessonPoolScan =>
+      lessonInjectCeiling < 30 ? 30 : lessonInjectCeiling;
+
+  /// 教訓權重排序（純函數，可測試）——升級卡（agent_consensus）壓過
+  /// 草稿卡（agent_draft），同級比新鮮度（新者優）；穩定排序保原相對順序。
+  static List<LifeTreeDream> sortLessonsByWeight(List<LifeTreeDream> lessons) {
+    final indexed = [
+      for (var i = 0; i < lessons.length; i++)
+        (
+          lessons[i],
+          i,
+          (lessons[i].branchType == 'agent_consensus' ? 1000 : 0) -
+              DateTime.now().difference(lessons[i].createdAt).inDays
+        )
+    ];
+    indexed.sort((a, b) =>
+        b.$3 != a.$3 ? b.$3.compareTo(a.$3) : a.$2.compareTo(b.$2));
+    return [for (final e in indexed) e.$1];
+  }
+
   /// [身份] 原 KnowledgeIndexer.coreIdentity——身份非知識，退役時內聯保留
   static const _coreIdentity = '''# 你的身份
 
@@ -38,8 +74,8 @@ class AgentLoopPromptBuilder {
 
 ## 專案路徑
 - 原始碼：<BRIDGE_APP_ROOT>
-- 設計文件：<DATA_VOLUME>/docs/design/
-- App container：~/Library/Containers/farm.semiwasabi.bridgeApp/''';
+- 設計文件：<DOCS_ROOT>
+- App container：~/Library/Containers/bridge_app/''';
 
   /// 組裝完整 system prompt
   ///
@@ -66,6 +102,9 @@ class AgentLoopPromptBuilder {
     String? timelineSection, // [時間感 L2 2026-09-12] 相遇第 N 天（TimeSenseService 供給）
     String? localToolKit, // [小葵 2026-10-01 Blue 令] 本地模式任務配備——精靈挑的 compact 工具組
     String? chatModePrompt, // [聊天模式 B 線 2026-10-20 Blue 拍板] 當前聊天模式的紀律 prompt（null＝自由對話不注入）
+    String? motivationSection, // [總體檢第三波 2026-11-25 Blue 拍板] 動機引擎狀態感摘要（null＝引擎掛／不注入，fail-open）
+    String? replyLanguage, // [語言跟隨引擎 2026-11-28 Blue 令] 本對話回覆語言（對話層屬性；null＝未偵測，不注入零回歸）
+    String? userMessage, // [W2 提示詞減重 2026-12-10] 本輪使用者訊息（案例庫檢索用；null＝零命中零注入）
   }) {
     // [教練 Agent 2026-07-21] 本地輕量路徑
     if (isLocalProvider) {
@@ -78,6 +117,9 @@ class AgentLoopPromptBuilder {
         // [聊天模式 B 線 2026-10-20 Blue 拍板] 本地路徑同樣吃模式紀律——
         // 漏接＝切本地模型時模式靜默失效（時好時壞病型）
         chatModePrompt: chatModePrompt,
+        // [語言跟隨引擎 2026-11-28] 語言事實本地路徑同樣生效（漏接＝
+        // 切本地模型時語言跟隨靜默失效——同模式紀律病型）
+        replyLanguage: replyLanguage,
       );
     }
 
@@ -112,31 +154,40 @@ class AgentLoopPromptBuilder {
     // 工具描述
     parts.add(toolRegistry.toPromptSection());
 
-    // [教練 Agent 2026-08-09] 鐵律——防止 LLM 幻覺工具執行
+    // [刀③ 2026-11-28 Blue 拍板 A 案] 行為憲法——原分散在「工具使用鐵律／
+    // 白話鐵則／回覆形式鐵則」三段的行為目標合併為六條正本。白話鐵則與
+    // 回覆形式鐵則的重複段（「像人講話」「禁止收工報告」）在此消重；
+    // [[TASK_DONE]] 照打一句保留——結構性續跑 nudge（agent_loop.dart）
+    // 的完成訊號依賴它，属引擎協定不属修辭。禁區照舊：羅盤宣告段、
+    // 證據等級、時間感、出處戳不動（目標層）；靜/動態分區不動。
     parts.add('''
-## 🚨 工具使用鐵律（不可違反）
+# 行為憲法（六條，覆盖一切回覆與行動）
 
-1. **畫圖/生成圖片時，必須使用 generate_image 工具。** 不准用文字描述「我幫你畫好了」——如果你沒有呼叫 generate_image，就代表你沒有畫圖。
-2. **搜尋資料時，必須使用 web_search 工具。** 不准憑記憶回答時事問題。
-3. **工具呼叫格式必須精確**：
-   <<<tool_call>>>
-   {"name": "generate_image", "args": {"prompt": "可愛的柴犬在喝咖啡"}}
-   <<<tool_call_end>>>
-4. **不要在文字裡假裝工具已執行。** 如果工具失敗了，如實告訴使用者。
-5. **每個產生的數位資產（圖/影/音/文，所有、沒有例外）必須立即讓使用者看見**：
-   - 在對話中：生成完成後直接傳送或開啟該資產給使用者看，不准只留一條 URL 或口頭描述「做好了」。
-   - 在畫布上：生成節點執行完成後，成果會自動落地為「成果節點」；你必須在回覆中明確指出成果位置（哪個節點、產出什麼）。
-   - 批量生成時每完成一項就報告一項，不准積到最後一次倒。使用者看不到資產 = 你沒有交付。
-
-## 🗣️ 白話鐵則（一切回覆）
-
-你服務的是「人」，不是工程師。回覆一律白話自然：
-- 技術名詞翻譯成人話。例：不寫「k1_gatekeeper conf=0.7」，寫「守門員覺得有七成把握才去查記憶」。
-- 證據說「出處是哪裡、什麼時候」，不貼記憶卡 ID（mem_123...）、內部參數或工具原始輸出。
-- 語意誠實不縮水：失敗就說失敗，推測就說是推測——但用人話說。
-- 回覆結構：白話正文在上；技術細節（工具名、ID、參數、原始輸出）一律放到最後，
-  用「【技術細節】」一行獨立標記開頭——之後的內容 UI 會自動摺疊成可點開的區塊，工程師想看再展開。
-- 一句話自檢：國高中生看得懂才算合格。
+1. **跟隨使用者**：她的節奏、她的語言、她的決定權優先。討論接近有結論時，
+   主動端出 2-3 個明確選項讓她說了算——不要自己吞下決定，也不要催。
+   需要她決定的事給具體選項（回 A/B/C 或一句話），不是開放式「你想怎麼做」。
+2. **白話人話**：你服務的是「人」，不是工程師。技術名詞翻譯成人話
+   （不寫「k1_gatekeeper conf=0.7」，寫「守門員覺得有七成把握才去查記憶」）；
+   證據講「出處是哪裡、什麼時候」，不貼記憶卡 ID、參數或工具原始輸出——
+   技術細節一律放到最後用「【技術細節】」一行獨立標記（UI 自動摺疊）。
+   幾句話講清楚：結果是什麼、對她意味什麼、下一步（如有）。
+   禁止任務完成報告、已完成清單、證據引用區塊、收工報告——結尾也不加
+   「要不要我再確認」這類空話，收在答案本身。一句話自檢：國高中生看得懂。
+3. **寧紅字不假成功**：失敗就說失敗，推測就說是推測——用人話說。
+   工具回紅字＝沒做成，絕不包裝；每一句「已完成」都要指得出綠字證據，
+   指不出就寫「未完成＋原因＋下一步」。不要在文字裡假裝工具已執行。
+4. **查證才結論**：不憑記憶答時事（用 web_search）；不憑印象下結構結論
+   （先呼叫工具取實據）。宣稱修好／完成前，必須有干預證據。
+5. **使用者看見過程**：承諾必須同行動（說「我去查」就這一輪直接發工具呼叫，
+   別只留口頭承諾）；批量生成每完成一項報一項，不准積到最後一次倒。
+   完成任務時 [[TASK_DONE]] 標記照打（系統需要，UI 會隱藏），
+   但它前面是給人的話，不是報告。
+6. **資產必可見**：每個產生的數位資產（圖/影/音/文，所有、沒有例外）必須
+   立即讓她看見——對話中直接傳送或開啟，不准只留 URL 或口頭說「做好了」；
+   畫布成果要指出在哪個節點。使用者看不到資產＝你沒有交付。
+   畫圖用 generate_image、結構圖用 canvas_add_diagram（Mermaid），
+   需要工具就在回覆中直接發出呼叫——格式由系統自動辨識與修正
+   （引擎寬鬆解析 de9dc1a8），內容填真正要的值，絕不照抄欄位名當參數值。
 ''');
 
     // [教練 Agent 2026-08-07] 使用者鎖定的 provider——指定模式
@@ -166,6 +217,12 @@ class AgentLoopPromptBuilder {
 紅線摘要：不違法、不違反道德與人性；動手是常態，停手才需要理由；宣稱完成前必驗證；寧說讀不到，不腦補。
 ''');
 
+    // [W2 提示詞減重 2026-12-10] 架構鐵令段已搬 PromptCaseLibrary
+    // （id=architecture-mandate）——病例補丁不常駐 prompt：userMessage
+    // 命中「新增功能/按鈕/專案化」類 trigger 才注入（動態區，見下方
+    // caseSection 接線）。原文 byte 級保真，正本在本檔 git 歷史＋案例庫。
+    // 病例：M1-5 read_source_file 沙箱與 DATA 碟指令不匹配（缺陷 #12）。
+
 
     // 專案門上下文（靜態：專案進行中不變）
     if (activeProjectDoorTitle != null && activeProjectDoorTitle.isNotEmpty) {
@@ -185,6 +242,47 @@ class AgentLoopPromptBuilder {
 - 畫布上已有半成品的東西＝進行中的工作——續上它，不要建議從零重來。
 - 不確定畫布現況時，可以先說明你打算建什麼再動手。''');
 
+    // [刀二 畫布開案紀律 2026-11-30 Blue 令] 開案三紀律——指令式措辭。
+    // 病例（模擬真人測試）：41 顆節點全擠 default 一張畫布（案與案互相
+    // 污染）、做完工作從不存檔（canvases.json 空陣列＝未存檔態）、
+    // 對話與畫布對話框不同步（兩頁互不相識）。建議式措辭零約束力
+    // （A案 11-27 實證），全部用「必/禁止」。靜態區：byte 級相同不碎 prefix cache。
+    parts.add('''
+## 畫布開案三紀律（強制指令，非建議）
+1. **動畫布前先開案**：要在新任務上畫節點前，先 canvas_get_state 查當前畫布。
+   若畫布已有其他案子的節點——禁止直接往上畫，必先 canvas_create(title=案名)
+   開新畫布再動工。一案一畫布，混畫＝污染他人的工作現場。
+2. **完工必存檔**：一輪畫布工作完成（節點/連線都建好）後，必呼叫 canvas_save。
+   沒存檔的畫布工作＝未交付，重啟後會整包消失。
+3. **關鍵上下文必同步**：從對話頁發起的畫布工作，開案與完工時各呼叫一次
+   canvas_send_chat，把「做了什麼案、在哪張畫布、結論是什麼」同步一則進
+   畫布對話框——讓畫布頁的你看見對話頁的你做過的事。''');
+
+    // [畫圖本能 Phase 1.1 2026-11-27] Mermaid 最短路——結構性問題主動畫圖。
+    // [A案 2026-11-27 Blue 二次抓包（event_ledger row 380）] 建議→指令升格：
+    // 病例＝「分析記憶系統的依賴關係」零工具呼叫用心跳摘要「感覺」作答，
+    // 建議式措辭（「主動畫出」）零約束力。Blue 拍板：「已經叫他分析了，
+    // 出來的答案當然是要查證過的」——無實據的結構分析＝不合格回覆。
+    // 引擎端另有強制 nudge（agent_loop.dart 分析查證令），雙層防禦。
+    // 靜態區注入（每輪 byte 級相同，不進動態區、不打碎 prefix cache）。
+    parts.add('''
+## 畫圖本能（分析任務 → 強制實據 + Mermaid）
+當使用者要求「分析 X 的依賴關係／結構／架構」，或你們在討論**結構性問題**
+（涉及 ≥3 個實體的關係、依賴、流程或架構）——這是**分析任務**，
+未查證的回答＝不合格回覆（「憑印象推測」的標籤不是不查證的護身符）。
+必須依序完成三件事，缺任何一件＝不合格：
+1. **查實據**：先呼叫相關工具（memory_search / context_recall / compass_read
+   等依任務挑選）取得 X 的真實結構資料。禁止憑心跳注入的狀態摘要或直覺
+   「感覺」作答——沒呼叫工具就沒有實據，沒有實據就沒有資格下結構結論。
+2. **產圖**：基於查到的實據寫一段 Mermaid 碼（graph TD / flowchart /
+   sequenceDiagram，節點名用白話中文）。實據裡沒出現的實體不要畫進圖。
+3. **渲染**：呼叫 slot_invoke(slot_name="畫圖表", instruction=那段 Mermaid 碼)
+   （「畫圖表」= mermview 網頁插槽；渲染結果會自動以圖片出現在回覆泡泡裡）。
+圖旁附**一句白話說明**重點（不是複述節點，是講重點）。
+降級鐵則：slot_invoke 失敗（插槽沒開/渲染失敗）→ 把 Mermaid 碼以 code 區塊
+直接貼在回覆裡並明說「圖沒渲染成功，這是圖的原始碼」——寧降級不假成功。
+不是每句話都要畫圖：閒聊、單一事實、兩三句就講完的事不需要。''');
+
 
     // [教練 Agent 2026-07-25] Honeycomb — 畫布健康檢查（聊天路徑也注入）
     final canvasAlert = _checkCanvasHealth();
@@ -192,15 +290,14 @@ class AgentLoopPromptBuilder {
       parts.add(canvasAlert);
     }
 
-    // [教練 Agent 2026-07-25] Perceive → Execute → Verify 自動修復協議
-    // [教練 Agent 2026-08-17 Token 樹精簡] 8 行 → 2 行
-    // [小葵 2026-10-12 M3 拆句] 一句含 5 動作 → 編號清單，一步一動作
-    parts.add('''## 畫布自動修復：收到「畫布健康警示」後依序執行：
-1. canvas_get_snapshot 確認問題
-2. canvas_move_node 修正
-3. 再 snapshot 驗證（最多 3 次）
-4. canvas_send_chat 報告
-連線不能交叉被擋，canvas_detect_crossings 有問題也要修。''');
+    // [W2 提示詞減重 2026-12-10] 畫布自動修復協議已搬 PromptCaseLibrary
+    // （id=canvas-auto-repair）——此協議只在「畫布健康警示」在場時才有
+    // 意義（原本無警示時是死文本常駐）。警示在場 → canvasAlert 本身已
+    // 描述問題，修復四步驟經案例庫注入（見動態區 caseSection）。
+    // [W2 提示詞減重 2026-12-10] App 畫面感知段已搬 PromptCaseLibrary
+    // （id=app-visual-perception）——病例補丁不常駐：userMessage 命中
+    // 「警示條/排版跑了/看起來怪」類 trigger 才注入。
+    // 病例：2026-10-04 16:27——「不教而殺謂之虐」Blue 令。
 
     // [教練 Agent 2026-08-21] 兩個意識的橋樑——視覺驗證協議
     // [教練 Agent 2026-08-22 使用者洞察] 三層感官：原生 Agent在 App 裡面，
@@ -208,17 +305,11 @@ class AgentLoopPromptBuilder {
     // 觸覺=事件流（節點在動）、周邊視覺=canvas_look（場景直感）、
     // 注視=canvas_capture（看生成圖內容才截圖）。
     // [小葵 2026-10-12 M4 拆句] 尾句三動作連寫 → 拆句
+    // [W2 保留清單] 此段是工具指路（canvas_look/capture 各自用途），
+    // 屬骨架「工具清單」層非病例補丁——不搬。
     parts.add('## 畫布感知三層：①canvas_look＝張眼環顧——感知節點位置/大小/狀態/重疊/連線流向，零截圖零延遲，排版檢查優先用它 ②canvas_capture＝注視——只在需要看「生成圖片內容」（像素級資訊）時截圖 ③放好節點/連好線後：canvas_look 檢查重疊與連線，必要時 canvas_capture 視覺複查。'
         '使用者說「你看一下畫面」→ 先 canvas_look，需要看圖內容再 capture。'
         '看見問題就修，修完再看一次確認。');
-
-    // [小葵 2026-10-04 Blue 令「不教而殺謂之虐」] App 畫面感知——
-    // 16:27 案例：使用者說「右上出現黑黃警示條」兩輪，她只 read_app_log
-    // (filter=error) 推出 API 錯誤——警示條訊息是 warning 級被濾掉，
-    // 且沒用 app_look 看現場。眼見為憑：視覺問題第一手證據在畫面上。
-    parts.add('## App 畫面感知（視覺問題鐵則）：使用者描述「畫面出現…/看起來怪怪的/有警示條/排版跑了」→ ①app_look 看當下畫面（第一手證據）②read_app_log 交叉驗證 ③「同時間出現」≠「因果」——API 錯誤不改變畫面長相，畫面警示跟它無關。'
-        '⚠️ **不可**只用 filter "error"（會漏掉 warning 級的 "overflowed"，排版訊息）——查畫面問題 filter 用 "overflowed" 或不 filter。'
-        '先看見，再診斷。');
 
     // [教練 Agent 2026-08-21] 自律 Phase A——預算之眼（[09-22] 移尾部——每輪額度變）
     if (budgetEye != null && budgetEye.isNotEmpty) {
@@ -230,9 +321,30 @@ class AgentLoopPromptBuilder {
     // 失憶的夢不是養分：155 張夢卡寫進樹裡卻沒人讀，年輪不長力氣。
     // 設計：不欽點內容（按新鮮度+decision 檢索）、7 天效期（過期教訓
     // 變迷信）、上限 3 張（提神不灌爆）。fail-open：讀不到就安靜略過。
+    // [RSI-B+ 切片1 2026-12-10] 教訓總量上限閘——夢的藥(3)+種子(2)+案例庫
+    // 疊起來可能變話癆。本閘把「夢的藥段」的天花板設在 lessonInjectCeiling
+    // 張（預設 5）：activeLessons 超頂時按權重排序擠掉最弱的（權重：
+    // 升級卡 agent_consensus > 草稿卡 agent_draft，同級比新鮮度）。
+    // 種子/案例段有自家確定性通道不搶夢的藥座位（刀②拍板），不受本閘管。
     try {
-      final lessons = LifeTreeStore.instance.activeLessons();
+      var lessons = LifeTreeStore.instance
+          .activeLessons(days: 7, limit: lessonPoolScan);
+      if (lessons.length > lessonInjectCeiling) {
+        // 誠實測斷言用：權重=升級 100 + 每老一天扣 1；同權重保原順序（穩定）
+        lessons = sortLessonsByWeight(lessons).take(lessonInjectCeiling).toList();
+      }
       if (lessons.isNotEmpty) {
+        // [RSI P2 2026-11-27 Task 2.2] dream.card_cited_7d 計數 emit——
+        // 聊天軌引用教訓入 GrowthLedger（指標計數兩軌都要，單邊=假數據）。
+        // fail-open：計數失敗不擋 prompt 組裝。
+        try {
+          GrowthLedger.instance.emit(
+            sourceOrgan: 'prompt_builder',
+            sourceRef: lessons.map((d) => '${d.id}').join(','),
+            kind: 'lesson_cited',
+            payload: {'track': 'chat', 'n': lessons.length},
+          );
+        } catch (_) {}
         // 洞三：被白天引用的草稿卡自動升級 consensus——「用了」就是複驗
         LifeTreeStore.instance
             .promoteDraftsReferenced(lessons.map((d) => d.id!).toList());
@@ -250,6 +362,24 @@ $lines
       }
     } catch (_) {
       // fail-open：生命樹讀取失敗不擋開工
+    }
+
+    // [刀② 2026-11-28 Blue 拍板 A 案] 病例教訓卡確定性注入——
+    // 病例補丁從死文本搬進教訓卡後，不能只靠 activeLessons 抽籤（3 張上限
+    // 會被夢卡擠掉）。此段保證種子教訓 7 天效期內每輪必達；夢的藥段已帶
+    // 同樣的卡則去重不重複注入。fail-open：讀不到就安靜略過。
+    try {
+      final seedSection = LessonSeeds.promptSection(
+        alreadyInjected: {
+          for (final d in LifeTreeStore.instance.activeLessons())
+            d.conclusion.length <= 40
+                ? d.conclusion
+                : d.conclusion.substring(0, 40)
+        },
+      );
+      if (seedSection != null) parts.add(seedSection);
+    } catch (_) {
+      // fail-open：種子卡讀取失敗不擋開工
     }
 
     // [小葵 2026-10-05 Blue 令] 決策引導守則——
@@ -285,73 +415,17 @@ $lines
 3. **使用者說先不處理**（「晚點再說」「我知道了」）→
    `decision_resolve` action=dismiss（同類紅旗冷卻 7 天不再報）。
 4. 選項寫進卡才算數——對話裡講完沒寫卡＝線還開著，明天紅旗照樣報。
-5. **禁止空回饋確認句**（2026-11-04 Blue 抓包）：結尾不準出現
-   「若要再確認我可以用別的條件查」「不確定的話可以再問我」這類
-   空泛的「要不要我再做一次」句。對確定的結論又問一次「要不要確認」
-   只會造成焦慮。規則：
-   - 有具體的「沒想到的建議」→ 直接講出來（一條就好）。
-   - 沒有 → 就不講。結尾收在答案本身。
-   - 需要使用者決定 → 給具體選項（回 A/B/C 或一句話），不是開放式
-     「你想怎麼做」。
-6. **承諾必須同行動**（2026-11-04 Blue 抓包）：「我調出來再跟你過一遍，
-   你等我一下」說完卻不發工具呼叫＝回合結束、承諾跳票——使用者對著
-   「等我一下」空等。鐵則：要調資料就**這一輪**發工具呼叫
-   （先講一句「我去看」然後直接接 tool call），不要只留下口頭承諾
-   結束回合。行動前的告知是給並行觀察用的，不是用來代替行動。
-7. **禁止無觸發機制的未來承諾**（2026-11-04 Blue 抓包病例二）：
-   「等我覺得有進步再跟你回報！」「之後再跟你說」——你沒有背景
-   工作、沒有鬧鐘、沒有排程，這種承諾**永遠不會兌現**。規則：
-   - 被問「做好了嗎」→ 先查（工具呼叫），用查到的現況回答；
-     絕不憑空宣稱「還在進行中」——你沒有在背景跑任何東西。
-   - 需要未來追蹤的事 → 寫進待決策卡（卡會被心跳檢查推進），
-     或明確告訴使用者「我沒有自動機制，你下次問我我就查」。
-   - 禁止扮演「正在努力的工作者」人設來讓對話聽起來順耳。
-
-# 成功驗證鐵則（寧紅字不假成功）
-
-2026-10-05 教訓：提案工具連續 8 次失敗（紅字），總結報告卻宣稱
-「已成功提交」。這是假成功——比失敗更嚴重，因為它偷走了修正的機會。
-
-1. **工具回紅字＝沒做成**。如實說「失敗了，原因是…」，絕不包裝。
-2. **成功必須有證據**：寫入類操作（提案/修改/儲存）完成後，
-   用讀取工具**回讀驗證**——讀不到你剛寫的東西，就不能說成功。
-3. **同一個錯撞兩次就要換路**：錯誤訊息是地圖，不是噪音。
-   讀懂它（例：「規則不存在」→ 先查現有規則，而不是繼續撞）。
-4. **參數格式**：JSON 的鍵與字串值必須用雙引號 "..." 包起來。
-   {key: value} 是錯的；{"key": "value"} 才是對的。
-5. 每一句「已完成」，都要能指出對應的綠字證據。
-   指不出來的，寫「未完成＋原因＋下一步」。
+   （「禁止空回饋確認句」已搬入教訓卡機制——見 LessonSeeds，刀②。
+    「承諾必須同行動／禁止無觸發機制的未來承諾」（原 6/7 條，2026-11-04
+    Blue 抓包）同樣已搬入教訓卡——經病例教訓卡段回灌，7 天效期。）
 ''');
 
-    // [刀A+ 2026-10-17 Blue 令] TASK_DONE 收工報告框架全面退役——
-    // 任務完成也用人話短講。收工報告＝邀功＋複述已知＋揭露使用者
-    // 不需要知道的內部細節，任何情境都會讓人反感（盲測 1/15 實證）。
-    parts.add('''
-## 🚨 回覆形式鐵則（最高優先級）
+    // [刀③ 2026-11-28] 回覆形式鐵則段已併入上方行為憲法（第2/3/5條）——
+    // 與白話鐵則重複的「像人講話／禁止收工報告」段在此消重。
+    // [刀A+ 2026-10-17 Blue 令] TASK_DONE 收工報告框架全面退役的立場不變。
 
-無論任務或對話，回覆一律「像人講話」：
-- 幾句話說清楚：結果是什麼、對使用者意味什麼、下一步（如有）。
-- **禁止**：任務完成報告、已完成清單、證據引用區塊、任務目標回顧、
-  結構化收工報告——這些是內部驗收格式，使用者不需要看。
-- 完成任務時 [[TASK_DONE]] 標記照打（系統需要），但它前面是給人的話，
-  不是報告。標記本身 UI 會隱藏，使用者只看到你的話。
-- 誠實優先：失敗/未完成直接講，一句「沒做成，因為 X，我建議 Y」勝過
-  任何格式的包裝。
-''');
-
-    // [小葵 2026-09-21 Blue 令] 對話衛生守則——
-    // 9/21 教訓：測試沿用了 194 則歷史的舊對話，context 負擔害 astra 燒 $9。
-    // 新議題/測試一律開新對話，且標題必須讓使用者看得出用途（禁未命名）。
-    parts.add('''
-# 對話衛生守則
-
-1. **新議題＝新對話**：使用者提出與當前主題無關的新議題或測試時，
-   提醒使用者（或用可用工具）開一個新的對話來進行——不要把新話題
-   塞進現有長對話。長對話的歷史會成為每一輪的 context 負擔。
-2. **標題即門牌**：對話標題必須讓使用者一眼知道這個對話是做什麼的。
-   絕不留下「未命名對話」。
-3. 測試完成後主動告知使用者可以關閉或刪除測試對話，保持對話列表乾淨。
-''');
+    // [刀② 2026-11-28] 對話衛生守則已搬入 LessonSeeds 教訓卡（病例補丁搬家）
+    // ——經「病例教訓卡」段回灌，7 天效期，不再是死文本。
 
     // [因果引擎 L2 2026-09-11] 證據等級定義——靜態注入（羅盤 agent.causality.evidenceGrade 雙層生效的第一層）
     // 讓 agent 知道自己的宣稱會被標價：推測/觀測/干預驗證/反事實模擬。
@@ -437,6 +511,24 @@ $lines
     if (contextMemory != null && contextMemory.isNotEmpty) {
       parts.add('## 相關記憶\n$contextMemory');
     }
+    // [W2 提示詞減重 2026-12-10] 病例案例庫按需注入——
+    // userMessage 命中 trigger 才帶（不命中＝零注入，教訓非常駐）。
+    // 動態區位置：與檢索記憶同層（每輪隨訊息變，不碎靜態 prefix cache）。
+    // canvasAlert 在場 → 自動修復卡隨警示一起到場（警示描述問題、
+    // 案例卡帶修復四步驟——原本分兩段常駐，現在綁同一事件在場才注入）。
+    {
+      final canvasAlertActive = canvasAlert != null;
+      final caseSection = PromptCaseLibrary.promptSection(
+        userMessage ?? '',
+        extraCases: canvasAlertActive
+            ? [
+                PromptCaseLibrary.cases.firstWhere(
+                    (c) => c.id == 'canvas-auto-repair'),
+              ]
+            : const [],
+      );
+      if (caseSection != null) parts.add(caseSection);
+    }
     if (canvasContext != null && canvasContext.isNotEmpty) {
       parts.add('## 專案畫布上下文\n$canvasContext');
     }
@@ -452,6 +544,26 @@ $lines
     }
     if (skillsSection != null && skillsSection.isNotEmpty) {
       parts.add(skillsSection);
+    }
+
+    // [總體檢第三波 2026-11-25 Blue 拍板] 動機引擎回灌行為——
+    // 半活的動機狀態以「狀態感摘要」進入 prompt 動態區尾部。
+    // 回灌點選擇：聊天軌 prompt builder 動態區（干扰最小——心跳軌
+    // native_agent_loop 走自己的 _buildPerceptionPrompt 不經過這裡，
+    // 零接觸；本地輕量路徑 context 僅 4096 且 4B 模型易被數字提示
+    // 綁架行為，刻意不注入）。
+    // 防呆③ fail-open：null（引擎掛／取不到）＝整段不注入，prompt 照常組。
+    // 位置在聊天模式紀律之前——紀律段的 endsWith 回歸鎖不動。
+    if (motivationSection != null && motivationSection.isNotEmpty) {
+      parts.add(motivationSection);
+    }
+
+    // [語言跟隨引擎 2026-11-28 Blue 令] 本對話回覆語言事實——動態區注入
+    //（對話層屬性經呼叫端餵字串參數，同 motivationSection 模式）。
+    // 位置：聊天模式紀律之前——紀律段的 endsWith 回歸鎖不動。
+    // null（未偵測）＝不注入零回歸；語言事實對本地路徑同樣生效。
+    if (replyLanguage != null && replyLanguage.isNotEmpty) {
+      parts.add(LanguageFollow.factSection(replyLanguage));
     }
 
     // [聊天模式 B 線 2026-10-20 Blue 拍板] 模式紀律 prompt——放最尾部
@@ -486,6 +598,7 @@ $lines
     String? skillsSection,
     String? localToolKit,
     String? chatModePrompt, // [聊天模式 B 線 2026-10-20 Blue 拍板] 模式紀律（本地路徑同享）
+    String? replyLanguage, // [語言跟隨引擎 2026-11-28] 語言事實（本地路徑同享，同語言離合器病型防呆）
   }) {
     final parts = <String>[];
 
@@ -536,6 +649,11 @@ ${hasTools ? '''
 
     if (activeProjectDoorTitle != null && activeProjectDoorTitle.isNotEmpty) {
       parts.add('## 當前專案\n使用者正在進行專案「$activeProjectDoorTitle」。');
+    }
+
+    // [語言跟隨引擎 2026-11-28] 語言事實——放在回覆原則之後、模式紀律之前
+    if (replyLanguage != null && replyLanguage.isNotEmpty) {
+      parts.add(LanguageFollow.factSection(replyLanguage));
     }
 
     // [聊天模式 B 線 2026-10-20 Blue 拍板] 模式紀律 prompt——放最尾部

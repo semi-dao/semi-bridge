@@ -28,6 +28,7 @@ import 'package:bridge_app/services/memory_store.dart';
 import 'package:bridge_app/services/project_door_store.dart';
 import 'package:bridge_app/services/digital_asset_registry_store.dart';
 import 'package:bridge_app/services/semicanvas/canvas_tts_service.dart'; // [教練 Agent 2026-07-22] Phase G TTS
+import 'package:bridge_app/services/material_pool_service.dart'; // [小葵 2026-10-23] 素材池節點綁素材包
 import 'package:bridge_app/services/semicanvas/canvas_sub_workflow_runner.dart'; // [教練 Agent 2026-07-22] Phase G SubWorkflow
 import 'package:bridge_app/services/semicanvas/dag_engine.dart';
 import 'package:bridge_app/services/semicanvas/workflow_executor.dart';
@@ -40,6 +41,7 @@ import 'package:bridge_app/services/vault/canvas_event_bus.dart'; // [教練 Age
 import 'package:bridge_app/services/vault/canvas_snapshot_service.dart'; // [教練 Agent 2026-07-22] Phase B
 import 'package:bridge_app/models/entity_graph/open_canvas_node.dart';
 import 'package:bridge_app/models/entity_graph/entity.dart';
+import 'package:bridge_app/models/entity_graph/node_final_result.dart';
 import 'package:bridge_app/services/vault/vault_templates.dart'; // [教練 Agent 2026-07-22] Phase 5 WorkflowTemplate
 import 'package:bridge_app/services/routines/routine_recorder.dart'; // [刀 5] 示範錄製
 import 'package:bridge_app/services/vault/template_tutorial_service.dart'; // [教練 Agent 2026-07-22] Phase 5+ 互動式教學
@@ -189,6 +191,9 @@ class CanvasV2WorkspaceState extends State<CanvasV2Workspace> {
   /// [教練 Agent 2026-08-10] 改為 static：整個 App session 只顯示一次
   static bool _welcomeShownThisSession = false;
   bool _guideDismissed = false;
+  // [教學框記憶刀②] 本 widget 是否被人手動呼叫重顯教學（startInteractiveTutorial）
+  // ——手動入口優先於 prefs「已看過」讀回，防止非同步讀回把剛彈出的覆蓋層蓋掉。
+  bool _manualGuideRequested = false;
   bool _routineRecording = false; // [刀 5] 示範錄製中旗標（浮動小條顯示用）
 
   /// [教練 Agent 2026-08-15 使用者回饋] Inspector 詳情面板開關——
@@ -240,6 +245,10 @@ class CanvasV2WorkspaceState extends State<CanvasV2Workspace> {
           final updated = Map<String, dynamic>.from(props.params);
           updated['_lastOutput'] = output;
           _controller.updateNodeParams(nodeId, props.nodeType, updated);
+          // [12-09 刀A·結果即節點] 排程觸發的交付節點 done → 終態結果回寫
+          // （output 文字裡若帶「路徑: /…」→ file 型；headless 觸發無 imageData
+          // 走這條——圖檔已落 bridge_media_store，路徑在文字裡）
+          _writeFinalResult(nodeId, success: true, output: output);
         },
       );
       // [教練 Agent 2026-07-24] 排程同步服務 — 把 schedule 節點同步給 daemon
@@ -258,6 +267,23 @@ class CanvasV2WorkspaceState extends State<CanvasV2Workspace> {
     // [教練 Agent 2026-08-10] 整個 App session 只顯示一次歡迎彈窗
     if (_welcomeShownThisSession) {
       _guideDismissed = true;
+    }
+    // [教學框記憶刀② 2026-11-27 第八輪閉環驗收] 持久化「已看過」——
+    // 舊行為只有 static session 級記憶，重啟 App「畫布工作區」教學框
+    // 又彈（小葵開光代操實證：得手動點空白畫布才關）。修：先同步讀
+    // 記憶體快取（同 session 再進畫布零閃爍），再非同步讀回 prefs
+    // （重啟不失憶）。手動入口（startInteractiveTutorial）不受約束。
+    if (TemplateTutorialService.instance.welcomeGuideSeen) {
+      _guideDismissed = true;
+    }
+    TemplateTutorialService.instance.loadWelcomeGuideFlag().then((seen) {
+      if (!mounted || !seen || _manualGuideRequested) return;
+      setState(() => _guideDismissed = true);
+    });
+    // 本次真的要自動彈＝當場記帳（冪等）：下次啟動不再自動彈，
+    // 教學入口按鈕隨時可重看。
+    if (!_guideDismissed) {
+      TemplateTutorialService.instance.markWelcomeGuideSeen();
     }
     _loadCanvas();
     _startMcpServer();
@@ -472,6 +498,48 @@ class CanvasV2WorkspaceState extends State<CanvasV2Workspace> {
     }
   }
 
+  /// [12-09 刀A·結果即節點] 終態結果回寫——交付節點（output）跑成功後，
+  /// 把結果本體寫進節點 params['_finalResult']，渲染端（node_widget）
+  /// inline 讀它。失敗/進行中不進來（維持現行狀態顯示，零回歸）。
+  ///
+  /// 同真相源：結果只存 params['_finalResult'] 一處；持久化走
+  /// updateNodeParams → event bus → 既有存檔鏈，不新開 store。
+  void _writeFinalResult(
+    String nodeId, {
+    required bool success,
+    required String? output,
+    String? imageUrl,
+    String? imageB64,
+  }) {
+    if (!success) return; // 失敗不回寫——❌ 病歷走現行 _lastOutput 顯示
+    final node = _controller.state.nodes[nodeId];
+    if (node == null) return;
+    final props = node.entity.canvasProps;
+    if (props == null || props.nodeType != WorkflowNodeType.output) {
+      return; // 只回寫交付節點——中繼節點（llm/imageGen…）維持現行縮圖行為
+    }
+    final result = nodeFinalResultFromExecution(
+      success: success,
+      output: output,
+      imageUrl: imageUrl,
+      imageB64: imageB64,
+    );
+    if (result == null) return;
+    final updated = NodeFinalResult.writeToParams(
+      props.params,
+      kind: result.kind,
+      payload: result.payload,
+      imageUrl: result.imageUrl,
+      imageB64: result.imageB64,
+      filePath: result.filePath,
+      rawOutput: result.rawOutput,
+      completedAt: result.completedAt,
+    );
+    _controller.updateNodeParams(nodeId, props.nodeType, updated);
+    debugPrint(
+        '[刀A] 交付節點 $nodeId 終態結果回寫: ${result.kind.name}');
+  }
+
   /// [教練 Agent 2026-08-15 使用者決策] 單節點執行——從右鍵選單「執行此節點」觸發。
   /// [小葵 2026-09-24 修 bug·需要上游圖] 舊碼傳空 UpstreamData——上游明明有圖
   /// （前輪執行的 _lastImageB64 還在）卻說「沒有上游圖」。修：從直接上游
@@ -545,6 +613,16 @@ class CanvasV2WorkspaceState extends State<CanvasV2Workspace> {
       _controller.updateNodeParams(nodeId, props.nodeType, updatedParams);
       await _entityGraph?.updateCanvasVisualState(
           nodeId, CanvasVisualState.done);
+      // [12-09 刀A·結果即節點] 單跑交付節點 done → 終態結果回寫
+      _writeFinalResult(
+        nodeId,
+        success: true,
+        output: result.output,
+        imageUrl: result.imageUrl,
+        imageB64: result.imageData != null
+            ? base64.encode(result.imageData!)
+            : null,
+      );
       _controller.onNodeResult?.call(nodeId, nodeTitle,
           '✅ 執行完成：${result.output ?? '成功'}');
     } else if (result.errorMessage != null) {
@@ -565,12 +643,23 @@ class CanvasV2WorkspaceState extends State<CanvasV2Workspace> {
           ),
         );
       }
+    } else {
+      // [小葵 2026-10-29 Blue 令·病例vs診斷全節點掃尾] 第三分支：
+      // success=false 且無 errorMessage——之前什麼都不做，節點永久卡
+      // active 藍光 +「⚡ 運算中…」。現在誠實標 blocked＋病歷文字。
+      final updatedParams = Map<String, dynamic>.from(props.params);
+      updatedParams['_lastOutput'] = '❌ 執行失敗（無錯誤訊息）';
+      _controller.updateNodeParams(nodeId, props.nodeType, updatedParams);
+      await _entityGraph?.updateCanvasVisualState(
+          nodeId, CanvasVisualState.blocked);
+      _controller.onNodeResult?.call(
+          nodeId, nodeTitle, '❌ 執行失敗（無錯誤訊息）');
     }
   }
 
   /// [教練 Agent 2026-08-15 使用者 提案] 測試——零 token 靜態分析，結果進對話框。
   /// 找斷流/孤兒/無出口/循環/懸空分支，使用者看報告調整後才按「執行」燒 token。
-  void _runStaticTest() {
+  Future<void> _runStaticTest() async {
     final state = _controller.state;
 
     // 組 nodesData：nodeId -> {nodeType, params, label}
@@ -592,6 +681,45 @@ class CanvasV2WorkspaceState extends State<CanvasV2Workspace> {
       // 殘留連線檢查才不會誤報
       allNodeIds: state.nodes.keys.toSet(),
     );
+
+    // [小葵 2026-10-23 Blue 令·測試通過即康復] 測試（靜態預檢）通過時，
+    // 病歷完全消失——visualState 復位 + ❌ 舊錯誤文字一併清除。
+    // 「沒有一個健康的人還掛著一個舊病歷在身邊」——殘留的錯誤文字會讓
+    // 使用者誤會，不敢花錢執行。成功輸出（✅/圖片）保留——那是成果不是病歷。
+    // 雙層同步：store（持久化）+ controller state（UI 即時）。
+    if (!report.hasErrors) {
+      for (final entry in state.nodes.entries) {
+        final props = entry.value.entity.canvasProps;
+        if (props == null) continue;
+        final isBlocked = props.visualState == CanvasVisualState.blocked;
+        // [小葵 2026-10-29 掃尾擴條件] 卡死的 active（未執行中卻亮藍光）
+        // 也是假診斷——一併復位；「⚡ 運算中…」殘留文字同屬病歷。
+        final isStaleActive = props.visualState == CanvasVisualState.active;
+        final lastOut = props.params['_lastOutput']?.toString() ?? '';
+        final hasStaleError =
+            lastOut.startsWith('❌') || lastOut.startsWith('⚡ 運算中');
+        if (!isBlocked && !isStaleActive && !hasStaleError) continue;
+        // 1. visualState 復位
+        if (isBlocked || isStaleActive) {
+          await _entityGraph?.updateCanvasVisualState(
+              entry.key, CanvasVisualState.idle);
+        }
+        // 2. 清 ❌ 病歷文字（保留成功輸出/圖片）
+        final cleanedParams = Map<String, dynamic>.from(props.params);
+        if (hasStaleError) {
+          cleanedParams.remove('_lastOutput');
+        }
+        // controller 記憶體同步（params + visualState 一次到位）。
+        // updateNodeParams 走 event bus → canvas_snapshot_service 持久化，
+        // 重開 App 病歷也不會復活。
+        _controller.updateNodeParams(
+          entry.key,
+          props.nodeType,
+          cleanedParams,
+        );
+        _controller.updateVisualState(entry.key, CanvasVisualState.idle);
+      }
+    }
 
     // 注入對話框——讓 agent 跟使用者互動解讀（onControllerReady 存的 controller）
     // [教練 Agent 2026-08-15 修正] injectCanvasSystemMessage 是靜默注入（silent:true
@@ -1107,6 +1235,18 @@ class CanvasV2WorkspaceState extends State<CanvasV2Workspace> {
             // 落盤依舊（bridge_media_store）；要看大圖點節點本體即可。
             // 影片/音樂/語音成果若未來需要獨立資產節點，再依需求恢復。
 
+            // [12-09 刀A·結果即節點] 交付節點 done → 終態結果回寫
+            // （節點本體變成結果本身；失敗/中繼節點不進）
+            if (state == CanvasVisualState.done) {
+              _writeFinalResult(
+                nodeId,
+                success: true,
+                output: output,
+                imageUrl: imageUrl,
+                imageB64: imageData != null ? base64.encode(imageData) : null,
+              );
+            }
+
             // [教練 Agent 2026-08-02] 節度執行完成時推送到畫布對話框
             if (state == CanvasVisualState.done && output != null && output.isNotEmpty) {
               final nodeTitle = node.entity.title.isNotEmpty
@@ -1472,6 +1612,90 @@ class CanvasV2WorkspaceState extends State<CanvasV2Workspace> {
       // [教練 Agent 2026-08-25] 共識往返的「提議」端。執行時呼叫 LLM 產候選，
       // 人後續在節點上採用/跳過（回應端在 NodeWidget inline UI）。
       if (nodeType == WorkflowNodeType.materialPool) {
+        // [小葵 2026-10-23 Blue 令] 素材包模式——指向 vault 打包存的素材包，
+        // 直接輸出素材檔案清單（下游 vision/imageGen 可吃圖片路徑）。
+        final packId = params['packId']?.toString() ?? '';
+        if (packId.isNotEmpty) {
+          try {
+            // [小葵 2026-10-23] packs 未載入保證（同 NodeWidget 修法）
+            if (MaterialPoolService.instance.packs.isEmpty) {
+              await MaterialPoolService.instance.load();
+            }
+            final pack = MaterialPoolService.instance.packs
+                .where((p) => p.id == packId)
+                .firstOrNull;
+            if (pack == null) {
+              return NodeExecutionResult(
+                nodeId: nodeId,
+                success: false,
+                errorMessage: '找不到素材包：$packId（可能已刪或未存檔）',
+              );
+            }
+            final items = pack.items;
+            final assetIds = items
+                .map((it) => it.assetId)
+                .whereType<String>()
+                .toList();
+            // [小葵 2026-10-23 Bug1] 把包裡第一張圖餵成 _lastImageB64/_lastImageUrl——
+            // 下游 vision 節點的圖片輸入（UpstreamData.base64Images/imageUrls）
+            // 讀的是上游 params 的這兩個 key，純 assetId 文字它吃不到。
+            String? firstImageB64;
+            String? firstImageUrl;
+            String? firstImagePath;
+            // [小葵 2026-10-23 Blue 令·圖卡預覽] 全部圖讀成 b64 進 _galleryB64s——
+            // NodeWidget 素材池節點顯示圖卡牆（點擊放大），方便使用者思考
+            final galleryB64s = <String>[];
+            for (final it in items) {
+              final p = it.filePath;
+              // [小葵 2026-10-23] 相對路徑救濟——vault 相對路徑走 asset_index 組絕對
+              var abs = p.startsWith('file://') ? p.substring(7) : p;
+              if (!File(abs).existsSync()) {
+                abs = await MaterialPoolService.resolveAbsoluteImagePath(it.assetId, p) ?? '';
+              }
+              if (abs.isEmpty) continue;
+              final lower = abs.toLowerCase();
+              final isImage = lower.endsWith('.png') ||
+                  lower.endsWith('.jpg') ||
+                  lower.endsWith('.jpeg') ||
+                  lower.endsWith('.webp') ||
+                  lower.endsWith('.gif');
+              if (!isImage) continue;
+              try {
+                final bytes = await File(abs).readAsBytes();
+                final b64 = base64Encode(bytes);
+                galleryB64s.add(b64);
+                if (firstImageB64 == null) {
+                  firstImageB64 = b64;
+                  firstImagePath = abs;
+                  firstImageUrl = 'file://$abs';
+                }
+              } catch (_) {}
+            }
+            return NodeExecutionResult(
+              nodeId: nodeId,
+              success: true,
+              output: assetIds.isNotEmpty ? assetIds.join('\n') : '素材包空',
+              extraParams: {
+                'packTitle': pack.title,
+                'itemCount': assetIds.length,
+                'items': assetIds,
+                'imagePaths': items.map((i) => i.filePath).toList(),
+                // 圖卡牆：NodeWidget 顯示縮圖網格＋點擊放大
+                '_galleryB64s': galleryB64s,
+                // 餵圖給下游：vision 節點 UpstreamData 讀這些 key
+                if (firstImageB64 != null) '_lastImageB64': firstImageB64,
+                if (firstImageUrl != null) '_lastImageUrl': firstImageUrl,
+                if (firstImagePath != null) '_lastImagePath': firstImagePath,
+              },
+            );
+          } catch (e) {
+            return NodeExecutionResult(
+              nodeId: nodeId,
+              success: false,
+              errorMessage: '素材包載入失敗: $e',
+            );
+          }
+        }
         var topic = params['topic']?.toString() ?? '';
         if (topic.contains('{input}') && upstreamText.isNotEmpty) {
           topic = topic.replaceAll('{input}', upstreamText);
@@ -1492,7 +1716,9 @@ class CanvasV2WorkspaceState extends State<CanvasV2Workspace> {
           final result = await ApiService.complete(
             systemPrompt: 'You are a creative brainstorming partner. Reply in Traditional Chinese.',
             userPrompt: prompt,
-            model: params['model']?.toString() ?? 'glm-4-flash',
+            // [小葵 2026-10-23 Bug2] glm-4-flash 已下架（z.ai 回 Unknown Model）——
+            // 不寫死，走 _defaultModelFor（儲存的 glm=glm-5.3）
+            model: params['model']?.toString(),
           );
           final candidates = result
               .split('\n')
@@ -1526,7 +1752,12 @@ class CanvasV2WorkspaceState extends State<CanvasV2Workspace> {
       // LLM 節點 — 呼叫 LLM
       // [教練 Agent 2026-08-01] 優先走 CapabilityExecutor（新的能力中心）
       if (nodeType == WorkflowNodeType.llm) {
-        final model = params['model']?.toString() ?? 'glm-4-flash';
+        // [小葵 2026-10-24 修復] 空字串不是 null——空 model 直接送 API 會 1211。
+        // 空字串轉 null，讓 ApiService 走 _defaultModelFor(provider)。
+        final rawModel = params['model']?.toString();
+        final model = (rawModel == null || rawModel.trim().isEmpty)
+            ? null
+            : rawModel;
         final promptTemplate = params['prompt']?.toString() ?? '';
         final temperature = params['temperature'] as double?;
         final maxTokens = params['maxTokens'] as int?;
@@ -2131,6 +2362,16 @@ class CanvasV2WorkspaceState extends State<CanvasV2Workspace> {
         }
       }
 
+      // [畫圖本能 Phase 2.1 2026-11-27] diagram 節點——碼=本體真相源，
+      // 執行語意＝把 Mermaid 碼交棒下游（渲染走 mermview 插槽，非工作流引擎職責）。
+      if (nodeType == WorkflowNodeType.diagram) {
+        return NodeExecutionResult(
+          nodeId: nodeId,
+          success: true,
+          output: params['mermaid']?.toString() ?? '',
+        );
+      }
+
       // 其他未實作的節點類型
       return NodeExecutionResult(
         nodeId: nodeId,
@@ -2730,6 +2971,9 @@ class CanvasV2WorkspaceState extends State<CanvasV2Workspace> {
   /// 重新顯示歡迎覆蓋層，讓使用者選擇教學模式
   Future<void> startInteractiveTutorial({bool isFirstVisit = false}) async {
     // [教練 Agent 2026-07-24] 強制重新顯示歡迎覆蓋層
+    // [教學框記憶刀②] 手動入口＝使用者明確要重看，無視「已看過」flag，
+    // 並立牌防 prefs 讀回的非同步 setState 把覆蓋層蓋掉。
+    _manualGuideRequested = true;
     setState(() {
       _guideDismissed = false;
     });

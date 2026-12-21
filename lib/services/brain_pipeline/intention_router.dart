@@ -18,6 +18,7 @@
 import '../../models/intention_record.dart';
 import '../../models/transurfing_brain.dart';
 import '../brain_pipeline/brain_container.dart';
+import '../brain_pipeline/intention_store.dart';
 import '../brain_pipeline/text_utils.dart';
 
 /// 宣告觸發詞：使用者訊息含這些詞時，route 成 declareIntention
@@ -94,13 +95,40 @@ class IntentionRouterResult {
 class IntentionRouter {
   final BrainContainer _container;
 
-  /// 當前 session 內的 intentions（InMemory，不跨 session）
+  /// [總體檢第三波 乙1 2026-11-25] intentions 表持久化端（表活過來）。
+  /// 測試可注入 null 關掉持久化。
+  final IntentionStore? _store;
+
+  /// 當前 session 內的 intentions（含從表恢復的未閉環意圖）
   final List<IntentionRecord> _intentions = [];
 
-  IntentionRouter(this._container);
+  bool _restored = false;
+
+  IntentionRouter(this._container, {IntentionStore? store})
+      : _store = store ?? IntentionStore();
 
   /// 目前所有 intentions（供 Panel 顯示）
   List<IntentionRecord> get intentions => List.unmodifiable(_intentions);
+
+  /// [乙1] 啟動恢復：第一次使用時把表裡未閉環的意圖載回狀態機。
+  /// 冪等——只在第一次呼叫真正查表（chat_controller 延遲初始化 Router，
+  /// 所以恢復自然發生在啟動後的第一次對話）。
+  Future<void> restoreFromStore() async {
+    if (_restored) return;
+    _restored = true;
+    final store = _store;
+    if (store == null) return;
+    final persisted = await store.restore();
+    // 已在記憶體的（本 session 新建）不重複載入
+    final existingIds = _intentions.map((i) => i.id).toSet();
+    _intentions
+        .addAll(persisted.where((i) => !existingIds.contains(i.id)));
+  }
+
+  void _persist(IntentionRecord record) {
+    // fire-and-forget：意圖閉環在 chat 熱路徑上，DB 寫入不阻塞
+    _store?.upsert(record);
+  }
 
   /// 開放中的 intentions（status == open）
   List<IntentionRecord> get openIntentions =>
@@ -127,6 +155,8 @@ class IntentionRouter {
     required RecommendedMove pipelineMove,
     String? contextSnapshot,
   }) async {
+    // [乙1] 第一次處理訊息前先從 intentions 表恢復未閉環意圖（冪等）
+    await restoreFromStore();
     final text = normalize(message);
 
     // 1. 偵測宣告觸發詞 → 建立 IntentionRecord
@@ -136,6 +166,7 @@ class IntentionRouter {
         contextSnapshot: contextSnapshot,
       );
       _intentions.add(intention);
+      _persist(intention); // [乙1] 寫入 intentions 表
 
       // fire-and-forget 寫入 BrainContainer
       _container.recordIntention(
@@ -158,6 +189,7 @@ class IntentionRouter {
         final confirmed = target.confirm(message);
         final idx = _intentions.indexOf(target);
         _intentions[idx] = confirmed;
+        _persist(confirmed); // [乙1] status → confirmed 落表
 
         _container.recordConfirmation(
           intentionId: target.id,
@@ -180,6 +212,7 @@ class IntentionRouter {
         final acted = target.markActed(message);
         final idx = _intentions.indexOf(target);
         _intentions[idx] = acted;
+        _persist(acted); // [乙1] status → acted（閉環，resolved_at 落表）
 
         _container.recordAction(
           intentionId: target.id,

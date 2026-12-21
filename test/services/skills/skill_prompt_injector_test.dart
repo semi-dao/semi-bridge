@@ -1,7 +1,12 @@
-// SkillPromptInjector 注入分級測試（插槽輕量化 Task 3）
+// SkillPromptInjector 注入分級測試（插槽輕量化 Task 3 → 插槽行為化 v2 更新）
 //
-// 雲端模式：top-1 注入完整 body，其餘注摘要卡（name+description+skill_load 提示）。
-// localMode：維持 1×800 字截斷（本地模型無工具呼叫，截斷是天花板）。
+// 【插槽行為化 v2 2026-11-26 Blue 拍板③】雲端注入模式已從「全注」切換為
+// 「羅盤精靈工具管家」：有武器卡（skill 目錄或插槽 registry 任一非空）時
+// 只注入一句「工具去找羅盤精靈要」，不再注入 top-1 全文/摘要卡。
+// 本檔雲端分組照新模式改寫；localMode（本地 4B 無 tool-calling，精靈
+// 通道物理不通）維持 1×800 截斷注入原样（相容鐵則②）。
+// 舊「全注」路徑保留為 fallback：無任何卡時走 SkillStore/SkillCatalog
+// 舊路（本檔「無卡降級」分組鎖住）。
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -47,44 +52,58 @@ ${'搜尋完整步驟。' * 50}
     }
   });
 
-  group('雲端模式注入分級', () {
-    test('top-1 注入完整 body', () {
+  group('雲端＝羅盤精靈注入模式（插槽行為化 v2）', () {
+    test('有卡時只注入一句『工具去找羅盤精靈要』（非全注）', () {
       final section = SkillPromptInjector.buildSkillSection(
         userMessage: '晨報 搜尋',
         localMode: false,
         catalog: catalog,
       );
       expect(section, isNotNull);
-      expect(section, contains('簡報完整步驟'));
-      expect(section, contains('### daily-briefing'));
+      // 精靈指引在
+      expect(section, contains('找羅盤精靈要'));
+      expect(section, contains('slot_request'));
+      // 全卡清單不在（非全注鐵則）——top-1 body 與摘要卡都不出現
+      expect(section, isNot(contains('簡報完整步驟')));
+      expect(section, isNot(contains('### daily-briefing')));
+      expect(section, isNot(contains('### web-search')));
     });
 
-    test('top-2 以後只注摘要卡：有 name+description+skill_load 提示，無 body', () {
+    test('注入段短（一句指引，非型錄）', () {
       final section = SkillPromptInjector.buildSkillSection(
-        userMessage: '晨報 搜尋',
-        localMode: false,
+        userMessage: '晨報',
         catalog: catalog,
       );
       expect(section, isNotNull);
-      // 摘要卡：name + description 在
-      expect(section, contains('web-search'));
-      expect(section, contains('網路搜尋步驟'));
-      // skill_load 提示在
-      expect(section, contains('skill_load'));
-      // 但 web-search 的 body 不該被注入
-      expect(section, isNot(contains('搜尋完整步驟')));
+      expect(section!.length, lessThan(600));
     });
 
-    test('無匹配回傳 null', () {
-      final section = SkillPromptInjector.buildSkillSection(
+    test('任何訊息都給同一句指引（不再按訊息匹配注入）', () {
+      final a = SkillPromptInjector.buildSkillSection(
         userMessage: '今天天氣真好',
         catalog: catalog,
       );
-      expect(section, isNull);
+      expect(a, isNotNull);
+      expect(a, contains('找羅盤精靈要'));
     });
   });
 
-  group('localMode（本地 4B）維持現狀', () {
+  group('無卡降級（相容鐵則：沒卡時舊路零回歸）', () {
+    test('目錄未載＋registry 空 → 走舊路 null（不注入廢話）', () async {
+      final emptyDir = await Directory.systemTemp.createTemp('empty_cat_');
+      final emptyCatalog = SkillCatalog.test(emptyDir);
+      await emptyCatalog.reload(); // 空目錄、isLoaded=true、all 空
+      final section = SkillPromptInjector.buildSkillSection(
+        userMessage: '晨報 搜尋',
+        catalog: emptyCatalog,
+      );
+      // 沒卡 → promptHint=null → 舊 catalog 路 match 不到（空目錄）→ null
+      expect(section, isNull);
+      await emptyDir.delete(recursive: true);
+    });
+  });
+
+  group('localMode（本地 4B）維持現狀——不切精靈模式', () {
     test('只注入 1 個×800 字截斷，且只收高優先級', () {
       final section = SkillPromptInjector.buildSkillSection(
         userMessage: '晨報 搜尋',
@@ -92,6 +111,8 @@ ${'搜尋完整步驟。' * 50}
         catalog: catalog,
       );
       expect(section, isNotNull);
+      // 本地不切精靈（4B 無 tool-calling，精靈通道物理不通）
+      expect(section, isNot(contains('找羅盤精靈要')));
       // 只收 high priority → daily-briefing
       expect(section, contains('daily-briefing'));
       expect(section, isNot(contains('web-search')));

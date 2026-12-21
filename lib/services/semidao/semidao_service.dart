@@ -15,10 +15,12 @@
 
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter/foundation.dart';
 
 import 'semidao_models.dart';
 import 'signature_service.dart';
 import 'pinata_ipfs_service.dart';
+import '../system_auth_service.dart';
 
 /// 資產註冊結果
 class RegistrationResult {
@@ -40,6 +42,12 @@ class SemidaoService {
   final SignatureService _signatureService;
   final PinataIpfsService _ipfsService;
 
+  /// [A6 咽喉⑤] 認證閘接縫——預設打 SystemAuthService（registerAsset
+  /// 簽名前現證）；測試注入假閘不碰真 LAContext（比照
+  /// SystemAuthService.authenticateOverride 慣例）。
+  @visibleForTesting
+  Future<bool> Function(String reason)? authGateOverride;
+
   SemidaoService({
     SignatureService? signatureService,
     PinataIpfsService? ipfsService,
@@ -49,7 +57,7 @@ class SemidaoService {
   SignatureService get signatureService => _signatureService;
   PinataIpfsService get ipfsService => _ipfsService;
 
-  /// 註冊資產 — 完整流程: hash → sign → pin → store
+  /// 註冊資產 — 完整流程: auth → hash → sign → pin → store
   Future<RegistrationResult> registerAsset({
     required String name,
     required SemidaoAssetKind kind,
@@ -58,6 +66,20 @@ class SemidaoService {
     SemidaoLicense? license,
     String? derivedFromAssetId,
   }) async {
+    // [A6 咽喉⑤] SemiDAO 簽名咽喉——HMAC 簽章＋IPFS pin 是對外不可撤回的
+    // 確權動作。簽章前先過系統認證閘（委託 OS 現證）；未認證＝不執行
+    // （不簽、不 pin、不落盤），拋 StateError 誠實上拋（服務層無 UI，
+    // 呼叫端負責顯示——零吞錯）。
+    final gate = authGateOverride ??
+        (String reason) async =>
+            await SystemAuthService.instance.authenticate(reason: reason) ==
+            SystemAuthResult.authenticated;
+    final passed = await gate('以你的名義簽署並上架 SemiDAO 資產「$name」');
+    if (!passed) {
+      throw StateError(
+          'SemiDAO 資產註冊未經系統認證——這次沒有簽章（asset: $name）。');
+    }
+
     // 0. 確保 keypair
     await _signatureService.ensureKeypair();
     final creator = await _signatureService.getCreator();

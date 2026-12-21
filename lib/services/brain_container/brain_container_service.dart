@@ -5,6 +5,9 @@
 // 這是 app 與大腦容器之間的唯一介面。
 // chat_controller 和其他服務只需要呼叫 BrainContainerService，
 // 不需要知道內部的 pipeline / repository / detector 結構。
+// [刀4] MemoryWriter 直呼入口已 @Deprecated——writeMemoryFast 是本服務
+// 內部鏡像直寫點（管線末端復用），屬合法內部呼叫。
+// ignore_for_file: deprecated_member_use
 
 import 'dart:async';
 import 'dart:convert';
@@ -33,12 +36,14 @@ import 'package:bridge_app/services/brain_container/ingest_backfill_service.dart
 import 'package:bridge_app/services/brain_container/memory_asset_link_backfill_service.dart';
 import 'package:bridge_app/services/vector_db/agent_memory_backfill_service.dart';
 import 'package:bridge_app/services/brain_container/memory_provenance_service.dart'; // [小葵 2026-11-11] 出處簽章
+import 'package:bridge_app/services/brain_container/memory_supersede_backfill.dart'; // [刀4 前置B] 存量補標
 import 'package:bridge_app/services/vector_db/folder_origin_service.dart'; // [小葵 2026-09-09] 資料夾身份
 import 'package:bridge_app/services/vector_db/identity_reembed_service.dart'; // [小葵 2026-09-09] 身份重嵌
 import 'package:bridge_app/services/vector_db/asset_chunk_backfill_service.dart';
 import 'package:bridge_app/services/brain_container/connections/connection_detector.dart';
 import 'package:bridge_app/services/brain_container/connections/connection_repository.dart';
 import 'package:bridge_app/services/vector_db/cross_reference_service.dart';
+import 'package:bridge_app/services/vector_db/reflection_collide_service.dart'; // [向量庫補完 C1] 反省迴路每日輪
 import 'package:bridge_app/services/brain_container/decay/memory_decay_service.dart';
 import 'package:bridge_app/services/brain_container/embedding/embedding_service.dart';
 import 'package:bridge_app/services/brain_container/growth/room_growth_updater.dart';
@@ -114,6 +119,19 @@ class BrainContainerService {
       // 1. 資料庫
       _database = BrainDatabase.instance;
       await _database.initialize();
+
+      // 1.5 [記憶收斂戰線・刀4 前置B 2026-11-26] 存量 superseded_by／
+      // expires_at 一次性補標（冪等，重跑 no-op）——schema v21 補欄後
+      // 把存量按 topicSupersededIndices 同款規則落成欄位標記（隱藏非
+      // 刪除），讀端欄級過濾自此吃到存量。純 SQL＋純函式，零嵌入依賴，
+      // 排在 embedder 前。失敗不擋啟動（fail-open，讀時重算雙保險照舊）。
+      try {
+        final bf = MemorySupersedeBackfill.instance
+            .runIfNeeded(_database.db);
+        debugPrint('[BrainContainer] 刀4 存量補標: $bf');
+      } catch (e) {
+        debugPrint('[BrainContainer] ⚠️ 存量補標失敗（不擋啟動）: $e');
+      }
 
       // 2. Embedding 服務
       _embedder = EmbeddingService.instance;
@@ -228,8 +246,13 @@ class BrainContainerService {
         // [小葵 2026-10-31 Safe Mode 刀一] Safe Mode 下不自動啟動——
         // 素材索引是 10-30 案暴衝源。使用者按黃色橫幅〔重試背景服務〕
         // 時由 CrashGuard.exitSafeMode() 重新拉 start()。
+        // [小葵 2026-12-10 星系治理二期刀二] 跳過必留痕（三路）。
         if (CrashGuard.instance.safeMode) {
           debugPrint('[SafeMode] 🟡 跳過 IncrementalIngestService.start()——背景索引已暫停（Safe Mode）');
+          unawaited(CrashGuard.instance.noteSafeModeSkip(
+            service: '自動檔案巡邏（背景索引）',
+            reason: '安全模式下暫停，可在系統活動中心重試',
+          ));
           return;
         }
         IncrementalIngestService.instance.start();
@@ -245,6 +268,16 @@ class BrainContainerService {
       // 冪等、catch 全包、失敗只 log 不影響其他服務。
       Future.delayed(const Duration(seconds: 130), () {
         _scheduleDecayCycle();
+      });
+      // [向量庫補完計劃 C1 2026-12-20 發車] 反省迴路上排程——A6 碰撞判讀
+      // 接每日輪（案卷發車清單 C1「每晚一輪，候對單進情報池」）。掛法比照
+      // 本檔衰減輪現成模式：啟動延遲 8 分鐘首輪（避開回填 worker 搶 DB
+      // 寫鎖與啟動資源——autoIngest 120s／reembed 60-200s 都排在前面），
+      // 之後每 24 小時一輪。runGuarded 自帶一天一輪防刷閘（brain_meta
+      // 時間戳，後開的 App 不會整晚轟 DGX）＋fail-open。DGX 不可達時
+      // 服務本體照舊候對落盤 verdict=null（誠實降級，此層不重複實作）。
+      Future.delayed(const Duration(minutes: 8), () {
+        _scheduleReflectionCollideCycle();
       });
       debugPrint(
         '[BrainContainer] 初始化完成。模型: ${_embedder.isModelAvailable ? "已安裝" : "fallback(零向量)"}',
@@ -271,6 +304,33 @@ class BrainContainerService {
     _decayTimer = Timer.periodic(const Duration(days: 1), (_) {
       runDecayCycle();
       UserProfileService.instance.refresh(_database.db);
+    });
+  }
+
+  /// [向量庫補完計劃 C1 2026-12-20] 反省迴路每日碰撞輪（A6 上排程）。
+  ///
+  /// 回呼只 fire-and-forget runGuarded——一天一輪防刷閘與 fail-open 都在
+  /// 服務本體內（比照 _scheduleDecayCycle「失敗只 log 不影響其他服務」）。
+  /// 碰撞結果只進情報池（報告 JSON 落盤），本輪零寫記憶表（記憶鐵律）。
+  Timer? _reflectionCollideTimer;
+
+  /// 週期句柄暴露給掛點斷言測試（比照 isStarted 慣例——啟動鏈注册與否可證）。
+  @visibleForTesting
+  Timer? get reflectionCollideTimerForTest => _reflectionCollideTimer;
+
+  /// [C1 測試鉤子] 手動觸發掛點本體（等同啟動鏈 8 分鐘延遲到期時會做的事：
+  /// 首輪 runGuarded ＋每日輪註冊）。暴露理由：測試綁定環境下真等 8 分鐘
+  /// 不可行、FakeAsync 又罩不住鏈上的真 IO——確定性驗證改走此口。
+  /// 產品路徑永不呼叫（啟動鏈自己呼叫私本體）。
+  @visibleForTesting
+  void triggerReflectionCollideCycleForTest() =>
+      _scheduleReflectionCollideCycle();
+
+  void _scheduleReflectionCollideCycle() {
+    unawaited(ReflectionCollideService.instance.runGuarded());
+    _reflectionCollideTimer?.cancel();
+    _reflectionCollideTimer = Timer.periodic(const Duration(days: 1), (_) {
+      unawaited(ReflectionCollideService.instance.runGuarded());
     });
   }
 
@@ -669,6 +729,18 @@ class BrainContainerService {
       };
     } catch (e) {
       debugPrint('[BrainContainer] getRoomStats 失敗: $e');
+      return {};
+    }
+  }
+
+  /// [總體檢第三波 乙2 2026-11-25] 取得各房間的分化事件累計統計
+  /// （subdivision_events 表的讀取端，供房間卡片展示「N 次分化」）。
+  Future<Map<String, SubdivisionEventStats>> getSubdivisionEventStats() async {
+    if (!_initialized) return {};
+    try {
+      return await _growthUpdater.getSubdivisionEventStats();
+    } catch (e) {
+      debugPrint('[BrainContainer] getSubdivisionEventStats 失敗: $e');
       return {};
     }
   }

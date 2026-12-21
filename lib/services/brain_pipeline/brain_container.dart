@@ -9,6 +9,7 @@
 // 介面只暴露管線需要的方法；BrainContainerService 的完整 API 不洩漏給管線。
 
 import '../brain_container/brain_container_service.dart';
+import '../search/memory_search_facade.dart'; // [讀側收流 2026-11-26] R2 直呼退役——檢索統一入口
 import 'package:bridge_app/models/brain_container/memory_source.dart';
 
 /// 管線專用的大腦容器介面。
@@ -103,9 +104,13 @@ class BrainContainerServiceAdapter implements BrainContainer {
     required String query,
     int limit = 5,
   }) async {
-    final results = await _service.retrieveMemories(
+    // [讀側收流 2026-11-26] 改走檢索統一入口 MemorySearchFacade.retrieve()
+    // （R2 直呼退役——結果與直呼版一致：facade 直通同一 retrieveMemories
+    //  實作；via 保留本 adapter 的 service 注入語意）
+    final results = await MemorySearchFacade.instance.retrieve(
       query: query,
       limit: limit,
+      via: _service,
     );
     return results.map((r) => r.content).toList();
   }

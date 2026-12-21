@@ -289,6 +289,35 @@ class StorageService {
     }
   }
 
+  // ========== 主腦設定完成鎖（Blue 令 2026-11-29）==========
+  // 「完成設定」按鈕把 provider 鎖定，狀態持久化——切頁不飄移。
+  // 存 JSON map<provider, bool> 於 prefs（非記憶體）。
+  static const String _keyConfigLocked = 'api_config_locked_v1';
+
+  static Future<Map<String, bool>> getConfigLockedMap() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyConfigLocked);
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v == true));
+      }
+    } catch (_) {}
+    return {};
+  }
+
+  static Future<void> setConfigLocked(String provider, bool locked) async {
+    final prefs = await SharedPreferences.getInstance();
+    final map = await getConfigLockedMap();
+    if (locked) {
+      map[provider] = true;
+    } else {
+      map.remove(provider);
+    }
+    await prefs.setString(_keyConfigLocked, jsonEncode(map));
+  }
+
   // ========== Provider ==========
   static Future<void> saveProvider(String provider) async {
     _tokenMemoryCache.clear();
@@ -564,6 +593,34 @@ class StorageService {
     return prefs.getBool(_keyContextCompressionEnabled) ?? true;
   }
 
+  // ========== Intent Ack Continuation（意圖句續跑閘門）==========
+  // [intent-ack 2026-12-05 Blue 令] 規格 §三：config 三態字串（auto/true/false）
+  // 走 AgentSettings，預設 true（Blue 已拍板全開）。App 端 AgentSettings 慣例
+  // 落在 StorageService（同 semantic_intent_enabled 先例）。
+  // - 'true'：閘門全開（預設）
+  // - 'auto'：目前行為同 true；保留給未來掛更聰明判定（例：只對特定 provider 開）
+  // - 'false'：關閉（偵測器直接跳過，零開銷）
+  static const String _keyIntentAckContinuationMode =
+      'intent_ack_continuation_mode';
+
+  static Future<String> getIntentAckContinuationMode() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_keyIntentAckContinuationMode) ?? 'true';
+  }
+
+  static Future<void> setIntentAckContinuationMode(String mode) async {
+    assert(mode == 'auto' || mode == 'true' || mode == 'false',
+        'intent_ack_continuation_mode 只接受 auto/true/false');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyIntentAckContinuationMode, mode);
+  }
+
+  /// 閘門是否啟用（'false' 以外全開——規格預設 true）。
+  static Future<bool> isIntentAckContinuationEnabled() async {
+    final mode = await getIntentAckContinuationMode();
+    return mode != 'false';
+  }
+
   // ========== Semantic Intent Feature Flag ==========
   static const String _keySemanticIntentEnabled = 'semantic_intent_enabled';
 
@@ -575,6 +632,21 @@ class StorageService {
   static Future<void> setSemanticIntentEnabled(bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keySemanticIntentEnabled, enabled);
+  }
+
+  // ========== Logprob Shadow Feature Flag (2026-12-09 決策腦) ==========
+  // [小葵 2026-12-09 任務卡] 比照 semantic_intent_enabled 先例，
+  // 預設 ON——shadow 唯讀落帳無副作用。
+  static const String _keyLogprobShadowEnabled = 'logprob_shadow_enabled';
+
+  static Future<bool> isLogprobShadowEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyLogprobShadowEnabled) ?? true; // 預設開啟
+  }
+
+  static Future<void> setLogprobShadowEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyLogprobShadowEnabled, enabled);
   }
 
   // ========== Entity Graph Feature Flag (S24c) ==========
@@ -593,6 +665,12 @@ class StorageService {
   // ========== Helpers ==========
   static Future<bool> hasToken() async {
     final provider = await getProvider();
+    // [DGX 2026-12-01] token-less 本地家庭（local/ollama/dgx）無鑰匙——
+    // 直接視為可用，否則切到 dgx 後每則訊息都被「還沒設定 AI 服務密碼」
+    // 顧問攔截（14:19 病例：考題被 advisor 劫走還 RangeError 炸掉）。
+    if (provider == 'local' || provider == 'ollama' || provider == 'dgx') {
+      return true;
+    }
     // [教練 Agent 2026-07-30] 'default' 預設選型——檢查有沒有任一雲端 provider 有 token
     if (provider == 'default') {
       return await hasAnyCloudToken();

@@ -20,6 +20,7 @@ import '../theme/bridge_design_system.dart';
 import 'chat/agent_model_selector.dart';
 import 'dart:async' show unawaited;
 import '../services/quick_assistant/quick_assistant_context.dart';
+import '../services/conversation_store.dart';
 import '../services/quick_assistant/floating_window_service.dart'; // [無限插槽 C1 2026-10-06 移植]
 import '../screens/bridge_desktop_screen.dart';
 import '../app.dart' show appRouter;
@@ -132,6 +133,26 @@ class QuickAssistantManager {
     // [2026-08-26 身份污染追根] fallback controller 也要載入 active companion——
     // 人格注入鏈依賴 controller._activeCompanion（全系統同款病根，一次修完）。
     _fallbackController!.loadActiveCompanion();
+    // [懸浮窗開窗即接續 2026-12-04 Blue 令] 病例：App 重啟後懸浮窗點開是
+    // 空白——fallback controller 是全新空白對話，使用者說「請繼續」它得
+    // 花好幾輪考古才找回上下文。Blue 定調：隨身小幫手的上下文是獨立對話
+    // 串，「一進來對話就是接得上的」。修法：controller 啟動時載入最近
+    // active 對話（fail-quiet：清單空就用原行為）。
+    if (_fallbackController!.conversations.isEmpty) {
+      unawaited(() async {
+        try {
+          await _fallbackController!.loadConversations();
+          final currentId = await ConversationStore.getCurrentId();
+          if (currentId != null) {
+            final all = await ConversationStore.getAll();
+            final conv = all.where((c) => c.id == currentId).firstOrNull;
+            if (conv != null) {
+              await _fallbackController!.switchConversation(conv);
+            }
+          }
+        } catch (_) {}
+      }());
+    }
     return _fallbackController!;
   }
 

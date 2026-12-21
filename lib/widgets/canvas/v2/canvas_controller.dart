@@ -126,6 +126,19 @@ class NodeTypePorts {
         return [
           const PortDef(name: 'input', dataType: PortDataType.any, isOutput: false),
           const PortDef(name: 'output', dataType: PortDataType.text, isOutput: true),
+          // [小葵 2026-10-23 Blue 令] 圖片輸出埠——素材包的圖直接走埠給下游
+          // vision/imageGen 吃，不用靠 params 暗渡
+          const PortDef(name: 'image', dataType: PortDataType.image, isOutput: true),
+        ];
+      case WorkflowNodeType.diagram: // [畫圖本能 Phase 2.1 2026-11-27] 結構圖
+        // 輸入吃文字（Mermaid 碼可從上游 text 帶入），輸出：圖（渲染快取）
+        // ＋碼本身（text，下游可再解析）。埠名不與輸入埠同名（09-23 教訓：
+        // portPositions 以 nodeId:portName 為 key，同名互相覆蓋＝接線永敗）。
+        return [
+          const PortDef(name: 'input', dataType: PortDataType.text, isOutput: false),
+          const PortDef(name: 'any', dataType: PortDataType.any, isOutput: false),
+          const PortDef(name: 'image', dataType: PortDataType.image, isOutput: true),
+          const PortDef(name: 'output', dataType: PortDataType.text, isOutput: true),
         ];
     }
   }
@@ -185,6 +198,15 @@ class NodeTypePorts {
           'candidates': <String>[], // AI 產出的候選
           'adoptedIndex': -1, // 被採用的候選索引（-1 = 未採用）
           'coCreated': false, // 機制 4：共視產物標記
+        };
+      case WorkflowNodeType.diagram: // [畫圖本能 Phase 2.1 2026-11-27] 結構圖
+        // 鐵則：mermaid 碼 = 本體真相源；_renderedB64 只是 mermview 渲染快取
+        // （不入備份庫，砍掉可從碼重建）。
+        return {
+          'mermaid': '', // Mermaid 碼（真相源）
+          'label': '🗺️ 結構圖',
+          '_renderedB64': '', // mermview 渲染快取（PNG base64，可空）
+          '_renderFailed': false, // 渲染失敗如实標記（寧降級不假成功）
         };
     }
   }
@@ -629,6 +651,34 @@ class CanvasController extends ChangeNotifier {
   }
 
   /// 更新節點參數
+  /// [小葵 2026-10-23 Blue 令·測試通過即綠燈] 單獨更新節點視覺狀態
+  /// （測試通過清 blocked 紅叉用——不動 params 不推 undo）
+  void updateVisualState(String nodeId, CanvasVisualState vs) {
+    final node = _state.nodes[nodeId];
+    if (node == null) return;
+    final oldProps = node.entity.canvasProps ?? CanvasProps(x: 0, y: 0);
+    final newProps = oldProps.copyWith(visualState: vs);
+    final updatedEntity = Entity(
+      id: node.entity.id,
+      type: node.entity.type,
+      title: node.entity.title,
+      createdAt: node.entity.createdAt,
+      updatedAt: DateTime.now(),
+      companionId: node.entity.companionId,
+      source: node.entity.source,
+      tags: node.entity.tags,
+      relations: node.entity.relations,
+      canvasProps: newProps,
+      underlying: node.entity.underlying,
+    );
+    final updatedNode = OpenCanvasNode.fromCanvasEntry(updatedEntity, newProps,
+        isSelected: _state.selectedNodeIds.contains(nodeId));
+    _state = _state.copyWith(
+      nodes: {..._state.nodes, nodeId: updatedNode},
+    );
+    notifyListeners();
+  }
+
   void updateNodeParams(String nodeId, WorkflowNodeType? nodeType, Map<String, dynamic> params) {
     final node = _state.nodes[nodeId];
     if (node == null) return;
@@ -1293,6 +1343,14 @@ class CanvasController extends ChangeNotifier {
     _persistTimer = Timer(const Duration(milliseconds: 500), _persist);
   }
 
+  /// [刀二 canvas_save 2026-11-30] 公開 flush——立即把未落盤的節點 props
+  /// 寫進 EntityGraph（取消 pending timer）。canvas_save 工具在存檔前呼叫，
+  /// 確保「存檔」收據說的是實話（節點真落地，不靠 500ms timer 運氣）。
+  Future<void> flushPendingPersist() async {
+    _persistTimer?.cancel();
+    await _persist();
+  }
+
   Future<void> _persist() async {
     if (_entityGraph == null) return;
     for (final node in _state.nodes.values) {
@@ -1456,5 +1514,6 @@ String _nodeTypeName(WorkflowNodeType type) {
     WorkflowNodeType.schedule => '排程',
     WorkflowNodeType.knowledge => 'Vault知識', // [教練 Agent 2026-08-16]
     WorkflowNodeType.materialPool => '素材池', // [教練 Agent 2026-08-25 F-1]
+    WorkflowNodeType.diagram => '結構圖', // [畫圖本能 Phase 2.1 2026-11-27]
   };
 }

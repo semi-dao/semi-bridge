@@ -16,6 +16,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'brain_container/brain_database.dart'; // [小葵 2026-10-23] asset_index 查絕對路徑
+
 /// 素材包內的單一素材引用
 class MaterialItem {
   final String assetId; // asset_index 的 id
@@ -121,11 +123,43 @@ class MaterialPoolService extends ChangeNotifier {
 
   bool get hasDraft => _draft != null && _draft!.itemCount > 0;
 
+  /// [小葵 2026-10-23 Blue 報案] pack items 的 filePath 是 vault 相對路徑，
+  /// 直接 File() 開不到——要用 assetId 查 asset_index 組 folder_root 絕對路徑。
+  /// NodeWidget 圖卡牆與 executor 共用（同源）。
+  static Future<String?> resolveAbsoluteImagePath(String assetId, String fallbackPath) async {
+    // 1. fallback 先試（本來就是絕對路徑的情境）
+    if (fallbackPath.isNotEmpty) {
+      var abs = fallbackPath.startsWith('file://')
+          ? fallbackPath.substring(7)
+          : fallbackPath;
+      if (File(abs).existsSync()) return abs;
+    }
+    // 2. assetId 查 asset_index（BrainDatabase）
+    try {
+      final db = BrainDatabase.instance.db;
+      final rows = db.select(
+        'SELECT folder_root, file_path FROM asset_index WHERE id = ?',
+        [assetId],
+      );
+      if (rows.isNotEmpty) {
+        final root = rows.first['folder_root'] as String?;
+        final rel = rows.first['file_path'] as String?;
+        if (root != null && root.isNotEmpty && rel != null && rel.isNotEmpty) {
+          final abs = '$root/$rel';
+          if (File(abs).existsSync()) return abs;
+        }
+      }
+    } catch (e) {
+      debugPrint('[MaterialPool] resolveAbsoluteImagePath 失敗: $e');
+    }
+    return null;
+  }
+
   File? _storageFile() {
     final home = Platform.environment['HOME'];
     if (home == null) return null;
     return File(
-        '$home/Library/Application Support/farm.semiwasabi.bridgeApp/bridge_state/$_fileName');
+        '$home/Library/Application Support/bridge_app/bridge_state/$_fileName');
   }
 
   // ── 載入/持久化 ─────────────────────────────────────────

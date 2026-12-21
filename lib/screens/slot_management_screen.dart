@@ -16,6 +16,7 @@ import 'package:go_router/go_router.dart';
 import '../services/quick_assistant/floating_window_service.dart';
 import '../services/slots/slot_registry.dart';
 import '../services/slots/slot_resource_watchdog.dart';
+import '../services/slots/slot_spirit.dart'; // [插槽行為化 v2] 燈號判定單一真相源
 import 'slot_wizard.dart'; // [Blue 決策 2026-10-06] 練夥伴式精靈
 import 'slot_runner_screen.dart'; // [C3] Tier 1 WebView 沙箱執行畫面
 import '../theme/bridge_design_system.dart';
@@ -38,11 +39,17 @@ class _SlotManagementScreenState extends State<SlotManagementScreen> {
   /// 展開的分類（空集合 = 全部收合）
   final Set<String> _expandedCategories = {};
 
+  // [鏡像版] SlotUiActions 熱鍵後門留本尊（開源衛生慣例）——
+  // 展開/摺疊走 UI 正常路徑，不需全域後門。
+  void _registerBackendActions() {}
+  void _unregisterBackendActions() {}
+
   bool _prefillConsumed = false;
 
   @override
   void initState() {
     super.initState();
+    _registerBackendActions();
     _registry.addListener(_onRegistryChanged);
     _registry.ensureLoaded();
     // 首頁範例按鈕進來 → 自動開新增表單並預填連結
@@ -58,6 +65,7 @@ class _SlotManagementScreenState extends State<SlotManagementScreen> {
 
   @override
   void dispose() {
+    _unregisterBackendActions();
     _registry.removeListener(_onRegistryChanged);
     super.dispose();
   }
@@ -562,6 +570,12 @@ class _SlotCard extends StatelessWidget {
           // 認證徽章
           _certBadge(context),
           const SizedBox(height: BridgeDS.spaceSM),
+          // [插槽行為化 v2 2026-11-26 Blue 拍板④] 本地/雲端燈號——
+          // 判定=該卡依賴是否有 tool-calling 需求（本地 4B 無 tool-calling
+          // ＝物理牆）：網頁/插件插槽需雲端、skill 卡本地可用。邏輯收
+          // SlotSpirit.needsCloudForAgent，UI 只負責顯示（Tier 語彙）。
+          _cloudLamp(context),
+          const SizedBox(height: BridgeDS.spaceSM),
           // 狀態燈 + 權限 + 記憶體
           Row(
             children: [
@@ -677,6 +691,31 @@ class _SlotCard extends StatelessWidget {
       ),
       child: Text(
         slot.certified ? '✓ 認證' : '未認證',
+        style: TierStyle.of(context, Tier.listItemMeta)
+            .toTextStyle()
+            .copyWith(color: color),
+      ),
+    );
+  }
+
+  /// [插槽行為化 v2 2026-11-26 Blue 拍板④] 本地/雲端燈號徽章。
+  /// 語意：這個插槽agent能不能在本地模型下用到——
+  /// 網頁/插件插槽的唯一 agent 通道是 slot_invoke（tool call），
+  /// 本地 4B 無 tool-calling＝物理牆 →「需雲端」；skill 卡走本地被動
+  /// 注入通道 →「本地可用」。判定邏輯單一真相源在 SlotSpirit。
+  Widget _cloudLamp(BuildContext context) {
+    final ds = BridgeDSColors.of(context);
+    final needsCloud = SlotSpirit.needsCloudForAgent(slot);
+    final color = needsCloud ? ds.accentYellow : ds.accentGreen;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(BridgeDS.roundPill),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Text(
+        needsCloud ? '☁ 需雲端' : '⚡ 本地可用',
         style: TierStyle.of(context, Tier.listItemMeta)
             .toTextStyle()
             .copyWith(color: color),

@@ -53,13 +53,13 @@ class UseMoveTool extends AgentTool {
       return AgentToolResult.failure(
           '找不到招式「$moveName」。目前招式庫：$names。');
     }
-    final res = await SystemRoutinePlayer.instance.replay(move.events);
+    final res = await SystemRoutinePlayer.instance.replay(move.events,
+        channelMap: move.channelMap); // [刀1] 通道地圖跟招式走
     // [Blue 令] 自傳記憶——使出結果變成夥伴的經歷（經驗成長）
     await MoveMemoryBridge.instance.onMoveReplayed(
         move: move, played: res.played, skipped: res.skipped);
     return AgentToolResult.success(
-      '招式「${move.name}」執行完成：${res.played} 步執行、'
-      '${res.skipped} 步跳過。',
+      '招式「${move.name}」執行完成：${res.summary}。',
     );
   }
 }

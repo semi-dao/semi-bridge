@@ -18,6 +18,8 @@ import 'package:flutter/foundation.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'dart:io';
 
+import '../growth/growth_ledger.dart'; // [RSI P1] 順路 emit 匯流（fail-open）
+
 /// 證據等級（L2）——Pearl 因果階梯的誠實標籤
 ///
 /// 等級判定是確定性的：
@@ -244,6 +246,36 @@ class CausalLedger {
           entry.turnId, // [T1/D4] 與 event_ledger/correction_events 等可 join
         ],
       );
+      // [RSI P1 2026-11-27 Task 1.2] GrowthLedger 順路 emit（通用攔截）——
+      // record() 是工具成敗的客觀咽喉點，成敗資料就是最好的 source：
+      // 失敗筆 → tool_failure；工具名根本不是合法 identifier（第六輪病例
+      // tool:"工具名稱"——模型把欄位標題當前綴）→ tool_format_failure。
+      // 排除：causal_fork（causal_fork_service 有專屬 organ emit）、
+      // agent_perf/k1_gatekeeper（心跳帳，非工具成敗訊號）。
+      // fail-open：growth emit 任何失敗絕不影響記帳本體。
+      if (entry.toolName != 'causal_fork' &&
+          entry.toolName != 'agent_perf' &&
+          entry.toolName != 'k1_gatekeeper') {
+        try {
+          if (!entry.success) {
+            GrowthLedger.instance.emit(
+              sourceOrgan: 'causal_ledger',
+              sourceRef: entry.turnId,
+              kind: looksLikeToolCallFormatFailure(entry.toolName)
+                  ? 'tool_format_failure'
+                  : 'tool_failure',
+              payload: {
+                'tool': entry.toolName,
+                'outcome': entry.observedOutcome.length > 160
+                    ? '${entry.observedOutcome.substring(0, 160)}…'
+                    : entry.observedOutcome,
+              },
+            );
+          }
+        } catch (e) {
+          debugPrint('[CausalLedger] growth emit 失敗（fail-open）: $e');
+        }
+      }
     } catch (e) {
       lastError = 'record: $e';
       debugPrint('[CausalLedger] 記帳失敗（fail-open留痕）: $e');

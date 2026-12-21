@@ -12,6 +12,11 @@ import '../../belief_gate.dart';
 
 /// L4 寫入的實際落庫由 MemoryLayerService（vault 線）處理；
 /// agent 線走本工具：L0 直寫腦容器管線、L4 過 gate 後標記寫入。
+/// [記憶收斂戰線・刀2 2026-11-25] 落庫全線收編進 MemoryGateway.writeFact：
+/// L0/L4 回呼（agent_tool_registry 注入）直接呼叫 gateway，agent_memories
+/// 真相源＋memories 向量鏡像雙落庫、FTS、簽章由管線原生完成——丁1 的
+/// mirrorL0ToAgentMemories 鏡像函式已整支刪除（一記憶一真相源由管線保證）。
+/// 本工具自身的 gate 把關（下方 execute 的 checkL4）與降 L0 建議不变。
 class MemoryWriteTool extends AgentTool {
   /// L4 寫入回呼——由註冊處注入（vault 線的 MemoryLayerService.write）。
   /// 簽名：(content, tags) => Future<bool>
@@ -52,6 +57,14 @@ class MemoryWriteTool extends AgentTool {
           description: '標籤，逗號分隔（可選）',
           required: false,
         ),
+        // [OPTIMIZE W2+W5 2026-11-24] 同主題鍵——同 key 的舊記憶寫入時
+        // 自動標 superseded-by（讀取端不再載入；DB 本體不動）。
+        AgentToolParamSpec(
+          name: 'topic',
+          description: '主題鍵（可選）。同主題的新事實寫入時，舊條自動'
+              '標記被取代（留審計、不再進對話）。例：topic=住所',
+          required: false,
+        ),
       ];
 
   @override
@@ -66,6 +79,14 @@ class MemoryWriteTool extends AgentTool {
         .map((t) => t.trim())
         .where((t) => t.isNotEmpty)
         .toList();
+
+    // [OPTIMIZE W2+W5 2026-11-24] topic 參數 → 主題鍵 tag（寫時合併的
+    // 索引鍵，MemoryWriter 在同 transaction 讀它做同鍵覆蓋標記）。
+    final topic = (args['topic']?.toString() ?? '').trim();
+    if (topic.isNotEmpty &&
+        !tags.any((t) => t.startsWith('topic:'))) {
+      tags.add('topic:$topic');
+    }
 
     // L4 必過 BeliefGate——agent 路徑 manualOverride 永遠 false
     if (layer == 'L4') {

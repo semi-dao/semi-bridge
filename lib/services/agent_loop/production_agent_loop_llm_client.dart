@@ -17,6 +17,8 @@
 /// - 使用者選了 local → 用本地 model
 
 import 'agent_loop.dart';
+import 'intent_ack_gate.dart'; // [intent-ack 2026-12-05] 合成 nudge 標記剝離（API 面零污染）
+import 'package:dio/dio.dart' show DioException, DioExceptionType; // [強制結束刀 2026-12-03]
 import '../api_service.dart';
 import '../brand_ladder_router.dart'; // [小葵 2026-09-20] 品牌階梯路由
 import '../budget_ledger.dart'; // [小葵 2026-09-21] cost 防火牆——chat loop 過帳
@@ -24,6 +26,7 @@ import '../paid_action_gate.dart'; // [小葵 2026-09-21] PaidActionKind.llm
 import '../storage_service.dart';
 import '../provider_router.dart';
 import '../provider_registry.dart';
+import '../tool_call_capability.dart'; // [修智慧選模 2026-11-27] tool-call 白名單
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -39,6 +42,10 @@ class ProductionAgentLoopLLMClient implements AgentLoopLLMClient {
   @override
   Map<String, dynamic> lastRoute = {};
   ApiCompletionReceipt? _lastReceipt;
+
+  /// [DGX 2026-12-01 原生工具協議] 本輪請求附帶的 OpenAI tools schema
+  /// （dgx/vLLM qwen3_xml 用）——complete() 傳入，_completeInner 消費。
+  List<Map<String, dynamic>>? _pendingTools;
 
   /// [教練 Agent 2026-08-08] 輪數計數器——追蹤 complete() 被呼叫幾次
   /// 預設模式下，第 2 輪起如果還在本地，就升級到雲端
@@ -123,8 +130,17 @@ class ProductionAgentLoopLLMClient implements AgentLoopLLMClient {
           final localModel =
               await StorageService.getApiModel(provider: 'local');
           if (localModel != null && localModel.trim().isNotEmpty) {
-            _logTrace('default_local_first', 'local', localModel);
-            return localModel;
+            // [修智慧選模 2026-11-27] 工具軌道＋本地模型不在 tool-call
+            // 白名單 → 禁走本地（物理牆病例見 provider_router 旗標註解）。
+            if (ProviderRouter.instance.requireToolCapable &&
+                !ToolCallCapability.localModelSupportsToolCalling(
+                    localModel)) {
+              debugPrint('[AgentLoopLLMClient] 工具軌道——本地模型 '
+                  '"$localModel" 無 tool-call 能力，跳過本地優先，改走雲端');
+            } else {
+              _logTrace('default_local_first', 'local', localModel);
+              return localModel;
+            }
           }
         }
       }
@@ -133,7 +149,10 @@ class ProductionAgentLoopLLMClient implements AgentLoopLLMClient {
     // [教練 Agent 2026-08-09] Agent Loop 一律走雲端——本地 gemma-4-e4b 太弱
     // reasoning token 吃光 content，Agent Loop prompt-based JSON 解析失敗。
     // 只在使用者明確選 local 時才走本地。
-    final isLocalMode = userProvider == 'local';
+    // [DGX 2026-12-01] dgx 同屬本地家庭——不進品牌階梯（14:36 病例：
+    // 階梯選 glm-4.5 模型名 → 打 18500 404 → autoHeal 修成 q38n，
+    // 泡泡標籤顯示 GLM4.5 的假 provenance）。
+    final isLocalMode = userProvider == 'local' || userProvider == 'dgx';
 
     if (!isLocalMode) {
       // [小葵 2026-09-20 品牌階梯] default 模式：先看階梯有沒有選定的 model
@@ -295,8 +314,10 @@ class ProductionAgentLoopLLMClient implements AgentLoopLLMClient {
   }
 
   @override
-  Future<String> complete(List<Map<String, dynamic>> messages) async {
+  Future<String> complete(List<Map<String, dynamic>> messages,
+      {List<Map<String, dynamic>>? tools}) async {
     final resolvedModel = await _resolveModel();
+    _pendingTools = tools; // [DGX 2026-12-01] 傳給 _completeInner 用
 
     // [小葵 2026-09-21 cost 防火牆] chat agent loop 過帳——
     // 9/21 astra 生日問答 5 題燒 $9：主對話的 LLM 呼叫完全沒進 BudgetLedger，
@@ -325,9 +346,13 @@ class ProductionAgentLoopLLMClient implements AgentLoopLLMClient {
       return result;
     } catch (e) {
       await PaidActionGate.settle(ledgerId, ok: false, error: e.toString());
-      // [T7② 2026-10-16 編織線] 失敗回饋階梯——advance() 決定升一階或跳旗艦，
-      // 下一輪 _resolveModel() 讀 activeModel 自然吃到
-      _ladderFeedback(success: false, model: resolvedModel);
+      // [強制結束刀 2026-12-03] 主動掐斷不記失敗——使用者按停止不是
+      // 「模型答錯」，不該讓降檔階梯因此換模型。
+      if (!(e is DioException && e.type == DioExceptionType.cancel)) {
+        // [T7② 2026-10-16 編織線] 失敗回饋階梯——advance() 決定升一階或跳旗艦，
+        // 下一輪 _resolveModel() 讀 activeModel 自然吃到
+        _ladderFeedback(success: false, model: resolvedModel);
+      }
       rethrow;
     }
   }
@@ -369,8 +394,41 @@ class ProductionAgentLoopLLMClient implements AgentLoopLLMClient {
     );
   }
 
+  /// [Blue 令 2026-12-01 相容性刀] 連續同角色訊息就地合併（user+user、assistant+assistant）
+  /// ——Qwen 家 chat template 必需（連續 user → 輸出零位元組，病例
+  /// 15:20 dgx_empty_replay.json）；其他家（OpenAI/GLM/Claude）容忍，
+  /// 合併不改變語意。通用所有 provider：相容層在 client 端，不在模型端。
+  static void _mergeConsecutiveSameRole(List<Map<String, dynamic>> messages) {
+    for (var i = 1; i < messages.length; i++) {
+      final prev = messages[i - 1];
+      final cur = messages[i];
+      if (prev['role'] == cur['role'] &&
+          prev['role'] != 'system' &&
+          prev['content'] is String &&
+          cur['content'] is String) {
+        final sep = (prev['content'] as String).endsWith('\n') ? '\n' : '\n\n';
+        prev['content'] =
+            (prev['content'] as String) + sep + (cur['content'] as String);
+        messages.removeAt(i);
+        i--;
+      }
+    }
+  }
+
   Future<String> _completeInner(
       List<Map<String, dynamic>> messages, String? resolvedModel) async {
+    // [intent-ack 2026-12-05] 合成 nudge 標記剝離——API 面零污染。
+    // _synthetic 是 App 內部治理標記（CLM 封存跳過/落檔過濾/測試斷言用），
+    // 送 API 前複製式剝離（不改 loop 端原件——標記在整個 loop 存活，
+    // 下一輪 CLM 封存還要看它跳過）。
+    if (messages.any((m) => m[IntentAckGate.syntheticMark] == true)) {
+      messages = messages.map((m) {
+        if (m[IntentAckGate.syntheticMark] != true) return m;
+        return {...m}..remove(IntentAckGate.syntheticMark);
+      }).toList();
+    }
+    // [Blue 令 2026-12-01] 相容刀入口——nudge 疊出的連續 user 先合併再送。
+    _mergeConsecutiveSameRole(messages);
     // 檢查是否有 multimodal content（content 是 List 而非 String）
     final hasMultimodal = messages.any((m) {
       final content = m['content'];
@@ -414,7 +472,9 @@ class ProductionAgentLoopLLMClient implements AgentLoopLLMClient {
     final rawText = await ApiService.completeWithMessagesRaw(
       messages: messages,
       model: resolvedModel,
+      tools: _pendingTools, // [DGX 2026-12-01] vLLM 原生工具協議
     );
+    _pendingTools = null; // 用後即清——防跨輪洩漏到無關請求
     final usedLocalFallback =
         rawText.contains('已自動改用本地模型完成');
     _lastReceipt = ApiCompletionReceipt(

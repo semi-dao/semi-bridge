@@ -28,6 +28,7 @@ import 'skill_priority.dart';
 import 'skill_matcher.dart';
 import 'skill_catalog.dart';
 import 'skill_store.dart';
+import '../slots/slot_spirit.dart'; // [插槽行為化 v2 2026-11-26] 精靈注入模式開關
 
 class SkillPromptInjector {
   /// 從使用者訊息匹配 skill 並產生 prompt 區塊
@@ -46,6 +47,18 @@ class SkillPromptInjector {
     bool localMode = false,
     SkillCatalog? catalog,
   }) {
+    // [插槽行為化 v2 2026-11-26 Blue 拍板③] 精靈注入模式（非全注）——
+    // 有武器卡時全 App 所有軌道（聊天/派工/心跳）只注入一句
+    // 「工具去找羅盤精靈要」，取代舊「按訊息匹配→注入 top-1 全文」模式；
+    // 要工具由 agent 主動 slot_request 向精靈要（tool_registry 已註冊）。
+    // 相容鐵則①：沒卡（registry 空＋目錄空/未載）→ hint=null → 走舊路零回歸。
+    // 相容鐵則②：localMode（本地 4B 無 tool-calling，精靈通道物理不通）
+    //   → 不切精靈模式，維持 800 字截斷注入（injector 註解的天花板原样）。
+    if (!localMode) {
+      final spirit = SlotSpirit.promptHint(catalog: catalog);
+      if (spirit != null) return spirit;
+    }
+
     if (catalog != null && catalog.isLoaded) {
       return _buildFromCatalog(
         catalog: catalog,

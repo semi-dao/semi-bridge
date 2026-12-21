@@ -14,6 +14,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'live_app_probe_hook.dart'; // [訓練中即時探路 2026-11-26 Blue 令]
+
 /// 正規化事件——平台中立的 routine 檔本體
 class SystemRoutineEvent {
   final int seq;
@@ -73,6 +75,10 @@ class SystemRoutineEvent {
       y: (m['y'] as num?)?.toDouble(),
       keyCode: (m['keyCode'] as num?)?.toInt(),
       mods: (m['mods'] as List?)?.cast<String>(),
+      // [刀2 2026-11-26] text 欄正規化接線——Swift 端 typeBuffer 重組文字，
+      // 回放端（typeText 注入）終於讀它。masked 打字不帶文字內容（隱私鐵則）。
+      text: masked ? null : (m['text'] as String?),
+      maskedLength: (m['maskedLength'] as num?)?.toInt(),
     );
   }
 
@@ -85,6 +91,11 @@ class SystemRoutineEvent {
             : (role.isNotEmpty ? role : '位置');
         return '在 $app 點了 $target';
       case 'key':
+        // [刀2] 有重組文字＝打字（故事說「打了什麼」，不說按了哪個鍵）
+        if ((text ?? '').isNotEmpty) {
+          final shown = masked ? '（${maskedLength ?? 0} 字，已遮罩）' : text!;
+          return '在 $app 打了 $shown';
+        }
         final mod = (mods ?? []).isEmpty ? '' : '${mods!.join("+")}+';
         return '在 $app 按了 $mod${_keyLabel(keyCode ?? -1)}';
       case 'scroll':
@@ -108,6 +119,7 @@ class SystemRoutineEvent {
         'window': window, 'role': role, 'title': title,
         'value': value, 'masked': masked, 'x': x, 'y': y,
         'keyCode': keyCode, 'mods': mods,
+        'text': text, 'maskedLength': maskedLength, // 存檔 round-trip 補齊
       };
 }
 
@@ -125,6 +137,7 @@ class SystemRoutineRecorder {
   DateTime? _startedAt;
   bool _recording = false;
   int _seq = 0;
+  String _lastApp = ''; // [訓練中即時探路] 相鄰事件 App 切換偵測
 
   bool get isRecording => _recording;
   int get eventCount => _events.length;
@@ -145,6 +158,8 @@ class SystemRoutineRecorder {
     _startedAt = DateTime.now();
     _events.clear();
     _seq = 0;
+    _lastApp = '';
+    LiveAppProbeHook.instance.onRecordingStart(); // [訓練中即時探路] 上膛
     debugPrint('[SystemRoutine] 開始錄製（全電腦）');
   }
 
@@ -154,6 +169,14 @@ class SystemRoutineRecorder {
       final e = SystemRoutineEvent.fromMap(raw, _seq++);
       _events.add(e);
       debugPrint('[SystemRoutine] ${e.seq + 1}. ${e.story}');
+      // [訓練中即時探路 2026-11-26 Blue 令] App 切換偵測——事件自带
+      // NSWorkspace frontmost app 標記，新 app 出現 → 背景探路（fire
+      // and forget，探路失敗/例外絕不冒泡回錄製流）。首個 app 也送鉤子
+      // （黑名單/TTL 防呆由鉤子內攔；橋樑本體錄製首事件通常被黑名單擋）。
+      if (e.app.isNotEmpty && e.app != _lastApp) {
+        _lastApp = e.app;
+        unawaited(LiveAppProbeHook.instance.onAppSeen(e.app));
+      }
     }, onError: (e) {
       debugPrint('[SystemRoutine] 事件流錯誤: $e');
     });
@@ -168,6 +191,7 @@ class SystemRoutineRecorder {
       // 停止失敗也要清狀態（寧可漏事件不可卡錄製）
     }
     _recording = false;
+    LiveAppProbeHook.instance.onRecordingStop(); // [訓練中即時探路] 收膛
     debugPrint('[SystemRoutine] 停止：${_events.length} 個事件');
     return List.of(_events);
   }
@@ -184,6 +208,7 @@ class SystemRoutineRecorder {
     _recording = false;
     _events.clear();
     _seq = 0;
+    LiveAppProbeHook.instance.onRecordingStop(); // [訓練中即時探路] 收膛
   }
 
   /// 匯出 routine 檔（平台中立 JSON）

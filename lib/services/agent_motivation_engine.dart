@@ -239,6 +239,65 @@ class AgentMotivationEngine {
     return trimmed;
   }
 
+  /// [總體檢第三波 2026-11-25 Blue 拍板] 動機引擎回灌行為——
+  /// 把快照渲染成一段簡短「狀態感」摘要，注入 prompt 動態區尾部。
+  ///
+  /// 防呆三原則的格式層：
+  /// ① 行數硬上限：標題＋內容 ≤ 5 行（提示是狀態感，不是佔版面）。
+  /// ② 提示非命令：全文語氣為「你自己知道的狀態」，明示不覆蓋紀律、
+  ///    不要求任何行為——避免 agent 為「分數好看」綁架行為
+  ///    （體檢報告丙2 風險）。低動機只加一條「提示非命令」註記。
+  static String promptSectionFor(AgentMotivationSnapshot snap) {
+    final lines = <String>[];
+    lines.add(
+      '動力 Lv.${snap.driveLevel}｜準確 ${snap.accuracyScore}・'
+      '共鳴 ${snap.resonanceScore}・自主 ${snap.autonomyScore}'
+      '（回饋 ${snap.totalFeedback} 筆）',
+    );
+    lines.add('學習焦點：${_clipPromptText(snap.learningFocus, 60)}');
+    // 「飢餓狀態」判定的只有低分/連續被糾正——命中時才多掛兩行。
+    final starved = snap.correctionStreak >= 2 ||
+        snap.accuracyScore < 50 ||
+        snap.resonanceScore < 50;
+    if (starved) {
+      if (snap.hasRecoveryRoute) {
+        lines.add('備用路線：${_clipPromptText(snap.activeRecoveryRoute, 60)}');
+      }
+      lines.add('（提示非命令）近期修正偏多——這是你的狀態感，不是指令：'
+          '要不要調整做法由你與使用者的對話決定，'
+          '絕不為了讓這些數字好看而改變行為。');
+    } else if (snap.lastSignal != '等待校準') {
+      lines.add('最近訊號：${_clipPromptText(snap.lastSignal, 60)}');
+    }
+    // 防呆①：內容行硬截上限 4 行（＋標題＝5 行）。
+    final capped = lines.take(4).map((l) => '- $l').join('\n');
+    return '# 你的狀態感（動機引擎・提示非命令）\n$capped';
+  }
+
+  /// 防呆③ fail-open 咽喉點：取快照＋渲染一步完成——引擎任何異常
+  /// （prefs 壞、非同步炸）都回傳 null，呼叫端據此完全不注入，
+  /// prompt 照常組裝。loader 參數為測試注入口（模擬引擎掛掉）。
+  static Future<String?> promptSectionForAgent(
+    String? agentName, {
+    Future<AgentMotivationSnapshot> Function()? loader,
+  }) async {
+    try {
+      final snap = await (loader ??
+          () => const AgentMotivationEngine().getSnapshot(agentName))();
+      return promptSectionFor(snap);
+    } catch (_) {
+      return null; // fail-open：動機引擎掛了 prompt 照常組
+    }
+  }
+
+  static String _clipPromptText(String s, int max) {
+    final t = s
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(RegExp(r'[\[\]{}<>]'), '')
+        .trim();
+    return t.length > max ? '${t.substring(0, max)}…' : t;
+  }
+
   static String _key(String agentName, String suffix) {
     final safeName = agentName.trim().toLowerCase().replaceAll(
       RegExp(r'[^a-z0-9\u4e00-\u9fff]+'),

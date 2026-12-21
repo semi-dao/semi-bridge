@@ -17,6 +17,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import '../services/slots/slot_registry.dart';
 import '../services/slots/slot_resource_watchdog.dart';
+import '../services/slots/slot_web_bridge.dart'; // [插槽行為化 v2] 軟通道綁定
+import '../services/slots/slot_asset_server.dart'; // [插槽通道刀 2026-11-30]
 import '../services/slots/slot_permission_gate.dart';
 import '../theme/bridge_design_system.dart';
 import '../theme/tier.dart';
@@ -54,8 +56,35 @@ class _SlotRunnerScreenState extends State<SlotRunnerScreen> {
   @override
   void dispose() {
     _watchdogTimer?.cancel();
+    // [插槽行為化 v2 2026-11-26] 軟通道除綁——Runner 關掉＝slot_invoke 通道亡
+    SlotWebBridge.instance.detach(widget.slotId);
+    // [插槽通道刀 2026-11-30] 資產站隨 Runner 關閉（生命週期對稱）
+    SlotAssetServer.instance.detach();
     super.dispose();
   }
+
+  /// [插槽通道刀 2026-11-30] 起本插槽資產站，換 http:// URL 重載 WebView。
+  /// fail-open：站起不來（bind 失敗）維持 file://（行為＝刀前世界）。
+  /// [實錾修正] WebView 的 initialUrlRequest 只在「建立」當下生效——第一幀
+  /// 先用 file:// 建立了 WebView，之後 setState 換 URL 不會重載。正解：
+  /// 記住 pending http URL，等 onWebViewCreated 拿到 controller 後主動
+  /// loadUrl（站起得比 WebView 建立早時走同條路）。
+  Future<void> _initSlotUrl(Directory slotDir, String entryRel) async {
+    final httpBase = await SlotAssetServer.instance.attach(slotDir);
+    if (httpBase == null) return;
+    _pendingHttpUrl = '$httpBase$entryRel';
+    if (mounted) setState(() {}); // 觸發重繪（initialUrlRequest 已無效，靠 loadUrl）
+    final c = _controller;
+    if (c != null) {
+      try {
+        await c.loadUrl(urlRequest: URLRequest(url: WebUri(_pendingHttpUrl!)));
+      } catch (e) {
+        debugPrint('[SlotRunner] http 重載失敗: $e');
+      }
+    }
+  }
+
+  String? _pendingHttpUrl;
 
   @override
   Widget build(BuildContext context) {
@@ -81,11 +110,15 @@ class _SlotRunnerScreenState extends State<SlotRunnerScreen> {
               '可能被手動刪除或安裝中斷。解除安裝後重裝可修。'));
     }
 
-    // [Blue 抓包 2026-10-07] macOS 套件原始碼鐵證：initialFile/loadFile 永遠
-    // 前綴 ../Frameworks/App.framework/Resources/flutter_assets/——本機檔案
-    // 一律找不到（相對、絕對路徑都炸）。正解：initialUrlRequest + file:// URL。
-    final absEntry = entryFile.absolute.path;
-    _url = 'file://$absEntry';
+    // [插槽通道刀 2026-11-30] file:// 載 SPA 的 ES module 被 WKWebView CORS
+    // 封鎖（白畫面，小橋兩場考試卡點）→ 改走 127.0.0.1 短命 HTTP 站。
+    // build 不能 async：第一幀用 fallback file:// URL 先上（畫面即刻有殼），
+    // initState 的 _initSlotUrl 起站後 setState 換 http:// URL 重載（module 活）。
+    if (_url.isEmpty) {
+      final entryRel = entry.startsWith('/') ? entry.substring(1) : entry;
+      _url = 'file://${entryFile.absolute.path}';
+      _initSlotUrl(slotDir, entryRel);
+    }
 
     return _scaffold(
       ds,
@@ -105,14 +138,48 @@ class _SlotRunnerScreenState extends State<SlotRunnerScreen> {
             },
             onWebViewCreated: (c) {
               _controller = c;
+              // [插槽通道刀 2026-11-30] WebView 建立後：若資產站已起，
+              // 主動從 file:// fallback 換載 http://（module script 命脈）。
+              final pending = _pendingHttpUrl;
+              if (pending != null) {
+                c.loadUrl(urlRequest: URLRequest(url: WebUri(pending)));
+              }
+              // [插槽行為化 v2 2026-11-26] 軟通道綁定——agent 的 slot_invoke
+              // 經此 controller 注指令＋回讀（Blue 拍板②：軟通道可接受）
+              // [畫圖本能 Phase 1.2 2026-11-27] 加綁截圖器——slot_invoke
+              // 渲染後快照插槽畫面，掛回對話泡泡預覽（失敗回 null＝fail-open）
+              SlotWebBridge.instance.attach(
+                widget.slotId,
+                (js) async => (await c.evaluateJavascript(
+                      source: js,
+                    ))
+                        ?.toString(),
+                screenshotter: () async {
+                  try {
+                    return await c.takeScreenshot();
+                  } catch (e) {
+                    debugPrint('[SlotRunner] takeScreenshot 失敗: $e');
+                    return null;
+                  }
+                },
+              );
             },
             // 沙箱導航閘：只准插槽資料夾內導航（跳出插槽＝CANCEL）
+            // [插槽通道刀 2026-11-30 實錾修正] 原判準只認 file:// 且用未解
+            // 碼的 url.path 比對（'Application%20Support' vs 真實路徑帶空格
+            // → 永遠 mismatch → 連自己插槽的入口都被 CANCEL → 轉圈到死）。
+            // 新判準：①http://127.0.0.1:資產站埠（本插槽資產站）放行
+            // ②file:// 解碼後落在 slotDir 內放行。
             shouldOverrideUrlLoading: (c, req) async {
               final url = req.request.url;
-              final u = url?.path ?? '';
+              final baseUrl = SlotAssetServer.instance.servingUrl;
+              final isAssetStation = (url?.isScheme('http') ?? false) &&
+                  baseUrl != null &&
+                  url.toString().startsWith(baseUrl);
+              final decodedPath = Uri.decodeFull(url?.path ?? '');
               final inSlot = (url?.isScheme('file') ?? false) &&
-                  u.startsWith(slotDir.path);
-              if (!inSlot) {
+                  decodedPath.startsWith(slotDir.path);
+              if (!isAssetStation && !inSlot) {
                 debugPrint('[SlotRunner] 跳出插槽的導航：$url');
                 // [C4] 權限執行閘：對外導航看 network 權限（記主權帳）
                 final allowed = await SlotPermissionGate.instance

@@ -7,6 +7,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'dart:io';
+
 import 'package:puppeteer/puppeteer.dart';
 
 import '../../models/browser_automation/browser_task.dart';
@@ -221,10 +223,19 @@ class BrowserAutomationService implements GatewayTaskHandler {
     }
 
     onProgress(0.9, '頁面載入完成');
+    // [T2-4 補刀5 2026-12-01] 頁面可讀文字——導航不只回 title，把
+    // body 主要文字截前 1500 字一起回（否則 agent 開了頁面卻「讀不到
+    // 內容」，00:48 病例：HN 開到了、標題有了、新聞列表拿不到）。
+    String bodyText = '';
+    try {
+      bodyText = await page.evaluate(
+          'document.body.innerText.substring(0, 1500)');
+    } catch (_) {}
     onComplete(true, {
       'url': url,
       'title': await page.title,
       'status': 'completed',
+      'text': bodyText,
     }, null);
   }
 
@@ -308,17 +319,29 @@ class BrowserAutomationService implements GatewayTaskHandler {
     required void Function(String reason, Map<String, dynamic> context) onAwaitingConfirmation,
   }) async {
     onProgress(0.2, '正在導航到 $url...');
+    // [T2-4 補刀5] about:blank 防呆——url 為空/blank 時截圖毫無意義
+    // （00:48 病例：兩站截圖全是 about:blank 空白）。工具層應帶 url。
+    if (url.isEmpty || url == 'about:blank') {
+      onComplete(false, {}, '截圖需要指定 url（收到 about:blank＝空白截圖無意義）');
+      return;
+    }
     await page.goto(url, wait: Until.networkIdle);
 
     onProgress(0.7, '正在截圖...');
     final screenshot = await page.screenshot();
     final base64 = base64Encode(screenshot);
+    String bodyText = '';
+    try {
+      bodyText = await page.evaluate(
+          'document.body.innerText.substring(0, 1500)');
+    } catch (_) {}
 
     onProgress(1.0, '截圖完成');
     onComplete(true, {
       'url': url,
       'screenshotBase64': base64,
       'title': await page.title,
+      'text': bodyText,
     }, null);
   }
 
@@ -558,15 +581,27 @@ class BrowserAutomationService implements GatewayTaskHandler {
     onProgress(0.05, '正在啟動 Chrome 瀏覽器...');
 
     try {
+      // [T2-4 補刀4 2026-12-01] executablePath＝系統 Chrome——原本不指定時
+      // puppeteer 會去下載自己的 Chromium（首次數百 MB、且 sandboxed App
+      // 沒有那條下載路）＝Chrome 永遠起不來（00:43 病例「Chrome 本身沒
+      // 啟動起來」）。改用已安裝的系統 Chrome，找得到才 launch。
+      final executablePath = _findSystemChrome();
+      if (executablePath == null) {
+        debugPrint('[BrowserAutomation] 找不到系統 Chrome（/Applications、~/Applications 都沒有）');
+        _starting = false;
+        return null;
+      }
       _browser = await puppeteer.launch(
         headless: false, // 設計文件要求使用者看得到瀏覽器
+        executablePath: executablePath,
         args: [
           '--no-first-run',
           '--no-default-browser-check',
           '--disable-background-timer-throttling',
+          '--remote-debugging-port=0',
         ],
       );
-      debugPrint('[BrowserAutomation] Chrome started successfully');
+      debugPrint('[BrowserAutomation] Chrome started successfully ($executablePath)');
       return _browser;
     } catch (e) {
       debugPrint('[BrowserAutomation] Failed to start Chrome: $e');
@@ -575,6 +610,25 @@ class BrowserAutomationService implements GatewayTaskHandler {
     } finally {
       _starting = false;
     }
+  }
+
+  /// [T2-4 補刀4] 找系統 Chrome（macOS 常見安裝位置依序試）。
+  String? _findSystemChrome() {
+    const candidates = [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    ];
+    for (final path in candidates) {
+      if (File(path).existsSync()) return path;
+    }
+    final home = Platform.environment['HOME'];
+    if (home != null) {
+      final userChrome =
+          '$home/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+      if (File(userChrome).existsSync()) return userChrome;
+    }
+    return null;
   }
 
   // ─────────────────────────────────────────────────────────

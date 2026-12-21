@@ -59,6 +59,10 @@ class LifeTreeThoughtBranch {
   final DateTime createdAt;
   final DateTime? revisitedAt; // 夢境重評後填
   final String? revisitVerdict; // still_valid / superseded / worth_taking
+  // [A8 2026-12-10 做夢掃描餵料] 來源標記——即時立案留 null（預設）、
+  // 做夢回溯補記='dream_scan_backfill'（補記者不知道當時為什麼不選，
+  // whyNotTaken 留空誠實待補——靠 source 欄與即時立案區隔）
+  final String? source;
 
   const LifeTreeThoughtBranch({
     this.id,
@@ -68,6 +72,7 @@ class LifeTreeThoughtBranch {
     required this.createdAt,
     this.revisitedAt,
     this.revisitVerdict,
+    this.source,
   });
 }
 
@@ -141,6 +146,12 @@ class LifeTreeStore {
       db.execute(
           'ALTER TABLE life_tree_dreams ADD COLUMN adjudication TEXT');
     } catch (_) {}
+    // [A8 2026-12-10 做夢掃描餵料] 分支來源欄——回溯補記標記
+    // 'dream_scan_backfill'（即時立案=預設 null）。同款冪等遷移。
+    try {
+      db.execute(
+          'ALTER TABLE life_tree_thought_branches ADD COLUMN source TEXT');
+    } catch (_) {}
   }
 
   // ── 夢境主幹 ──────────────────────────────
@@ -204,17 +215,34 @@ class LifeTreeStore {
   // ── 歷史主幹：未走分支 ──────────────────────
 
   /// 記下「agent 想過但未走的分支」。回傳新 id（失敗 -1）。
+  /// [A8] source 欄隨 insert 落庫（預設 null=即時立案；
+  /// 'dream_scan_backfill'=做夢掃描回溯補記）。
   int addThoughtBranch(LifeTreeThoughtBranch b) {
     try {
       final db = _open();
       db.execute(
-        'INSERT INTO life_tree_thought_branches (ledger_id, thought, why_not_taken, created_at) VALUES (?,?,?,?)',
-        [b.ledgerId, b.thought, b.whyNotTaken, b.createdAt.toIso8601String()],
+        'INSERT INTO life_tree_thought_branches '
+        '(ledger_id, thought, why_not_taken, created_at, source) '
+        'VALUES (?,?,?,?,?)',
+        [b.ledgerId, b.thought, b.whyNotTaken, b.createdAt.toIso8601String(), b.source],
       );
       return db.lastInsertRowId;
     } catch (e) {
       debugPrint('[LifeTree] addThoughtBranch 失敗（fail-open）: $e');
       return -1;
+    }
+  }
+
+  /// [A8] 查補記來源標記（冪等查重——同 thought 前綴已補記過就跳過）
+  Set<String> backfilledThoughtKeys() {
+    try {
+      final rows = _open().select(
+          "SELECT DISTINCT substr(thought, 1, 40) AS k "
+          'FROM life_tree_thought_branches WHERE source IS NOT NULL');
+      return {for (final r in rows) r['k'] as String};
+    } catch (e) {
+      debugPrint('[LifeTree] backfilledThoughtKeys 失敗: $e');
+      return const {};
     }
   }
 
@@ -250,6 +278,46 @@ class LifeTreeStore {
     }
   }
 
+  /// [RSI P0 2026-11-27] 已被鏡像的帳號集合（growth_engine 冪等查重用，唯讀）
+  Set<int> mirroredLedgerIds() {
+    try {
+      final rows = _open()
+          .select('SELECT DISTINCT ledger_id FROM life_tree_thought_branches');
+      return {for (final r in rows) r['ledger_id'] as int};
+    } catch (e) {
+      debugPrint('[LifeTree] mirroredLedgerIds 失敗: $e');
+      return const {};
+    }
+  }
+
+  /// [RSI P0 2026-11-27] 已長出的教訓前綴鍵集合（同教訓不重複長枝，唯讀）
+  Set<String> mirroredThoughtKeys() {
+    try {
+      final rows = _open().select(
+          'SELECT DISTINCT substr(thought, 1, 40) AS k FROM life_tree_thought_branches');
+      return {for (final r in rows) r['k'] as String};
+    } catch (e) {
+      debugPrint('[LifeTree] mirroredThoughtKeys 失敗: $e');
+      return const {};
+    }
+  }
+
+  /// [RSI P2 2026-11-27 Task 2.2] 最近 N 天新枝數（行為差異指標
+  /// tree.new_branch_7d 的直查；唯讀，fail-open -1=資料源故障）
+  int newBranchCount({int days = 7}) {
+    try {
+      final cutoff =
+          DateTime.now().subtract(Duration(days: days)).toIso8601String();
+      final r = _open().select(
+          'SELECT COUNT(*) AS c FROM life_tree_thought_branches WHERE created_at > ?',
+          [cutoff]);
+      return r.first['c'] as int;
+    } catch (e) {
+      debugPrint('[LifeTree] newBranchCount 失敗: $e');
+      return -1;
+    }
+  }
+
   LifeTreeThoughtBranch _tbFromRow(Row row) => LifeTreeThoughtBranch(
         id: row['id'] as int?,
         ledgerId: row['ledger_id'] as int,
@@ -261,6 +329,7 @@ class LifeTreeStore {
             ? null
             : DateTime.tryParse(row['revisited_at'] as String),
         revisitVerdict: row['revisit_verdict'] as String?,
+        source: row['source'] as String?, // [A8]
       );
 
   List<String> _decodeList(dynamic raw) {
@@ -310,7 +379,10 @@ class LifeTreeStore {
       final rows = _open().select(
         'SELECT * FROM life_tree_dreams '
         'WHERE created_at > ? '
-        "AND conclusion NOT LIKE '這場夢沒有發現問題%' "
+        'AND conclusion NOT LIKE \'這場夢沒有發現問題%\' '
+        // [刀② 2026-11-28] 病例種子卡走專用通道（branch_type='lesson_seed'，
+        // LessonSeeds.promptSection 確定性注入）——不搶夢的藥 3 張座位。
+        "AND branch_type != 'lesson_seed' "
         "AND (decision IN ('maintain','escalate_to_user','agent_consensus') "
         "     OR (decision = 'propose' AND adjudicated_at IS NOT NULL)) "
         // 同結論去重——傷口銷案卡常常連發，留最新一張

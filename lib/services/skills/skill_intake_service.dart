@@ -116,17 +116,32 @@ class SkillIntakeService {
     var cardsCreated = 0;
 
     // 收集所有 .md（遞迴、跳符號連結）
+    // [目錄式 Skill 刀③ 2026-12-02] SKILL.md（檔名即此）視為目錄式
+    // skill 本體→整目錄搬（附屬檔跟搬）；目錄式目錄裡的非本體 .md
+    // 不再單獨報「無 frontmatter」錯（它們是附屬檔，不是孤兒）。
     final mdFiles = <File>[];
+    final dirSkillRoots = <File>[]; // SKILL.md 本體清單
     try {
       for (final e in src.listSync(recursive: true, followLinks: false)) {
         if (e is File && e.path.toLowerCase().endsWith('.md')) {
-          mdFiles.add(e);
+          final fname = e.uri.pathSegments.last.toLowerCase();
+          if (fname == 'skill.md') {
+            dirSkillRoots.add(e);
+          } else {
+            mdFiles.add(e);
+          }
         }
       }
     } catch (e) {
       errors.add('掃描來源目錄失敗：$e');
     }
-    scanned = mdFiles.length;
+    // 目錄式 skill 目錄底下的 .md 從平面清單剔除（歸屬本體，不獨立處理）
+    final dirSkillDirs =
+        dirSkillRoots.map((f) => f.parent.path + '/').toSet();
+    mdFiles.removeWhere((f) =>
+        dirSkillDirs.any((d) => f.path.startsWith(d) &&
+            f.path.toLowerCase() != '${d.toLowerCase()}skill.md'));
+    scanned = mdFiles.length + dirSkillRoots.length;
 
     await registry.ensureLoaded();
     // 已有的 skill:// 卡（冪等對位用）
@@ -173,6 +188,57 @@ class SkillIntakeService {
         }
       } catch (e) {
         errors.add('${f.path}：$e');
+      }
+    }
+
+    // ── [目錄式 Skill 刀③] 目錄式 skill 整目錄搬 ──────────────
+    // 目標：skillsDir/<category>/<origin>__<name>/SKILL.md＋附屬檔全搬。
+    // 冪等：SKILL.md 已在就整目錄跳過（不覆寫，本地版本為準）。
+    for (final skillMd in dirSkillRoots) {
+      try {
+        final content = await skillMd.readAsString();
+        final name = _frontmatterName(content);
+        if (name == null || name.trim().isEmpty) {
+          errors.add('${skillMd.path}：SKILL.md 無 frontmatter name');
+          continue;
+        }
+        final cleanName = name.trim();
+        final flatName = '${origin}__$cleanName';
+        final destSkillDir = Directory('${destDir.path}/$flatName');
+        final destSkill = File('${destSkillDir.path}/SKILL.md');
+
+        if (!await destSkill.exists()) {
+          await destSkillDir.create(recursive: true);
+          // 整目錄遞迴複製（本體＋references/ scripts/ assets/ 全跟搬）
+          for (final e
+              in skillMd.parent.listSync(recursive: true, followLinks: false)) {
+            if (e is! File) continue;
+            final rel = e.path.substring(skillMd.parent.path.length + 1);
+            final target = File('${destSkillDir.path}/$rel');
+            await target.create(recursive: true);
+            await target.writeAsBytes(await e.readAsBytes());
+          }
+          imported++;
+        } else {
+          skippedExisting++; // 不覆寫——本地版本為準
+        }
+
+        // 建卡（冪等，同平面路徑）
+        final repo = 'skill://$flatName';
+        if (!existingRepos.contains(repo)) {
+          final record = await registry.addFromRepo(
+            repo,
+            label: cleanName,
+            category: effectiveCategory,
+          );
+          await registry
+              .update(registry.getById(record.id)!.copyWith(origin: origin));
+          await registry.enableWithPermissions(record.id, const []);
+          existingRepos.add(repo);
+          cardsCreated++;
+        }
+      } catch (e) {
+        errors.add('${skillMd.path}：$e');
       }
     }
 

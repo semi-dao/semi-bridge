@@ -62,6 +62,9 @@ class DecisionCard {
   final String? decidedAt;
   final String? closedAt;
   final String? closeReason; // resolved / dismissed / expired
+  /// [A6 2026-12-10] 拍板卡敏感標記——true＝確認前先過系統認證
+  /// （Touch ID/登入密碼，SystemAuthService）。預設 false＝零回歸。
+  final bool requireAuth;
 
   const DecisionCard({
     required this.id,
@@ -77,6 +80,7 @@ class DecisionCard {
     this.decidedAt,
     this.closedAt,
     this.closeReason,
+    this.requireAuth = false,
   });
 
   /// 未結案（尚需使用者注意的卡）
@@ -100,6 +104,8 @@ class DecisionCard {
         'decided_at': decidedAt,
         'closed_at': closedAt,
         'close_reason': closeReason,
+        // [A6] 敏感標記持久化（SQLite 無 bool——0/1）
+        'require_auth': requireAuth ? 1 : 0,
       };
 
   static DecisionCard fromRow(Map<String, dynamic> r) {
@@ -127,6 +133,8 @@ class DecisionCard {
       decidedAt: r['decided_at'] as String?,
       closedAt: r['closed_at'] as String?,
       closeReason: r['close_reason'] as String?,
+      // [A6] 舊卡無此欄 → false（零回歸）
+      requireAuth: (r['require_auth'] as int? ?? 0) == 1,
     );
   }
 
@@ -139,6 +147,7 @@ class DecisionCard {
     String? closedAt,
     String? closeReason,
     String? body,
+    bool? requireAuth,
   }) =>
       DecisionCard(
         id: id,
@@ -154,6 +163,7 @@ class DecisionCard {
         decidedAt: decidedAt ?? this.decidedAt,
         closedAt: closedAt ?? this.closedAt,
         closeReason: closeReason ?? this.closeReason,
+        requireAuth: requireAuth ?? this.requireAuth,
       );
 }
 
@@ -200,9 +210,15 @@ class DecisionCardStore {
         opened_at TEXT NOT NULL,
         decided_at TEXT,
         closed_at TEXT,
-        close_reason TEXT
+        close_reason TEXT,
+        require_auth INTEGER NOT NULL DEFAULT 0
       )
     ''');
+    // [A6 2026-12-10] 舊 db 補欄（CREATE IF NOT EXISTS 不補既有表）
+    try {
+      _db!.execute(
+          'ALTER TABLE decision_cards ADD COLUMN require_auth INTEGER NOT NULL DEFAULT 0');
+    } catch (_) {} // 已存在＝過
     _db!.execute('''
       CREATE INDEX IF NOT EXISTS idx_decision_cards_category_status
         ON decision_cards(category_key, status)
@@ -217,12 +233,14 @@ class DecisionCardStore {
 
   /// 原子開卡。同 categoryKey 已有未結案卡 → 回傳 null（靜默不重開）。
   /// 回傳卡片＝開卡成功。
+  /// [A6 2026-12-10] requireAuth=true → 開出的卡標記敏感（確認前過系統認證）。
   DecisionCard? tryOpenCard({
     required String title,
     required String body,
     required String categoryKey,
     String source = 'manual',
     String? conversationId,
+    bool requireAuth = false,
   }) {
     final db = _db;
     if (db == null) return null;
@@ -240,6 +258,7 @@ class DecisionCardStore {
       source: source,
       conversationId: conversationId,
       openedAt: now.toIso8601String(),
+      requireAuth: requireAuth,
     );
     try {
       db.execute('BEGIN IMMEDIATE');
@@ -257,13 +276,13 @@ class DecisionCardStore {
       db.execute(
         'INSERT INTO decision_cards (id, title, body, category_key, status, '
         'options_json, chosen_option_id, conversation_id, source, opened_at, '
-        'decided_at, closed_at, close_reason) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'decided_at, closed_at, close_reason, require_auth) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           r['id'], r['title'], r['body'], r['category_key'], r['status'],
           r['options_json'], r['chosen_option_id'], r['conversation_id'],
           r['source'], r['opened_at'], r['decided_at'], r['closed_at'],
-          r['close_reason'],
+          r['close_reason'], r['require_auth'],
         ],
       );
       db.execute('COMMIT');

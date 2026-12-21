@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "outcome": "final_reply",
+  "turns": [
+    {
+      "turnIndex": 0,
+      "calls": [
+        {
+          "tool": "canvas_look",
+          "argKeys": ["include"],
+          "errored": false,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "turnIndex": 1,
+      "calls": [
+        {
+          "tool": "delegate_subagent",
+          "argKeys": ["task", "agent"],
+          "errored": false,
+          "handoffKind": "delegate_subagent",
+          "outcome": "ok"
+        },
+        {
+          "tool": "memory_search",
+          "argKeys": ["query", "limit"],
+          "errored": false,
+          "handoffParent": 1,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "turnIndex": 2,
+      "calls": [
+        {
+          "tool": "canvas_place",
+          "argKeys": ["node_type", "x", "y"],
+          "errored": true,
+          "outcome": "fail"
+        },
+        {
+          "tool": "canvas_place",
+          "argKeys": ["node_type", "x", "y"],
+          "errored": false,
+          "outcome": "ok"
+        }
+      ]
+    }
+  ]
+}

@@ -44,6 +44,23 @@ class Conversation {
   /// 桌面手機同源：gateway push 任務變更時以此對齊。
   final Map<String, dynamic>? taskBinding;
 
+  /// [SPEC §9.5 2026-11-24 L1 正式版] 自訂群組 id（手機左欄分區）。
+  /// 本地 store 起（mobile_conversation_group_store.dart memberIds 為準），
+  /// gateway 欄位後補——本欄為桌面端同源預留。
+  final String? groupId;
+
+  /// [SPEC §9.5] 長按換縮圖——emoji 字元（null=依 type 圖示 fallback）
+  final String? thumbEmoji;
+
+  /// [SPEC §9.5] 縮圖色——存 BridgeDSColors accent 語意 token 名
+  /// （禁寫死顏色鐵則：不存 hex，渲染時經 _accentFromToken 解析）
+  final String? thumbColor;
+
+  /// [語言跟隨引擎 2026-11-28 Blue 令] 本對話回覆語言（對話層屬性，非全域設定）。
+  /// 真相源＝使用者訊息偵測（LanguageFollow.detect）：第一則錨定、
+  /// 中途換語言下一輪即時跟隨。值 'zh'|'en'（null＝未偵測，預設 zh 零回歸）。
+  final String? replyLanguage;
+
   Conversation({
     required this.id,
     required this.title,
@@ -58,6 +75,10 @@ class Conversation {
     this.summary,
     this.lastSummaryIndex,
     this.taskBinding,
+    this.groupId,
+    this.thumbEmoji,
+    this.thumbColor,
+    this.replyLanguage,
   });
 
   factory Conversation.create({String? title, String? companionId}) {
@@ -121,6 +142,12 @@ class Conversation {
     if (summary != null) 'summary': summary,
     if (lastSummaryIndex != null) 'lastSummaryIndex': lastSummaryIndex,
     if (taskBinding != null) 'taskBinding': taskBinding,
+    // [SPEC §9.5 2026-11-24] 群組/縮圖欄（json 對齊，gateway payload 後補）
+    if (groupId != null) 'groupId': groupId,
+    if (thumbEmoji != null) 'thumbEmoji': thumbEmoji,
+    if (thumbColor != null) 'thumbColor': thumbColor,
+    // [語言跟隨引擎 2026-11-28] 對話層語言屬性（null 不寫，向後相容）
+    if (replyLanguage != null) 'replyLanguage': replyLanguage,
   };
 
   factory Conversation.fromJson(Map<String, dynamic> json) => Conversation(
@@ -139,6 +166,10 @@ class Conversation {
     summary: json['summary'] as String?,
     lastSummaryIndex: json['lastSummaryIndex'] as int?,
     taskBinding: json['taskBinding'] as Map<String, dynamic>?,
+    groupId: json['groupId'] as String?,
+    thumbEmoji: json['thumbEmoji'] as String?,
+    thumbColor: json['thumbColor'] as String?,
+    replyLanguage: json['replyLanguage'] as String?,
   );
 
   Conversation copyWith({
@@ -153,6 +184,10 @@ class Conversation {
     String? summary,
     int? lastSummaryIndex,
     Map<String, dynamic>? taskBinding,
+    String? groupId,
+    String? thumbEmoji,
+    String? thumbColor,
+    String? replyLanguage,
   }) => Conversation(
     id: id,
     title: title ?? this.title,
@@ -167,6 +202,10 @@ class Conversation {
     summary: summary ?? this.summary,
     lastSummaryIndex: lastSummaryIndex ?? this.lastSummaryIndex,
     taskBinding: taskBinding ?? this.taskBinding,
+    groupId: groupId ?? this.groupId,
+    thumbEmoji: thumbEmoji ?? this.thumbEmoji,
+    thumbColor: thumbColor ?? this.thumbColor,
+    replyLanguage: replyLanguage ?? this.replyLanguage,
   );
 
   /// 清除 projectDoorId（Dart nullable param 無法區分不傳 vs 傳 null）
@@ -184,6 +223,10 @@ class Conversation {
     summary: summary,
         lastSummaryIndex: lastSummaryIndex,
     taskBinding: taskBinding,
+    groupId: groupId,
+    thumbEmoji: thumbEmoji,
+    thumbColor: thumbColor,
+    replyLanguage: replyLanguage,
   );
 
   /// D11: 是否為專案畫布對話

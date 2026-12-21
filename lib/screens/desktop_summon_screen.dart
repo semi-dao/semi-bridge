@@ -406,51 +406,77 @@ class _DesktopSummonScreenState extends State<DesktopSummonScreen>
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: BridgeDSColors.of(context).canvas,
-      appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back, size: 20),
-          color: BridgeDSColors.of(context).textPrimary,
-          tooltip: '返回',
-          onPressed: () {
-            if (widget.returnTo != null) {
-              context.go(widget.returnTo!);
-            } else {
-              context.go('/bridge-desktop');
-            }
-          },
-        ),
-        title: Text(
-          _editingCompanion == null ? '創造第一位夥伴' : '調整夥伴設定',
-          style: TierStyle.of(context, Tier.cardHeroTitle).toTextStyle(),
-        ),
-        backgroundColor: BridgeDSColors.of(context).surface,
-        elevation: 0,
-      ),
+      // [Blue 12-13 下移令·二版] AppBar 整座拆除——fullSizeContentView 下
+      // AppBar 的 leading/title 被推進窗鈕帶（三圓鈕）同帶疊字，toolbarHeight
+      // 加高只會置中不會下移。標題列改放 body 頂部（窗鈕帶之下），
+      // 徹底壓在窗鈕帶之下。
+      // [Blue 12-13 下移令·二版] 標題列移進 body：返回鍵＋標題在 SafeArea
+      // 下方的 Container Row，與窗鈕帶垂直分離。
       body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(BridgeDS.spaceXL),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1200),
-              child: IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // 左欄：表單區
-                    Expanded(
-                      flex: 3,
-                      child: _buildFormColumn(),
+        // [Blue 12-13 下移令·三版] fullSizeContentView 下 SafeArea top inset
+        // =0（窗鈕帶不算 safe area），標題列又被推回頂。硬修：頂墊 40px
+        // （窗鈕帶 28px + 呼吸 12px），把標題列徹底壓到三圓鈕下方。
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 40),
+          child: Column(
+          children: [
+            // 標題列（窗鈕帶下方）：返回鍵＋標題
+            Container(
+              height: 56,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              color: BridgeDSColors.of(context).surface,
+              child: Row(
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.arrow_back, size: 20),
+                    color: BridgeDSColors.of(context).textPrimary,
+                    tooltip: '返回',
+                    onPressed: () {
+                      if (widget.returnTo != null) {
+                        context.go(widget.returnTo!);
+                      } else {
+                        context.go('/bridge-desktop');
+                      }
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    _editingCompanion == null ? '創造第一位夥伴' : '調整夥伴設定',
+                    style: TierStyle.of(context, Tier.cardHeroTitle).toTextStyle(),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(BridgeDS.spaceXL),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1200),
+                    child: IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // 左欄：表單區
+                          Expanded(
+                            flex: 3,
+                            child: _buildFormColumn(),
+                          ),
+                          const SizedBox(width: BridgeDS.spaceXL),
+                          // 右欄：預覽區
+                          Expanded(
+                            flex: 2,
+                            child: _buildPreviewColumn(),
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(width: BridgeDS.spaceXL),
-                    // 右欄：預覽區
-                    Expanded(
-                      flex: 2,
-                      child: _buildPreviewColumn(),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
+          ],
           ),
         ),
       ),
@@ -2373,19 +2399,19 @@ class _DesktopSummonScreenState extends State<DesktopSummonScreen>
         'one complete uncropped full-body character only, zoomed-out desktop sprite composition, centered on a square canvas, transparent background, PNG sprite asset, '
         'the character and every prop must occupy only 62 to 72 percent of the canvas height; leave a large transparent safe border around the entire silhouette, '
         'the character main body mass (torso, head, and limbs) MUST be centered on the canvas — the visual center of gravity must align with the canvas center point, not offset to any side, '
-        'keep the full top of hair/head, ears, hands, tail, clothing, props, both shoes, full soles, and the entire grounding shadow visible inside the canvas, '
-        'feet and the oval grounding shadow must sit at least 12 percent above the bottom edge; no body part, shoe, shadow, tail, weapon, prop, scarf, or hair may touch or leave any canvas edge, '
+        'keep the full top of hair/head, ears, hands, tail, clothing, props, both shoes, and full soles visible inside the canvas, '
+        // [小葵 2026-12-18 Blue 令] 刪除接地影條款——綠幕去背管線不需要、也不該有陰影
+        'feet must sit at least 12 percent above the bottom edge; no body part, shoe, shadow, tail, weapon, prop, scarf, or hair may touch or leave any canvas edge, '
+        'no grounding shadow, no cast shadow, no drop shadow anywhere in the image, '
         'if the character would touch an edge, make the character smaller rather than cropping; do not create a close-up, waist-up portrait, bust portrait, or edge-to-edge composition, '
-        'include a soft oval grounding shadow directly under the character feet so it feels dimensional on a desktop window, '
         'no background scenery, suitable for a desktop companion avatar, no text, no logo, no multiple poses, no contact sheet, no storyboard. '
-        // [教練 Agent 2026-08-12] 背景純白/純黑 + 角色禁用純白純黑——確保去背乾淨
+        // [小葵 2026-12-18 Blue 令·綠幕原生] 主形象出生自帶 chroma green 綠幕——取代白底+flood-fill 去背
         'CRITICAL COLOR RULES FOR POST-PROCESSING: '
-        '(1) BACKGROUND: the background MUST be solid flat pure white (RGB 255,255,255) OR solid flat pure black (RGB 0,0,0). Fill the entire background with one solid color. No gradients, no patterns, no scenery, no environmental shadows. '
-        '(2) CHARACTER CONTENT BAN: the character, clothing, props, and all visual elements MUST NOT contain pure white (RGB 255,255,255) or pure black (RGB 0,0,0) anywhere. '
-        'Instead of pure white, use off-white (RGB 248,248,245) for teeth, eye whites, highlights, shine, white clothing. '
-        'Instead of pure black, use very dark gray (RGB 12,12,15) for outlines, pupils, shadows, dark clothing, black hair. '
-        'This ensures the background can be cleanly removed without damaging the character. '
-        'The solid background will be automatically removed to produce a transparent PNG sprite.';
+        '(1) BACKGROUND: the background MUST be a solid flat pure chroma-key green screen (RGB 0,255,0) filling the entire canvas. No gradients, no patterns, no scenery, no environmental shadows, no vignette. '
+        '(2) CHARACTER CONTENT BAN: the character, clothing, hair, props, and all visual elements MUST NOT contain pure green (RGB 0,255,0) or any saturated green close to it anywhere — no green clothing, no green eyes, no green hair, no green accessories. '
+        'Instead of green accents use teal (RGB 20,120,120), olive (RGB 90,110,50), or cyan (RGB 0,150,160) if the design calls for a greenish hue. '
+        'This ensures the background can be cleanly keyed out without damaging the character. '
+        'The solid green background will be automatically keyed out (chroma key + despill) to produce a transparent PNG sprite.';
 
     try {
       setState(() => _summonProgress = 1);
@@ -2612,11 +2638,11 @@ class _DesktopSummonScreenState extends State<DesktopSummonScreen>
         'Behavior: ${pose.behavior}. '
         'Facial expression and emotion: ${pose.expression}. '
         '$compositionInstruction'
-        // [教練 Agent 2026-08-12] 背景純白/純黑 + 角色禁用純白純黑
+        // [小葵 2026-12-18 Blue 令·綠幕原生] 狀態圖組同步綠幕（adapter 已全面追加綠幕背景）
         'CRITICAL COLOR RULES: '
-        '(1) BACKGROUND must be solid flat pure white (RGB 255,255,255) or pure black (RGB 0,0,0) only. '
-        '(2) Character content MUST NOT contain pure white or pure black — use off-white (RGB 248,248,245) and dark gray (RGB 12,12,15) instead. '
-        'Background will be automatically removed for transparent sprite.';
+        '(1) BACKGROUND must be a solid flat pure chroma-key green screen (RGB 0,255,0) only — no gradients, no scenery, no shadows. '
+        '(2) Character content MUST NOT contain pure green or saturated green — use teal (RGB 20,120,120), olive (RGB 90,110,50), or cyan (RGB 0,150,160) instead. '
+        'Background will be automatically keyed out (chroma key + despill) for transparent sprite.';
   }
 
   Future<BridgeActionResult> _executeImageGeneration(

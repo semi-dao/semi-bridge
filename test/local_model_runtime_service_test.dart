@@ -1,6 +1,7 @@
 import 'package:bridge_app/services/local_model_runtime_service.dart';
 import 'package:bridge_app/services/local_model_catalog_service.dart';
 import 'package:bridge_app/services/macos_desktop_shell_channel.dart';
+import 'package:bridge_app/services/provider_router.dart';
 import 'package:bridge_app/services/companion_runtime_store.dart';
 import 'package:bridge_app/services/storage_service.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -230,17 +231,15 @@ void main() {
       expect(state.running, isTrue);
       expect(state.serverHealthy, isTrue);
       expect(state.healthDetail, contains('健康檢查通過'));
-      expect(await StorageService.getProvider(), 'local');
-      expect(await StorageService.getGatewayUrl(), 'http://127.0.0.1:18789');
-      expect(
-        await StorageService.getToken(provider: 'local'),
-        'bridge-local-runtime',
-      );
-      expect(
-        await StorageService.getLocalModelEndpoint(),
-        'http://127.0.0.1:18789',
-      );
-      expect(await StorageService.getLocalModelName(), '入門 0.5B 測試模型');
+      // [T7③ 2026-10-16 編織線 D7 設計變更] startServer 是 clutch/背景行為——
+      // 健康檢查通過只通知路由層 localServerAvailable，禁改使用者 storage
+      // provider（寫 storage 只留給明確「設為現役」的 activateBridgeRuntimeAsBrain，
+      // 見 lib/services/local_model_runtime_service.dart startServer 註解）。
+      // 本測試原斷言（provider='local'/gatewayUrl/token 寫入）是 D7 前舊契約，已過期。
+      expect(ProviderRouter.instance.localServerAvailable, isTrue);
+      expect(await StorageService.getProvider(), isNull);
+      expect(await StorageService.getGatewayUrl(), isNull);
+      expect(await StorageService.getLocalModelName(), isNull);
     },
   );
 

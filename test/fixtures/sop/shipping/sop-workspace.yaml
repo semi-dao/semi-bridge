@@ -1,0 +1,7 @@
+name: 出貨驗收流程
+sop_version: 0.3.2-compatible
+description: 示範 SOP 藍圖：unit DAG、gate human_signoff、trails 五符號
+triggers:
+  - "出貨"
+  - "簽核"
+  - "物流交接"

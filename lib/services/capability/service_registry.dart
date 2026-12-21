@@ -313,6 +313,18 @@ class ServiceRegistry {
         ],
       ),
       ServiceDefinition(
+        id: 'dgx_llm',
+        capability: CapabilityId.textReasoning,
+        providerName: 'DGX-Q3.8n',
+        serviceName: 'DGX vLLM（隧道 18500）',
+        description: 'DGX Spark 本地主力 q38n——262k context 開光訓練品質考試用',
+        keyRequirement: KeyRequirement.none,
+        defaultBaseUrl: 'http://127.0.0.1:18500',
+        models: const [
+          ServiceModel(id: 'qwen3.8-flash-next', displayName: 'Qwen3.8 Flash Next（q38n）', isDefault: true),
+        ],
+      ),
+      ServiceDefinition(
         id: 'local_llm',
         capability: CapabilityId.textReasoning,
         providerName: '本地模型',

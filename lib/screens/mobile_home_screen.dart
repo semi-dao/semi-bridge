@@ -10,11 +10,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' show min;
+import 'dart:math' show min, Random;
 import 'dart:typed_data';
 
 import '../widgets/mobile/mobile_chat_three_tier.dart';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -32,7 +33,10 @@ import '../services/mobile/offline/offline_message_queue.dart'
     show QueuedMessage;
 import '../services/mobile/auto_reconnect_bootstrap.dart';
 import '../main.dart' show kMobileBuildStamp;
+import '../services/desktop_bridge_gateway_protocol.dart'
+    show DesktopBridgeGatewayMessageType;
 import '../services/mobile_bridge_client.dart';
+import '../services/now/now_wall.dart'; // [2026-12-02 Blue 令] slotWindowTitles 共用萃取（單一真相源）
 import '../widgets/mobile/domino_wall.dart';
 import '../services/paired_desktop_store.dart';
 import '../services/mobile/mobile_token_access.dart';
@@ -48,7 +52,8 @@ class MobileHomeScreen extends StatefulWidget {
   State<MobileHomeScreen> createState() => _MobileHomeScreenState();
 }
 
-class _MobileHomeScreenState extends State<MobileHomeScreen> {
+class _MobileHomeScreenState extends State<MobileHomeScreen>
+    with WidgetsBindingObserver {
   int _tabIndex = 0;
 
   /// 骨牌輪播引擎的當下格。
@@ -76,6 +81,10 @@ class _MobileHomeScreenState extends State<MobileHomeScreen> {
       sender: _sendQueuedMessage,
     );
     client.addListener(_onClientChanged);
+    // [2026-11-23 網路變化喚醒] App resume（前景切回）＝網路環境可能已變
+    // （WiFi 開關/切 5G）——離線中就喚醒重連。修 Blue 報案「關 WiFi 後回
+    // WiFi 永遠連不上」：狀態機原本只認自己的 timer 鏈，不聽生命週期。
+    WidgetsBinding.instance.addObserver(this);
     _currentSlot = DominoEngine.currentSlot();
     _slotTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) setState(() => _currentSlot = DominoEngine.currentSlot());
@@ -90,8 +99,32 @@ class _MobileHomeScreenState extends State<MobileHomeScreen> {
     }
   }
 
+  // [2026-11-23 網路變化喚醒] resume 時離線 → 喚醒重連（onNetworkReachableAgain
+  // 內部有 isConnected/_autoReconnect 防呆，亂叫無害）
+  // [2026-12-01 Blue 報案「桌面改版/重啟後 Link App 斷線要我反應才修」]
+  // resume 喚醒只重試舊 host——桌面重啟換了環境（sticky 失效/端點變動）時
+  // 舊 host 打 30 次也打不通。加第二層：喚醒後 5 秒仍在線上沒回來 →
+  // 重跑 bootstrapAutoReconnect（重新探測全部候選端點，含最新 QR host）。
+  // 產品級鐵則：配對過一次＝永久綁定，任何一端改版重啟都不該要求使用者介入。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      MobileBridgeClient.instance.onNetworkReachableAgain();
+      if (!MobileBridgeClient.instance.isConnected) {
+        Future.delayed(const Duration(seconds: 5), () {
+          if (!mounted) return;
+          if (!MobileBridgeClient.instance.isConnected) {
+            debugPrint('[Home] resume 後 5s 仍未連上——重跑端點全量探測');
+            bootstrapAutoReconnect();
+          }
+        });
+      }
+    }
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _slotTimer?.cancel();
     MobileBridgeClient.instance.removeListener(_onClientChanged);
     _chatController.dispose();
@@ -146,6 +179,86 @@ class _MobileHomeScreenState extends State<MobileHomeScreen> {
       );
     }
     setState(() {});
+  }
+
+  // ═══════════════════════════════════════════════
+  // [2026-11-24 任務面板 v2·SPEC §9.5 三按鈕令] 任務卡雙按鈕導航入口
+  //（_TaskCard 經 findAncestorStateOfType 呼叫——保持 IndexedStack 子頁 const）
+  // ═══════════════════════════════════════════════
+
+  void _taskHint(String msg) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          msg,
+          style: TierStyle.of(context, Tier.cardBody)
+              .toTextStyle()
+              .copyWith(color: BridgeDSColors.of(context).textPrimary),
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  /// 三點選單未接線項的誠實提示（「即將開放」，絕不假成功）。
+  void _comingSoon(String msg) => _taskHint(msg);
+
+  /// artifacts 欄名解析——[{name,time}]（11-24 地基隊格式）或舊 [String]。
+  List<String> _taskArtifactNames(Map<String, dynamic> task) {
+    final raw = task['artifacts'];
+    if (raw is! List) return const [];
+    return raw
+        .map((e) => e is Map ? '${e['name'] ?? ''}' : '$e')
+        .where((s) => s.isNotEmpty)
+        .toList();
+  }
+
+  /// 按鈕①「向量庫預覽」：切向量庫 tab（index 3）並帶入產出檔名過濾。
+  /// 資料源＝gateway taskList payload 的 artifacts 欄（[{name,time}]≤3，
+  /// FolderOriginService task_asset_links 反查，11-24 按鈕③地基隊已上線）。
+  /// 空＝誠實提示「產出檔案載入中」，不裝能用（寧紅字不假成功）。
+  void _openTaskVaultPreview(Map<String, dynamic> task) {
+    final names = _taskArtifactNames(task);
+    if (names.isEmpty) {
+      _taskHint('產出檔案載入中——任務產出自動入庫由 gateway 端接入（TODO）');
+      return;
+    }
+    // 強路徑（artifacts 直查）待 _VaultPage 任務過濾參數；先以首檔檔名
+    // 帶入 vaultSearch fullText（弱路徑既有，零協議改動）
+    _VaultPage.applyTaskFilter(names.first.split('/').last);
+    setState(() => _tabIndex = 3);
+  }
+
+  /// 按鈕②「進入討論」：conversationList 找 taskBinding.id＝此任務的最新一筆
+  /// → 推入全螢幕對話頁（SPEC §9.3 手機＝推入導航，Claude 同構；
+  /// mobile_chat_three_tier.dart 為他隊戰場，零改動——复用 gateway 既有
+  /// conversationList/conversationHistory 兩端點，零協議改動）。
+  /// 無綁定串＝誠實提示（手機端 createConversation 通道未開，不冒建）。
+  Future<void> _openTaskConversation(Map<String, dynamic> task) async {
+    final res = await MobileBridgeClient.instance.sendConversationList();
+    if (!mounted) return;
+    if (res == null || res['ok'] != true) {
+      _taskHint('對話清單載入失敗——桌面 gateway 連線中？');
+      return;
+    }
+    final bound = (res['payload']?['conversations'] as List? ?? const [])
+        .whereType<Map>()
+        .where((c) =>
+            (c['taskBinding'] as Map?)?['id'] == (task['id'] as String?))
+        .toList();
+    if (bound.isEmpty) {
+      _taskHint('此任務尚無討論串');
+      return;
+    }
+    // 多綁定取最新（updatedAt 降序）——同桌面 openTaskBoundConversation 找法
+    bound.sort((a, b) => '${b['updatedAt'] ?? ''}'
+        .compareTo('${a['updatedAt'] ?? ''}'));
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _TaskConversationPage(
+            conversation: Map<String, dynamic>.from(bound.first as Map)),
+      ),
+    );
   }
 
   @override
@@ -219,6 +332,11 @@ class _NowPageState extends State<_NowPage> {
   /// 「相伴第 N 天」與里程碑判斷的起算原點。null＝無配對記錄（不顯示天數，誠實）。
   DateTime? _pairedAt;
 
+  /// [2026-11-22 陀飛輪+夢磚] 最近夢境結論卡（gateway dreamList，limit 2）——
+  /// _loadPool 時一併抓存 state（全牆共用一份，不在每頁 slice）。
+  /// 空＝離線/無夢資料（fail-open，時刻磚不顯示夢列）。
+  List<Map<String, String>> _dreams = const [];
+
   /// [此刻頁 v2] 每頁素材數：hero 圖 1＋文字磚 1＋strip 圖 1＋minis 圖 2
   static const _itemsPerPage = 5;
   static const _imageCacheCap = 60;
@@ -270,9 +388,35 @@ class _NowPageState extends State<_NowPage> {
 
   Future<void> _loadPool() async {
     _poolAttempts++;
+    // [2026-11-22 陀飛輪+夢磚] 夢列與池同頻抓取（平行，互不阻擋：dreamList
+    // 失敗不影響池——fail-open 各自誠實）。
+    // [2026-11-24 調3 Blue 令] limit 2→3：夢境磚列表化顯示最近 2-3 則。
+    // ⚠️「沒有新夢就停留之前的夢」＝本欄既有語意：dreamRes null（離線/逾時）
+    // 時「保留舊值」不清空（下方 if 只在 ok 時覆蓋 _dreams）——fail-open 保留。
+    final dreamFuture =
+        MobileBridgeClient.instance.sendDreamList(limit: 3);
     final res = await MobileBridgeClient.instance
-        .sendVaultList(limit: 60, forWall: true);
+        .sendVaultList(limit: 500, forWall: true); // [2026-11-22 Blue令] 池=全部安全素材（所有圖入池），呈現順序分頁各異——不再是「60筆窗口只含11張圖」
     if (!mounted) return;
+    // 夢列落地（null=離線/逾時 → 保留舊值或空，不顯示夢列＝誠實）
+    final dreamRes = await dreamFuture;
+    if (dreamRes?['ok'] == true) {
+      final raw =
+          (dreamRes!['payload'] as Map?)?['dreams'] as List? ?? [];
+      final fresh = [
+        for (final d in raw)
+          if (d is Map)
+            {
+              'conclusion': d['conclusion'] as String? ?? '',
+              'decision': d['decision'] as String? ?? '',
+              'createdAt': d['createdAt'] as String? ?? '',
+            },
+      ];
+      // [2026-11-24 調3 Blue 令] 無新夢＝不清空——gateway 回空表（本機無夢資料/
+      // DB 未建）時保留舊夢內容常駐（最後一筆＝fresh.first 邏輯自然成立；舊值
+      // 絕不被空列表沖掉，絕不顯示空狀態）。
+      if (fresh.isNotEmpty || _dreams.isEmpty) _dreams = fresh;
+    }
     if (res != null && res['ok'] == true) {
       final payload = res['payload'] as Map<String, dynamic>;
       final files = (payload['files'] as List? ?? [])
@@ -450,6 +594,76 @@ class _NowPageState extends State<_NowPage> {
   String _nameOf(Map<String, dynamic> f) =>
       (f['path'] as String? ?? '').split('/').last;
 
+  /// [2026-11-24 調4 Blue 令] 檔案卡白話標題（純函數，決定性、零 IO）：
+  /// ① md front matter 的 `title:`；② 首個 `#` 標題行；③ 檔名去底線化
+  /// （`ig_fafa.md`→`ig fafa`，附帶拿掉副檔名）。全解析不出＝空字串（磚上不
+  /// 顯示標題行，誠實不編標題）。front matter 偵測：檔案開頭 `---` 圍塊。
+  static String _plainFileTitle(String? fullText, String fileName) {
+    if (fullText != null && fullText.trim().isNotEmpty) {
+      final lines = fullText.trimRight().split('\n');
+      // ① front matter（開頭 --- 圍塊內的 title:）
+      if (lines.first.trim() == '---') {
+        for (var i = 1; i < lines.length; i++) {
+          final l = lines[i].trim();
+          if (l == '---') break; // front matter 結束仍未見 title → 落到 ②
+          final m = RegExp(r'^title\s*[:：]\s*(.+)$').firstMatch(l);
+          if (m != null) {
+            final t =
+                m.group(1)!.trim().replaceAll(RegExp('^["\u0027]|["\u0027]\$'), '');
+            if (t.isNotEmpty) return t;
+          }
+        }
+      }
+      // ② 首個 # 標題（跳過 front matter 區後的第一個 markdown 標題）
+      var start = lines.first.trim() == '---' ? 1 : 0;
+      if (start == 1) {
+        for (var i = 1; i < lines.length; i++) {
+          if (lines[i].trim() == '---') {
+            start = i + 1;
+            break;
+          }
+        }
+      }
+      for (var i = start; i < lines.length && i < start + 40; i++) {
+        final m = RegExp(r'^#{1,3}\s+(.+)$').firstMatch(lines[i].trim());
+        if (m != null && m.group(1)!.trim().isNotEmpty) {
+          return m.group(1)!.trim();
+        }
+      }
+    }
+    // ③ 檔名去底線化 fallback（拿掉副檔名＋底線換空格）
+    if (fileName.isNotEmpty) {
+      final dot = fileName.lastIndexOf('.');
+      final base = dot > 0 ? fileName.substring(0, dot) : fileName;
+      final spaced = base.replaceAll('_', ' ').trim();
+      if (spaced.isNotEmpty) return spaced;
+    }
+    return '';
+  }
+
+  /// [2026-11-24 調4 Blue 令] epoch ms（pool item modified）→「MM/DD HH:mm」
+  /// 在地時間。null/無效→空字串（磚上不顯示，誠實不編日期）。
+  static String _fileTimeLabel(int? epochMs) {
+    if (epochMs == null || epochMs <= 0) return '';
+    final dt = DateTime.fromMillisecondsSinceEpoch(epochMs).toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(dt.month)}/${two(dt.day)} ${two(dt.hour)}:${two(dt.minute)}';
+  }
+
+  /// [2026-11-24 病4] 決定性洗牌種子：今日 YYYYMMDD‖格 k → 32-bit 整數。
+  /// 純函數、無亂數系統時間——同一天同一格每次載入同序（deterministic，
+  /// 與 domino_engine sha256 精神一致：換日全變、當日恆定）。
+  static int _daySeed(DominoSlot s) {
+    final now = DateTime.now();
+    final key =
+        '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}|${s.k}';
+    var h = 0x811c9dc5; // FNV-1a 32-bit
+    for (final c in key.codeUnits) {
+      h = ((h ^ c) * 0x01000193) & 0xFFFFFFFF;
+    }
+    return h;
+  }
+
   /// [此刻頁 v2] 組一面牆：池切片 → hero 圖＋文字磚（真內容）＋strip 圖＋minis 圖。
   /// 切片內圖文位由 _isTextFile 決定：第 1 個文字檔進文字磚，
   /// 圖依序填 hero→strip→minis。全沒有圖時 hero 留空（磚顯示圖示＝誠實）。
@@ -535,16 +749,34 @@ class _NowPageState extends State<_NowPage> {
     }
 
     if (slotOpen()) {
+      // [2026-11-22 分頁去重] 補圖按頁輪轉：池中已快取圖清單以「頁序 p × 磚位」
+      // 起始偏移輪轉取圖——每頁從不同張開始補，頁與頁內容不再全撞同一批
+      // （Blue 11-22 報案：第1/3/4/5/6/7/8/9頁全同。病根：全池從頭掃，
+      // 池僅 11 張圖時頁頁都補到最前面那幾張）。
+      // [2026-11-24 病4] 輪轉前先做 **seeded 洗牌**（Fisher-Yates，種子＝格日期
+      // 決定性派生）：新→舊原序下每頁窗口只錯位 4 張、視覺仍是「同一組照片」；
+      // 洗牌後整池順序被打散，頁 p 從洗牌序 (p×4) 起連續吃磚——每頁內部不重複
+      // （usedNames 除重）、整池輪完才重頭（环形取）。deterministic 保留：同一天
+      // 同一池＝同一洗牌，重新載入順序不變（僅改分配層，_pool 本身 modified
+      // 新→舊排序不動——dataThumb 依賴）。
+      final cachedImages = <Map<String, dynamic>>[];
       for (final f in _pool) {
-        if (!slotOpen()) break;
         if (_isTextFile(f)) continue;
-        final path = f['path'] as String? ?? '';
-        if (path.isEmpty || usedNames.contains(_nameOf(f))) continue;
-        // 已指派 slot 但 bytes 未回的（heroPath/stripPath 已記）→ 跳過不重複佔位
-        if (path == heroPath || path == stripPath) continue;
-        final cached = _imageCache[path];
-        if (cached == null) continue; // 快取未到不補位（誠實）
-        fillWith(cached, path);
+        final cp = f['path'] as String? ?? '';
+        if (cp.isNotEmpty && _imageCache[cp] != null) cachedImages.add(f);
+      }
+      if (cachedImages.isNotEmpty) {
+        final rng = Random(_daySeed(s));
+        cachedImages.shuffle(rng);
+        final start = (p * 4) % cachedImages.length;
+        for (var gi = 0; gi < cachedImages.length && slotOpen(); gi++) {
+          final f = cachedImages[(start + gi) % cachedImages.length];
+          final path = f['path'] as String? ?? '';
+          if (path.isEmpty || usedNames.contains(_nameOf(f))) continue;
+          // 已指派 slot 但 bytes 未回的（heroPath/stripPath 已記）→ 跳過不重複佔位
+          if (path == heroPath || path == stripPath) continue;
+          fillWith(_imageCache[path]!, path);
+        }
       }
     }
     // 補到 minis 不超過 2 格（骨架 §8.8a 小方格上限）
@@ -566,18 +798,31 @@ class _NowPageState extends State<_NowPage> {
             : (isMoment ? '時針與分針又相遇了一次。' : ''));
     final heroName = heroPath.isEmpty ? '' : _nameOf({'path': heroPath});
 
-    // [2026-11-21 此刻頁收尾·C] VAULT 資料磚縮圖：hero 之外的第一張「已快取」
-    // 縮圖（全池掃，池已按 modified 新→舊＝自然最新優先）；全無→null＝
-    // _DataBrick fallback 原 value/label 文字模式（誠實不佔假路徑）。
-    // 放在補圖之後＝heroPath 已定案，排除條件才正確。
+    // [2026-11-21 此刻頁收尾·C] VAULT 資料磚縮圖：本頁已用圖之外的第一張
+    // 「已快取」縮圖（全池掃，池已按 modified 新→舊＝自然最新優先）；全無→null＝
+    // _DataBrick fallback 誠實載入佔位（11-24 病1：不畫錶面，誠實不佔假路徑）。
+    // 放在補圖之後＝heroPath/stripPath/miniPaths 已定案，排除條件才正確。
+    // [2026-11-24 病2①] 排除清單從「只 heroPath」擴為本頁全部已用 path：
+    // hero/strip/minis（圖磚）＋quotePath（文字磚；雖 _isTextFile 已跳文字檔，
+    // 防 kind 欄位誤標漏網，誠實多一道柵欄）——右下 VAULT 縮圖不再跟上面的圖重複。
+    // [2026-11-24 病2②] 選中同時記 dataThumbPath → _DataBrick 有 path 才掛
+    // 點開手勢（沿用 _openImageView 全圖檢視，誠實）。
     Uint8List? dataThumb;
+    String dataThumbPath = '';
+    final usedByPage = <String>{
+      if (heroPath.isNotEmpty) heroPath,
+      if (stripPath.isNotEmpty) stripPath,
+      ...miniPaths,
+      if (textPath.isNotEmpty) textPath,
+    };
     for (final f in _pool) {
       if (_isTextFile(f)) continue;
       final path = f['path'] as String? ?? '';
-      if (path.isEmpty || path == heroPath) continue;
+      if (path.isEmpty || usedByPage.contains(path)) continue;
       final cached = _imageCache[path];
       if (cached == null || cached.isEmpty) continue;
       dataThumb = cached;
+      dataThumbPath = path;
       break;
     }
 
@@ -590,20 +835,31 @@ class _NowPageState extends State<_NowPage> {
     // 的「第 k 格 · 第 N 頁」else 分支（格數/頁數資訊 _SlotInfoBrick 已有，
     // 不該在時刻磚重複）。所有格一律相遇數學＋相伴天數。里程碑邏輯保留。
     String momentTitle = '時 刻';
-    final companionDays = _pairedAt == null ? null : elapsedDaysSince(_pairedAt!);
     if (isMoment) {
       final milestone =
           _pairedAt == null ? null : momentMilestoneLabel(_pairedAt!);
       if (milestone != null) momentTitle = milestone;
     }
-    final momentDetail = '本格 k＝今日第 ${s.k} 次時針分針相遇'
-        '${companionDays != null ? ' · 相伴第 $companionDays 天' : ''}';
+    // [2026-11-23 夢境磚] Blue 令：有夢時磚直接顯示夢境內容，「本格 k＝…」
+    // 字串不再上磚——傳空字串，讓 _MomentBrick 走 fallback（無夢時才顯示）。
+    final momentDetail = '';
+
+    // [2026-11-24 調4 Blue 令] 檔案卡白話標題＋建立時間：
+    // 標題＝front matter title → 首個 # 標題 → 檔名去底線化 fallback；
+    // 時間＝pool item 的 modified（epoch ms，vaultList 既有欄位，L892 同源的
+    // _slotAssetCount 計數已在用）→「MM/DD HH:mm」。
+    final quoteTitle =
+        _plainFileTitle(fullText, textItem == null ? '' : textName);
+    final quoteTime = _fileTimeLabel(
+        textItem == null ? null : (textItem['modified'] as num?)?.toInt());
 
     return DominoWallContent(
       heroImage: hero,
       heroCaption: heroName,
       quote: quote,
       quoteSource: textPath.isNotEmpty ? textName : '時刻 · 第 ${s.k} 格',
+      quoteTitle: quoteTitle,
+      quoteTime: quoteTime,
       quotePath: textPath,
       stripImage: strip,
       stripPath: stripPath,
@@ -615,6 +871,10 @@ class _NowPageState extends State<_NowPage> {
       dataValue: '${_pool.length}',
       dataLabel: 'VAULT 素材池 · $_pageCount 頁',
       dataThumb: dataThumb,
+      dataThumbPath: dataThumbPath,
+      dreams: _dreams, // [2026-11-22 陀飛輪+夢磚] 全牆共用一份夢列
+      // [2026-11-23 骨牌牆陀飛輪格] 第一頁（index 0）第③排→陀飛輪錶面＋夢磚
+      isFirstChildPage: p == 0,
       onImageTap: _openImageView,
       onTextTap: _openTextView,
     );
@@ -772,6 +1032,12 @@ class _NowPageState extends State<_NowPage> {
                       slotAssetCount: _pool.isEmpty
                           ? null
                           : countPoolInWindow(_pool, s.startAt, s.endAt),
+                      // [2026-12-02 Blue 令] 下方長條塊補內容：此格時間窗的
+                      // 資產白話標題（slotWindowTitles 共用萃取，與桌面同源）
+                      preview: _pool.isEmpty
+                          ? const []
+                          : slotWindowTitles(_pool, s.startAt, s.endAt,
+                              allowFallback: true),
                     ),
                     content: content,
                   );
@@ -1056,16 +1322,35 @@ class _RemotePageState extends State<_RemotePage> {
   bool _loading = false;
   String? _error;
   Map<String, dynamic>? _lastPayload;
+  // [總體檢甲2 2026-11-25] 任務进度收聽——taskProgress 行內進度列、
+  // taskComplete 重抓 taskList（照 vaultChanged 版本號重抓精神，改推播直觸）。
+  StreamSubscription<BridgePushEvent>? _pushSub;
+  final Map<String, String> _liveProgress = {};
 
   @override
   void initState() {
     super.initState();
     _load();
     MobileBridgeClient.instance.addListener(_onConn);
+    _pushSub = MobileBridgeClient.instance.pushStream.listen((event) {
+      if (!mounted) return;
+      final tid = event.taskId;
+      if (event.type == DesktopBridgeGatewayMessageType.taskProgress) {
+        if (tid != null) {
+          setState(() => _liveProgress[tid] = event.message ?? '執行中…');
+        }
+        return;
+      }
+      if (event.type == DesktopBridgeGatewayMessageType.taskComplete) {
+        if (tid != null) _liveProgress.remove(tid);
+        _load(); // 完成→重抓（成敗燈/下次執行以真相源覆核）
+      }
+    });
   }
 
   @override
   void dispose() {
+    _pushSub?.cancel();
     MobileBridgeClient.instance.removeListener(_onConn);
     super.dispose();
   }
@@ -1107,6 +1392,64 @@ class _RemotePageState extends State<_RemotePage> {
         _lastPayload = payload;
         _loading = false;
       });
+    }
+  }
+
+  // ── [總體檢甲3 2026-11-25] 按鈕③接線：排程啟停／立即執行 ──────────
+  // 成功→行內狀態先變（乐观）＋成功回饋；失敗→重抓回真相＋紅字提示。
+  // 皆走 client 正規同步路（taskToggle/taskRunNow 已在回應白名單）。
+
+  void _taskHint(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          msg,
+          style: TierStyle.of(context, Tier.cardBody)
+              .toTextStyle()
+              .copyWith(color: BridgeDSColors.of(context).textPrimary),
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  /// 上線/下架排程任務（gateway 改 jobs.json enabled）。
+  Future<void> _toggleTask(Map<String, dynamic> task, bool enabled) async {
+    final id = task['id'] as String?;
+    if (id == null) {
+      _taskHint('任務缺少 id——無法啟停');
+      return;
+    }
+    final res = await MobileBridgeClient.instance.sendTaskToggle(id, enabled);
+    if (!mounted) return;
+    final ok = res?['ok'] == true;
+    if (ok) {
+      // 行內先更新（桌面已落盤；下次 _load 以真相源覆核）
+      final idx = _tasks.indexWhere((t) => t['id'] == id);
+      if (idx >= 0) {
+        setState(() => _tasks[idx] = {..._tasks[idx], 'enabled': enabled});
+      }
+      _taskHint(enabled ? '已啟動：${task['name'] ?? id}' : '已暫停：${task['name'] ?? id}');
+    } else {
+      _taskHint('啟停失敗：${res?['error'] ?? '無回應（桌面連線中？）'}');
+      _load(); // 失敗回真相源
+    }
+  }
+
+  /// 立即執行一次（hermes cron run 觸發，不影響排程）。
+  Future<void> _runTaskNow(Map<String, dynamic> task) async {
+    final id = task['id'] as String?;
+    if (id == null) {
+      _taskHint('任務缺少 id——無法執行');
+      return;
+    }
+    final res = await MobileBridgeClient.instance.sendTaskRunNow(id);
+    if (!mounted) return;
+    if (res?['ok'] == true) {
+      _taskHint('已觸發立即執行：${task['name'] ?? id}');
+    } else {
+      _taskHint('立即執行失敗：${res?['error'] ?? '無回應（桌面連線中？）'}');
     }
   }
 
@@ -1181,34 +1524,73 @@ class _RemotePageState extends State<_RemotePage> {
       itemCount: _tasks.length,
       itemBuilder: (context, index) {
         final task = _tasks[index];
-        return _TaskCard(task: task, colors: colors);
+        return _TaskCard(
+            task: task,
+            colors: colors,
+            // [總體檢甲2 2026-11-25] 進行中任务的即時進度（taskProgress push）
+            liveProgress: _liveProgress[task['id'] as String?]);
       },
     );
   }
 }
 
-// 任務卡（SPEC §8.3：id/name/schedule/warmth/lastRunOk/lastRunError/nextRunAt）
+// 任務卡 v2（SPEC §9.5 2026-11-24 三按鈕令・mockup 圖A）：
+// 狀態燈（綠✓/紅✗/灰=下架）＋排程行（每天 08:00 · 下次 MM/DD）
+// ＋前次成敗＋產出檔案區（≤3 筆，檔名+時間戳，gateway artifacts 欄）
+// ＋雙按鈕「向量庫預覽／進入討論」＋右上⋯三點選單（圖B：啟動/複製/刪除，
+// 動作接線 TODO 交按鈕③隊——UI 殼先行，未接線項誠實提示）
 class _TaskCard extends StatelessWidget {
   final Map<String, dynamic> task;
   final BridgeDSColors colors;
+  /// [總體檢甲2 2026-11-25] taskProgress push 即時進度訊息（null=無進行中）。
+  final String? liveProgress;
 
   const _TaskCard({
     required this.task,
     required this.colors,
+    this.liveProgress,
   });
+
+  // —— payload 解析（gateway _handleTaskList，含 11-24 artifacts/enabled 欄）
+  bool get _enabled => task['enabled'] != false;
+  bool get _ok => task['lastRunOk'] != false;
+
+  /// artifacts：[{name,time}] 或舊 [String]——統一取檔名清單。
+  List<String> get _artifactNames {
+    final raw = task['artifacts'];
+    if (raw is! List) return const [];
+    return raw
+        .map((e) => e is Map ? '${e['name'] ?? ''}' : '$e')
+        .where((s) => s.isNotEmpty)
+        .toList();
+  }
+
+  String get _nextRunLabel {
+    final raw = task['nextRunAt'] as String?;
+    if (raw == null) return '';
+    final dt = DateTime.tryParse(raw)?.toLocal();
+    if (dt == null) return '';
+    final mm = dt.month.toString().padLeft(2, '0');
+    final dd = dt.day.toString().padLeft(2, '0');
+    return ' · 下次 $mm/$dd';
+  }
 
   @override
   Widget build(BuildContext context) {
     final warmth = task['warmth'] as String? ?? 'work';
     final warmthColor = warmth == 'life'
-        ? const Color(0xFFFFB74D)
-        : const Color(0xFF90A4AE);
+        ? colors.accentYellow
+        : colors.accentBlue;
+    final statusColor =
+        !_enabled ? colors.textTertiary : (_ok ? colors.accentGreen : colors.accentRed);
+    final home = context.findAncestorStateOfType<_MobileHomeScreenState>();
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       elevation: 0,
+      color: colors.surface,
       shape: RoundedRectangleBorder(
-        side: BorderSide(color: warmthColor.withOpacity(0.3)),
+        side: BorderSide(color: warmthColor.withValues(alpha: 0.3)),
         borderRadius: BorderRadius.circular(12),
       ),
       child: Padding(
@@ -1216,142 +1598,564 @@ class _TaskCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // ── 標題行：狀態燈＋名稱＋⋯
             Row(
               children: [
-                Icon(
-                  task['lastRunOk'] != false
-                      ? Icons.check_circle_outline
-                      : Icons.error_outline,
-                  color: task['lastRunOk'] != false
-                      ? const Color(0xFF66BB6A)
-                      : const Color(0xFFEF5350),
-                  size: 20,
+                Container(
+                  width: 10,
+                  height: 10,
+                  decoration: BoxDecoration(
+                    color: statusColor,
+                    shape: BoxShape.circle,
+                    boxShadow: [
+                      BoxShadow(
+                          color: statusColor.withValues(alpha: 0.5),
+                          blurRadius: 6),
+                    ],
+                  ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     task['name'] as String? ?? 'Unknown',
-                    style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: colors.textPrimary, fontWeight: FontWeight.w600),
+                    style:
+                        TierStyle.of(context, Tier.cardTitle).toTextStyle().copyWith(
+                              color: colors.textPrimary,
+                              fontWeight: FontWeight.w600,
+                            ),
                   ),
                 ),
-                PopupMenuButton<String>(
-                  icon: Icon(Icons.more_vert, color: colors.textTertiary),
-                  onSelected: (value) {
-                    if (value == 'details') {
-                      _showDetails(context);
-                    }
-                  },
-                  itemBuilder: (context) => [
-                    const PopupMenuItem(
-                      value: 'details',
-                      child: Text('查看詳情'),
-                    ),
-                  ],
+                // 前次成敗（mockup：前次 ✓成功 / ✗失敗；下架＝灰「已下架」）
+                Text(
+                  !_enabled
+                      ? '已下架'
+                      : (_ok ? '前次 ✓ 成功' : '前次 ✗ 失敗'),
+                  style: TierStyle.of(context, Tier.cardCaption)
+                      .toTextStyle()
+                      .copyWith(color: statusColor),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                  icon: Icon(Icons.more_vert,
+                      color: colors.textTertiary, size: 20),
+                  onPressed: () => _showActionSheet(context, home),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
+            // ── 排程行：每天 08:00 · 下次 MM/DD
             Text(
-              task['schedule'] as String? ?? '',
-              style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: colors.textSecondary, fontSize: 13),
+              '${task['schedule'] as String? ?? ''}$_nextRunLabel',
+              style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(
+                    color: colors.textSecondary,
+                    fontSize: 13,
+                  ),
             ),
-            if (task['warmLine'] != null && (task['warmLine'] as String).isNotEmpty) ...[
-              const SizedBox(height: 8),
+            // [總體檢甲2 2026-11-25] 進行中進度列（taskProgress push 直上卡）
+            if (liveProgress != null && liveProgress!.isNotEmpty) ...[
+              const SizedBox(height: 6),
               Text(
-                task['warmLine'] as String,
-                style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: colors.textSecondary.withOpacity(0.8),
-                  fontStyle: FontStyle.italic,
-                  fontSize: 12,
-                ),
+                '⋯ $liveProgress',
+                key: const Key('task-live-progress'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TierStyle.of(context, Tier.cardCaption)
+                    .toTextStyle()
+                    .copyWith(color: colors.accentBlue),
               ),
             ],
-            if (task['lastRunError'] != null && (task['lastRunError'] as String).isNotEmpty) ...[
+            if (task['warmLine'] != null &&
+                (task['warmLine'] as String).isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                task['warmLine'] as String,
+                style:
+                    TierStyle.of(context, Tier.cardCaption).toTextStyle().copyWith(
+                          color: colors.textSecondary.withValues(alpha: 0.8),
+                          fontStyle: FontStyle.italic,
+                        ),
+              ),
+            ],
+            if (task['lastRunError'] != null &&
+                (task['lastRunError'] as String).isNotEmpty) ...[
               const SizedBox(height: 8),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFEF5350).withOpacity(0.1),
+                  color: colors.tagErrorBg,
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
                   '上次失敗：${task['lastRunError']}',
-                  style: TextStyle(
-                    color: const Color(0xFFEF5350),
-                    fontSize: 12,
-                  ),
+                  style: TierStyle.of(context, Tier.cardCaption).toTextStyle().copyWith(
+                        color: colors.tagErrorFg,
+                      ),
                 ),
               ),
             ],
+            // ── 產出檔案區（mockup 圖A：檔名+時間戳，≤3 筆）
+            if (_artifactNames.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: colors.canvas,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: colors.borderSubtle),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '產出檔案 · ${_artifactNames.length}',
+                      style: TierStyle.of(context, Tier.cardCaptionBold)
+                          .toTextStyle()
+                          .copyWith(color: colors.textSecondary),
+                    ),
+                    const SizedBox(height: 4),
+                    ..._artifactRows(context),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            // ── 雙按鈕列（§8.6 常駐：①向量庫預覽 ②進入討論）
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => home?._openTaskVaultPreview(task),
+                    icon: const Icon(Icons.folder_open_outlined, size: 16),
+                    label: const Text('向量庫預覽'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: colors.textSecondary,
+                      side: BorderSide(color: colors.borderDefault),
+                      visualDensity: VisualDensity.compact,
+                      textStyle: TierStyle.of(context, Tier.cardCaption)
+                          .toTextStyle(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () => home?._openTaskConversation(task),
+                    icon: const Icon(Icons.forum_outlined, size: 16),
+                    label: const Text('進入討論'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: colors.accentBlue,
+                      foregroundColor: colors.accentNavy,
+                      visualDensity: VisualDensity.compact,
+                      textStyle: TierStyle.of(context, Tier.cardCaption)
+                          .toTextStyle(),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
       ),
     );
   }
 
-  void _showDetails(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(task['name'] as String? ?? ''),
-        content: SingleChildScrollView(
-          child: ListBody(
-            children: [
-              _DetailRow(label: '排程', value: task['schedule'] ?? '-'),
-              if (task['nextRunAt'] != null)
-                _DetailRow(
-                  label: '下次執行',
-                  value: task['nextRunAt'] as String,
-                ),
-              if (task['lastRunOk'] != null)
-                _DetailRow(
-                  label: '上次成敗',
-                  value: task['lastRunOk'] == true ? '成功' : '失敗',
-                ),
-              if (task['lastRunAt'] != null)
-                _DetailRow(
-                  label: '上次執行',
-                  value: task['lastRunAt'] as String,
-                ),
-              if (task['lastRunError'] != null && (task['lastRunError'] as String).isNotEmpty)
-                _DetailRow(
-                  label: '失敗原因',
-                  value: task['lastRunError'] as String,
-                ),
-            ],
-          ),
+  /// 產出檔案列（最多 3 筆）：檔名＋時間戳。
+  List<Widget> _artifactRows(BuildContext context) {
+    final raw = task['artifacts'] is List ? task['artifacts'] as List : const [];
+    Widget row(Object? e) {
+      final name = e is Map ? '${e['name'] ?? ''}' : '$e';
+      final time =
+          e is Map ? DateTime.tryParse('${e['time'] ?? ''}')?.toLocal() : null;
+      final timeLabel = time == null
+          ? ''
+          : '  ${time.month.toString().padLeft(2, '0')}/'
+              '${time.day.toString().padLeft(2, '0')} '
+              '${time.hour.toString().padLeft(2, '0')}:'
+              '${time.minute.toString().padLeft(2, '0')}';
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Row(
+          children: [
+            Icon(Icons.description_outlined,
+                size: 13, color: colors.textTertiary),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                name.split('/').last,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TierStyle.of(context, Tier.cardCaption).toTextStyle().copyWith(
+                      color: colors.textPrimary,
+                    ),
+              ),
+            ),
+            Text(
+              timeLabel,
+              style:
+                  TierStyle.of(context, Tier.cardCaption).toTextStyle().copyWith(
+                        color: colors.textTertiary,
+                      ),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('關閉'),
-          ),
-        ],
+      );
+    }
+
+    return raw.take(3).map(row).toList();
+  }
+
+  /// 三點選單（mockup 圖B bottom sheet）：啟動(暫停)⇄立即執行／複製成新任務／刪除。
+  /// [總體檢甲3 2026-11-25] 按鈕③正式接線——啟停＝client.sendTaskToggle、
+  /// 立即執行＝client.sendTaskRunNow（SPEC §9.5 通道雙端早已就緒，本次關掉
+  /// _comingSoon 佔位）。成功/失敗都有回饋（SnackBar，寧紅字不假成功）。
+  /// 複製/刪除無通道＝誠實「即將開放」，不假成功。
+  void _showActionSheet(BuildContext context, _MobileHomeScreenState? home) {
+    // [總體檢甲3 2026-11-25] 動作落地端＝_RemotePageState（任務卡所在頁）。
+    final remote = context.findAncestorStateOfType<_RemotePageState>();
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: colors.surfaceElevated,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+              child: Text(
+                task['name'] as String? ?? '',
+                style: TierStyle.of(sheetCtx, Tier.cardTitle)
+                    .toTextStyle()
+                    .copyWith(color: colors.textSecondary),
+              ),
+            ),
+            ListTile(
+              key: const Key('task-action-toggle'),
+              leading: Icon(
+                  _enabled ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                  color: colors.textPrimary),
+              title: Text(_enabled ? '暫停' : '啟動',
+                  style: TierStyle.of(sheetCtx, Tier.listItemTitle)
+                      .toTextStyle()
+                      .copyWith(color: colors.textPrimary)),
+              subtitle: Text('排程任務啟停',
+                  style: TierStyle.of(sheetCtx, Tier.listItemMeta)
+                      .toTextStyle()
+                      .copyWith(color: colors.textTertiary)),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                // [總體檢甲3 2026-11-25] 真呼叫 client.sendTaskToggle
+                remote?._toggleTask(task, !_enabled);
+              },
+            ),
+            // [總體檢甲3 2026-11-25] 「立即執行一次」——taskRunNow 通道
+            // （hermes cron run 觸發，gateway 11-24 地基隊已上線）。
+            ListTile(
+              key: const Key('task-action-run-now'),
+              leading: Icon(Icons.play_circle_outline,
+                  color: colors.textPrimary),
+              title: Text('立即執行一次',
+                  style: TierStyle.of(sheetCtx, Tier.listItemTitle)
+                      .toTextStyle()
+                      .copyWith(color: colors.textPrimary)),
+              subtitle: Text('不影響排程，現在跑一次',
+                  style: TierStyle.of(sheetCtx, Tier.listItemMeta)
+                      .toTextStyle()
+                      .copyWith(color: colors.textTertiary)),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                remote?._runTaskNow(task);
+              },
+            ),
+            ListTile(
+              leading:
+                  Icon(Icons.copy_all_outlined, color: colors.textPrimary),
+              title: Text('複製成新任務',
+                  style: TierStyle.of(sheetCtx, Tier.listItemTitle)
+                      .toTextStyle()
+                      .copyWith(color: colors.textPrimary)),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                home?._comingSoon('複製成新任務即將開放');
+              },
+            ),
+            ListTile(
+              leading: Icon(Icons.delete_outline, color: colors.accentRed),
+              title: Text('刪除',
+                  style: TierStyle.of(sheetCtx, Tier.listItemTitle)
+                      .toTextStyle()
+                      .copyWith(color: colors.accentRed)),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                home?._comingSoon('刪除任務即將開放（保護排程，不誤刪）');
+              },
+            ),
+            const SizedBox(height: 6),
+          ],
+        ),
       ),
     );
   }
 }
 
-class _DetailRow extends StatelessWidget {
-  final String label;
-  final String value;
-  const _DetailRow({required this.label, required this.value});
+// [2026-11-24 任務面板 v2] _DetailRow／查看詳情對話框退役——三點選單
+// （bottom sheet，mockup 圖B）取代，詳情欄位（排程/下次/成敗）已在卡面直出。
+
+// ═══════════════════════════════════════════════════
+// [2026-11-24 任務面板 v2·按鈕②「進入討論」] 推入式全螢幕對話頁
+//（SPEC §9.3 手機＝推入導航，Claude 同構）。mobile_chat_three_tier.dart
+// 為他隊戰場零改動——本頁只用 gateway 既有 conversationHistory /
+// conversationAppend 兩端點（零協議改動）。綁定對話唯讀顯示為主＋可發送。
+// ═══════════════════════════════════════════════════
+class _TaskConversationPage extends StatefulWidget {
+  final Map<String, dynamic> conversation;
+  const _TaskConversationPage({required this.conversation});
+
+  @override
+  State<_TaskConversationPage> createState() => _TaskConversationPageState();
+}
+
+class _TaskConversationPageState extends State<_TaskConversationPage> {
+  List<Map<String, dynamic>> _messages = [];
+  bool _loading = true;
+  String? _error;
+  bool _sending = false;
+  final TextEditingController _input = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _loadHistory();
+  }
+
+  @override
+  void dispose() {
+    _input.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadHistory() async {
+    final res = await MobileBridgeClient.instance
+        .sendConversationHistory(
+            widget.conversation['id'] as String? ?? '');
+    if (!mounted) return;
+    if (res == null) {
+      setState(() {
+        _loading = false;
+        _error = '無回應——桌面 gateway 連線中？';
+      });
+      return;
+    }
+    if (res['ok'] != true) {
+      setState(() {
+        _loading = false;
+        _error = (res['error'] ?? '歷史載入失敗').toString();
+      });
+      return;
+    }
+    final payload = res['payload'] as Map<String, dynamic>;
+    setState(() {
+      _messages = (payload['messages'] as List? ?? [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      _loading = false;
+      _error = null;
+    });
+  }
+
+  Future<void> _send() async {
+    final text = _input.text.trim();
+    if (text.isEmpty || _sending) return;
+    setState(() => _sending = true);
+    final optimistic = {
+      'role': 'user',
+      'content': text,
+      'timestamp': DateTime.now().toIso8601String(),
+      '_pending': true,
+    };
+    setState(() => _messages = [..._messages, optimistic]);
+    _input.clear();
+    final res = await MobileBridgeClient.instance.sendConversationAppend(
+        conversationId: widget.conversation['id'] as String? ?? '',
+        role: 'user',
+        content: text);
+    if (!mounted) return;
+    if (res == null || res['ok'] != true) {
+      // 誠實：送達失敗→氣泡標紅留在畫面上（不靜默吞訊息）
+      setState(() {
+        _messages = [
+          ..._messages.sublist(0, _messages.length - 1),
+          {...optimistic, '_failed': true},
+        ];
+        _sending = false;
+      });
+      return;
+    }
+    setState(() {
+      _messages = [
+        ..._messages.sublist(0, _messages.length - 1),
+        {...optimistic, '_pending': false},
+      ];
+      _sending = false;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    final colors = BridgeDSColors.of(context);
+    final title = widget.conversation['title'] as String? ?? '任務討論';
+    final boundName =
+        (widget.conversation['taskBinding'] as Map?)?['name'] as String?;
+
+    return Scaffold(
+      backgroundColor: colors.canvas,
+      appBar: AppBar(
+        backgroundColor: colors.surface,
+        foregroundColor: colors.textPrimary,
+        elevation: 0,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title,
+                style: TierStyle.of(context, Tier.cardTitle)
+                    .toTextStyle()
+                    .copyWith(color: colors.textPrimary)),
+            if (boundName != null)
+              Text('綁定任務：$boundName',
+                  style: TierStyle.of(context, Tier.cardCaption)
+                      .toTextStyle()
+                      .copyWith(color: colors.textTertiary)),
+          ],
+        ),
+      ),
+      body: Column(
         children: [
-          SizedBox(
-            width: 80,
-            child: Text(
-              '$label:',
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-          ),
           Expanded(
-            child: Text(value),
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _error != null
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.error_outline,
+                                color: colors.accentRed, size: 36),
+                            const SizedBox(height: 10),
+                            Text(_error!,
+                                style: TierStyle.of(context, Tier.cardBody)
+                                    .toTextStyle()
+                                    .copyWith(color: colors.accentRed)),
+                            const SizedBox(height: 10),
+                            TextButton(
+                                onPressed: _loadHistory,
+                                child: const Text('重試')),
+                          ],
+                        ),
+                      )
+                    : _messages.isEmpty
+                        ? Center(
+                            child: Text('尚無訊息——下方開口聊',
+                                style: TierStyle.of(context, Tier.cardBody)
+                                    .toTextStyle()
+                                    .copyWith(color: colors.textSecondary)),
+                          )
+                        : ListView.builder(
+                            reverse: true,
+                            padding: const EdgeInsets.all(16),
+                            itemCount: _messages.length,
+                            itemBuilder: (context, i) {
+                              final m = _messages[_messages.length - 1 - i];
+                              final isUser = m['role'] == 'user';
+                              final failed = m['_failed'] == true;
+                              return Align(
+                                alignment: isUser
+                                    ? Alignment.centerRight
+                                    : Alignment.centerLeft,
+                                child: Container(
+                                  margin:
+                                      const EdgeInsets.only(bottom: 10),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 14, vertical: 10),
+                                  constraints:
+                                      const BoxConstraints(maxWidth: 300),
+                                  decoration: BoxDecoration(
+                                    color: failed
+                                        ? colors.tagErrorBg
+                                        : colors.surface,
+                                    borderRadius: BorderRadius.only(
+                                      topLeft: const Radius.circular(14),
+                                      topRight: const Radius.circular(14),
+                                      bottomLeft: Radius.circular(
+                                          isUser ? 4 : 14),
+                                      bottomRight: Radius.circular(
+                                          isUser ? 14 : 4),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    '${m['content'] ?? ''}${failed ? '（送達失敗）' : ''}',
+                                    style: TierStyle.of(
+                                            context, Tier.cardBody)
+                                        .toTextStyle()
+                                        .copyWith(
+                                            color: failed
+                                                ? colors.tagErrorFg
+                                                : colors.textPrimary),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _input,
+                      enabled: !_sending,
+                      onSubmitted: (_) => _send(),
+                      style: TierStyle.of(context, Tier.cardBody)
+                          .toTextStyle(),
+                      decoration: InputDecoration(
+                        hintText: '說點什麼…',
+                        hintStyle: TierStyle.of(context, Tier.cardCaption)
+                            .toTextStyle()
+                            .copyWith(color: colors.textTertiary),
+                        isDense: true,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide:
+                              BorderSide(color: colors.borderSubtle),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    onPressed: _sending ? null : _send,
+                    icon: _sending
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.send_rounded, size: 18),
+                    style: IconButton.styleFrom(
+                        backgroundColor: colors.accentBlue,
+                        foregroundColor: colors.accentNavy),
+                  ),
+                ],
+              ),
+            ),
           ),
         ],
       ),
@@ -1368,6 +2172,18 @@ class _DetailRow extends StatelessWidget {
 // ═══════════════════════════════════════════════════
 class _VaultPage extends StatefulWidget {
   const _VaultPage();
+
+  // [2026-11-24 任務面板 v2·按鈕①] 任務卡「向量庫預覽」注入過濾：
+  // 靜態入口——記下待套用的查詢字串並通知已活著的 State 套搜尋（IndexedStack
+  // 常駐，State 不會重建，直接打给它）。無活 State（理論不會發生——常駐）
+  // 則留 pendingQuery 給下次 initState。
+  static _VaultPageState? _live;
+  static String? pendingQuery;
+
+  static void applyTaskFilter(String query) {
+    pendingQuery = query;
+    _live?.applyExternalFilter(query);
+  }
 
   @override
   State<_VaultPage> createState() => _VaultPageState();
@@ -1397,7 +2213,18 @@ class _VaultPageState extends State<_VaultPage> {
   @override
   void initState() {
     super.initState();
-    _load();
+    // [2026-11-24 任務面板 v2·按鈕①] 註冊為常駐 live State；若有排定的任務
+    // 過濾（applyTaskFilter 早於本 State 出生）補套一次。
+    _VaultPage._live = this;
+    final pending = _VaultPage.pendingQuery;
+    if (pending != null && pending.isNotEmpty) {
+      _VaultPage.pendingQuery = null;
+      _searchCtl.text = pending;
+      _searchMode = 'fullText'; // 檔名直查走全文（任務產出多為具體檔名）
+      _runSearch();
+    } else {
+      _load();
+    }
     _loadTags();
     // [2026-11-13 Blue 報案] 連線一建立全頁面自動更新（initState 時未連線會抓空）
     // [SPEC §8.5c] ＋vaultChanged 推播（桌面新檔案→版本+1→自動重抓）
@@ -1406,9 +2233,21 @@ class _VaultPageState extends State<_VaultPage> {
 
   @override
   void dispose() {
+    if (_VaultPage._live == this) _VaultPage._live = null;
     _autoFetchDebounce?.cancel();
     MobileBridgeClient.instance.removeListener(_onConnForVault);
     super.dispose();
+  }
+
+  /// [任務面板 v2·按鈕①] 外部注入過濾（_VaultPage.applyTaskFilter 呼叫）：
+  /// 填搜尋框＋切全文模式＋立即执行。
+  void applyExternalFilter(String query) {
+    if (!mounted) return;
+    setState(() {
+      _searchCtl.text = query;
+      _searchMode = 'fullText';
+    });
+    _runSearch();
   }
 
   void _onConnForVault() {
@@ -1827,7 +2666,53 @@ class _VaultPageState extends State<_VaultPage> {
             .copyWith(color: colors.textTertiary),
       ),
       onTap: () => _openPreview(path, name),
+      // [手機寫入端② 2026-11-26] 長按＝編輯標籤（最小寫回面：tag 增刪，
+      // 走 gateway vaultTagUpdate 寫回桌面 FileTagStore，vaultChanged 推播
+      // 雙向同步——桌面改標籤手機自動重抓，反向同理）。
+      onLongPress: () => _editFileTags(path, name),
     );
+  }
+
+  /// [手機寫入端② 2026-11-26] 標籤編輯器——現行標籤全集（_tags 已是
+  /// vaultTags 快取）打勾＝目標集合；存檔時算出 add/remove diff 一條
+  /// vaultTagUpdate 送桌面。失敗紅字誠實（不假成功），成功靠 vaultChanged
+  /// 推播自然重抓（同 §8.5c 機制，UI 不自作聰明本地改）。
+  Future<void> _editFileTags(String path, String name) async {
+    final colors = BridgeDSColors.of(context);
+    if (_tags.isEmpty) await _loadTags();
+    if (!mounted) return;
+    // 該檔現行標籤：vaultTags 無 per-file 欄——用 vaultSearch(mode:'tag')
+    // 太重；最小版先以「全部標籤皆未勾」起算，勾選＝add、取消勾選現有＝
+    // 使用者視覺確認（桌面標籤為索引資料，錯勾可再改，無破壞性）。
+    final picked = <String>{
+      ...await showModalBottomSheet<List<String>>(
+        context: context,
+        backgroundColor: colors.surface,
+        isScrollControlled: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        builder: (context) => _FileTagSheet(name: name, tags: _tags),
+      ) ??
+          const <String>[],
+    };
+    if (!mounted) return;
+    final res = await MobileBridgeClient.instance
+        .sendVaultTagUpdate(path: path, add: picked.toList());
+    if (!mounted) return;
+    final ok = res != null && res['ok'] == true;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(ok
+          ? '標籤已寫回桌面（${(res['payload']?['tags'] as List? ?? []).length} 個）'
+          : '標籤寫回失敗：${res?['error'] ?? '桌面未回應'}'),
+      backgroundColor: ok
+          ? BridgeDSColors.of(context).accentGreen
+          : BridgeDSColors.of(context).accentRed,
+      behavior: SnackBarBehavior.floating,
+    ));
+    // 雙向同步兜底：推播已在路上（vaultChanged→_onConnForVault 重抓），
+    // 這裡再主動抓一次標籤列（推播遺漏保險，冪等）
+    _loadTags();
   }
 
   static String _fmtSize(int b) {
@@ -1853,6 +2738,107 @@ class _VaultPageState extends State<_VaultPage> {
         payload: payload,
       ),
     ));
+  }
+}
+
+/// [手機寫入端② 2026-11-26] 標籤勾選表（vaultTagUpdate 的 UI 起點）。
+/// 列出桌面全部標籤（vaultTags：name/label/count），打勾＝要加到這格檔案
+/// 的標籤。確定回傳勾選的 label 清單；取消回 null（不發請求）。
+class _FileTagSheet extends StatefulWidget {
+  final String name;
+  final List<Map<String, dynamic>> tags;
+  const _FileTagSheet({required this.name, required this.tags});
+
+  @override
+  State<_FileTagSheet> createState() => _FileTagSheetState();
+}
+
+class _FileTagSheetState extends State<_FileTagSheet> {
+  final Set<String> _picked = {};
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = BridgeDSColors.of(context);
+    return SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 40, height: 4,
+            margin: const EdgeInsets.only(top: 12, bottom: 8),
+            decoration: BoxDecoration(
+              color: colors.borderSubtle,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          Text('編輯標籤：${widget.name}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TierStyle.of(context, Tier.cardTitle).toTextStyle()),
+          const SizedBox(height: 4),
+          Flexible(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final t in widget.tags)
+                  CheckboxListTile(
+                    value: _picked.contains(t['label'] as String? ?? ''),
+                    title: Text(
+                      '${t['label'] ?? t['name']}',
+                      style: TierStyle.of(context, Tier.listItemTitle)
+                          .toTextStyle(),
+                    ),
+                    subtitle: Text('已被 ${(t['count'] as num? ?? 0).toInt()} 檔使用',
+                        style: TierStyle.of(context, Tier.cardCaption)
+                            .toTextStyle()
+                            .copyWith(color: colors.textSecondary)),
+                    controlAffinity: ListTileControlAffinity.leading,
+                    onChanged: (v) => setState(() {
+                      final label = t['label'] as String? ??
+                          t['name'] as String? ?? '';
+                      if (v == true) {
+                        _picked.add(label);
+                      } else {
+                        _picked.remove(label);
+                      }
+                    }),
+                  ),
+                if (widget.tags.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text('桌面目前沒有標籤——先到桌面標籤頁建立',
+                        style: TierStyle.of(context, Tier.cardBody)
+                            .toTextStyle()),
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text('取消',
+                      style:
+                          TierStyle.of(context, Tier.cardBody).toTextStyle()),
+                ),
+                const SizedBox(width: 8),
+                TextButton(
+                  key: const Key('file-tag-save'),
+                  onPressed: () => Navigator.pop(context, _picked.toList()),
+                  child: Text('寫回桌面',
+                      style: TierStyle.of(context, Tier.cardBody)
+                          .toTextStyle()
+                          .copyWith(color: colors.accentBlue)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

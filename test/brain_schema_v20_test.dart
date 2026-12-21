@@ -50,8 +50,10 @@ void main() {
       "AND index_status = 'indexed' AND embedding IS NOT NULL");
     expect(rows, isEmpty); // embedding NULL → 不選（行為不變）
 
-    // 版號字串 = 20
-    expect(kBrainSchemaVersion, '20');
+    // 版號字串——版本常數鎖：升版（v21＝記憶收斂刀4 agent_memories
+    // 可見性欄）時同步更新此斷言（本斷言的用途就是逼升版者現身）。
+    // [星系治理 切片1 2026-12-10] v22＝asset_index.ghost_at 幽靈軟刪欄。
+    expect(kBrainSchemaVersion, '22');
   });
 
   test('v20：v19 舊 DB（已有欄位）migration 不炸 duplicate column（冪等）', () {

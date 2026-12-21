@@ -180,8 +180,13 @@ class MediaIngestHook {
 
     if (vector != null) {
       db.execute(
-        "UPDATE asset_index SET embedding = vector_as_f32(?) WHERE file_path = ?",
-        [jsonEncode(vector), absolutePath],
+        // [小葵 2026-12-11 blade7 狀態機修復] 補寫向量時同步宣告轉態
+        //（INSERT 失敗重試等 race 下 embedding 寫入可能晚於 INSERT 的
+        // pending 判定；有向量者如實轉 indexed，查詢過濾才看得到）。
+        "UPDATE asset_index SET embedding = vector_as_f32(?), "
+        "index_status = 'indexed', indexed_at = ? "
+        "WHERE file_path = ?",
+        [jsonEncode(vector), now, absolutePath],
       );
     }
 

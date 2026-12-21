@@ -26,16 +26,20 @@ import 'life_tree/global_notice_channel.dart';
 import 'chat_modes.dart'; // [聊天模式 B 線 2026-10-21] set_chat_mode route // [小葵 2026-09-21] 全域對話佇列
 import '../widgets/canvas/v2/canvas_mcp_registry.dart'; // [教練 Agent 2026-07-20] 渲染感應器
 import 'canvas_store.dart'; // [W4.5] create_canvas 用
+import 'conversation_store.dart'; // [夜戰修復② 2026-11-26] get_latest_messages 持久層對話流
 import 'brain_container/event_ledger.dart'; // [M6②③ 2026-10-20] 靈魂儀表資料源
 import 'package:shelf_router/shelf_router.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' show Offset, Size; // [開光 P2/P3] canvas_zoom focal + window_control restore
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/widgets.dart' show WidgetsBinding; // [共視游標 Layer A 2026-12-18] app_look 取視窗尺寸
 import 'package:window_manager/window_manager.dart'; // [開光 P1] window_map 主視窗幾何
 import 'package:path_provider/path_provider.dart';
 import 'package:bridge_app/models/entity_graph/entity.dart';
 import 'package:bridge_app/services/brain_container/brain_container_service.dart';
+import 'package:bridge_app/services/brain_container/memory_gateway.dart'; // [刀4] UPDATE 旁路收編
 import 'package:bridge_app/services/vector_db/hybrid_search_service.dart';
+import 'package:bridge_app/services/presence_store.dart'; // [共視游標 Layer A 2026-12-18]
 import 'package:bridge_app/services/vector_db/identity_reembed_service.dart';
 import 'vector_db/eg2_reembed_service.dart';
 import 'package:bridge_app/services/vector_db/vector_sketch_service.dart';
@@ -202,6 +206,9 @@ class BridgeMcpServer {
   Future<Map<String, dynamic>> Function()? onGetRenderLayer;
   Future<String> Function()? onScreenshot;
   Future<String> Function(WorkflowNodeType type, double x, double y)? onAddNode;
+  /// [獵手E卷X5-3] create_canvas 落盤後通知 UI 重載記憶體畫布清單
+  /// （null 安全——測試環境未接線時靜默跳過，落盤仍完成）。
+  Future<void> Function(String canvasId)? onReloadCanvases;
   Future<void> Function(String fromNodeId, String fromPort, String toNodeId, String toPort)? onConnect;
   Future<void> Function(String nodeId)? onRemoveNode;
   Map<String, dynamic> Function()? onAutoLayout; // [教練 Agent 2026-08-26] 一鍵排版
@@ -238,6 +245,11 @@ class BridgeMcpServer {
   /// 跟 onSendChat 不同：onSendChat 只顯示訊息，這個觸發 IntentSpine → 反問/AgentLoop
   /// 回傳值：true = 已觸發，false = controller 未就緒
   bool Function(String message)? onSendUserMessage;
+
+  // [abort route 2026-12-04 Blue 令] 8420 遠端斷頭台——掛死時不用 UI 紅鈕
+  // 也能掐（病例：DGX 長回合掛死吞訊息，畫面不在對話頁無紅鈕可按）。
+  /// 回 true＝有活著的 controller 被喊停；false＝本來就沒在跑。
+  bool Function()? onStopAgent;
 
   /// [T4③ 2026-10-16 編織線] 新開乾淨對話——盲測/評測需要無污染上下文
   Future<bool> Function()? onNewConversation;
@@ -312,6 +324,7 @@ class BridgeMcpServer {
     router.post('/navigate_to_canvas', _handleNavigateToCanvas);
     router.post('/send_chat', _handleSendChat);
     router.post('/send_user_message', _handleSendUserMessage); // [教練 Agent 2026-07-19] 模擬使用者打字
+    router.post('/abort_turn', _handleAbortTurn); // [abort route 2026-12-04] 遠端斷頭台——掛死無紅鈕時的收場機制
     router.post('/new_conversation', _handleNewConversation); // [T4③ 2026-10-16] 盲測乾淨上下文
     router.post('/set_local_only', _handleSetLocalOnly); // [T7④ 2026-10-16] 盲測 localOnly 官方開關——App 內寫入 static 快取+prefs，跳過 plist 讀取謎團
     router.post('/set_chat_mode', _handleSetChatMode); // [聊天模式 B 線 2026-10-21] 模式切換官方通道——UI 側欄與 Agent 共用（分流直通道/輕裝都吃這裡）
@@ -781,6 +794,15 @@ class BridgeMcpServer {
           'progress': agentMem.progress.value,
         },
         'autoIngest': _readBrainMeta('auto_ingest_status'),
+        // [向量庫補完 C1 2026-12-20] 反省迴路執行軌跡——最後啟動時間（ISO，
+        // runGuarded 每日輪落 brain_meta 毫秒戳）。報告檔 collided_at＝最後
+        // 成功落盤時間。兩者皆缺＝從未跑過（null 誠實呈現，儀表可讀）。
+        'reflectionCollideLastRun': () {
+          final ms = int.tryParse(_readBrainMeta('reflection_collide_last_run') ?? '');
+          return ms == null
+              ? null
+              : DateTime.fromMillisecondsSinceEpoch(ms).toIso8601String();
+        }(),
         'timestamp': DateTime.now().toIso8601String(),
       }),
       headers: _jsonHeaders,
@@ -1027,6 +1049,24 @@ Future<Response> _handleInjectEnrich(Request request) async {
     }
   }
 
+  // [abort route 2026-12-04 Blue 令] 8420 遠端斷頭台——掛死無紅鈕時的收場機制
+  // 病例：DGX 長回合掛死吞訊息，畫面停在 home 儀表板＝UI 紅鈕不存在＝斷頭台無從發動。
+  // 回 {stopped: true}＝有活著的 controller 被喊停；{stopped: false}＝本來就沒在跑。
+  Future<Response> _handleAbortTurn(Request request) async {
+    if (onStopAgent == null) {
+      return Response(503, body: jsonEncode({'error': 'stop handler not available'}),
+          headers: _jsonHeaders);
+    }
+    try {
+      final stopped = onStopAgent!();
+      return Response.ok(jsonEncode({'success': true, 'stopped': stopped}),
+          headers: _jsonHeaders);
+    } catch (e) {
+      return Response(500, body: jsonEncode({'error': e.toString()}),
+          headers: _jsonHeaders);
+    }
+  }
+
   /// [T4③ 2026-10-16 編織線] 新開對話——回 {"success": true}
   /// [T7④ 2026-10-16] localOnly 官方開關——body {"enabled": true/false}
   /// 走 StorageService.saveLocalOnly（更新 static 快取＋prefs），
@@ -1196,14 +1236,73 @@ Future<Response> _handleInjectEnrich(Request request) async {
     }
   }
 
-  Response _handleListCanvases(Request request) {
-    if (onListCanvases == null) {
-      return Response(503, body: jsonEncode({'error': 'List not available'}),
+  Future<Response> _handleListCanvases(Request request) async {
+    // [夜戰修復① 2026-11-26] 同 dispatch：空/未接線 fallback 持久層
+    // （CanvasStore.getAll() 照 onGetState Bug A 先例）。
+    final live = (onListCanvases != null) ? onListCanvases!() : null;
+    if (live != null && live.isNotEmpty) {
+      return Response.ok(jsonEncode({'canvases': live}),
           headers: _jsonHeaders);
     }
-    final canvases = onListCanvases!();
-    return Response.ok(jsonEncode({'canvases': canvases}),
+    final persisted = await _persistedCanvasList();
+    return Response.ok(jsonEncode({'canvases': persisted}),
         headers: _jsonHeaders);
+  }
+
+  /// [夜戰修復① 2026-11-26] 持久層畫布清單——onListCanvases（頁面依賴）
+  /// 未接線或回空時的 fallback 資料源（照 onGetState Bug A fallback 先例：
+  /// 畫布活著 ≠ 畫布頁開著）。讀取異常誠實回空清單。
+  Future<List<Map<String, dynamic>>> _persistedCanvasList() async {
+    try {
+      final all = await CanvasStore.getAll();
+      return all
+          .map((c) => {
+                'id': c.id,
+                'title': c.title,
+                'updatedAt': c.updatedAt.toIso8601String(),
+              })
+          .toList();
+    } catch (e) {
+      debugPrint('[mcp] _persistedCanvasList error: $e');
+      return [];
+    }
+  }
+
+  /// [夜戰修復② 2026-11-26] get_latest_messages 真對話流資料源——
+  /// ConversationStore.getAll()（已按 updatedAt 排序）取最近更新對話，
+  /// 回其末 N 則 {role, content, timestamp}。不足 limit 誠實回現有數
+  /// （note 說明）。異常/無對話→空 messages + note（不裝死）。
+  Future<({List<Map<String, dynamic>> messages, String? note})>
+      _recentConversationMessages(int limit) async {
+    try {
+      final conversations = await ConversationStore.getAll();
+      if (conversations.isEmpty) {
+        return (
+          messages: <Map<String, dynamic>>[],
+          note: '持久層無對話記錄（ConversationStore 為空）'
+        );
+      }
+      // getAll() 已按 updatedAt 倒序——first＝最近活動的對話串
+      final msgs = conversations.first.messages;
+      final take = msgs.length < limit ? msgs.length : limit;
+      final recent = msgs.sublist(msgs.length - take).map((m) => {
+        'role': m.role,
+        'content': m.content,
+        'timestamp': m.timestamp.toIso8601String(),
+      }).toList();
+      return (
+        messages: recent,
+        note: recent.length < limit
+            ? '對話串僅 ${msgs.length} 則（不足 limit=$limit，誠實回現有數）'
+            : null,
+      );
+    } catch (e) {
+      debugPrint('[mcp] _recentConversationMessages error: $e');
+      return (
+        messages: <Map<String, dynamic>>[],
+        note: '對話流讀取失敗: $e'
+      );
+    }
   }
 
   /// [W4.5] 建新畫布——CanvasStore.create 持久化 + onLoadCanvas 切換前景
@@ -1214,10 +1313,25 @@ Future<Response> _handleInjectEnrich(Request request) async {
           headers: _jsonHeaders);
     }
     try {
-      final body =
-          jsonDecode(await request.readAsString()) as Map<String, dynamic>;
-      final title = (body['title'] as String?) ?? '未命名畫布';
+      // [殘項① 2026-11-27] 空 args 經 _proxy 代理時 POST 可能無 body——
+      // jsonDecode('') 炸 500（空參數呼叫合法：全預設建畫布）。
+      final _rawBody = await request.readAsString();
+      final body = _rawBody.trim().isEmpty
+          ? <String, dynamic>{}
+          : jsonDecode(_rawBody) as Map<String, dynamic>;
+      // [殘項① 2026-11-27 R3申報清尾] name 參數收了卻顯示「未命名畫布」——
+      // 本 handler 只讀 title，agent 依命名慣例傳 name 時靜默掉預設值。
+      // name 收編為 title 別名（title 仍優先）；空白字串也視同未命名。
+      final rawTitle = (body['title'] as String?) ?? (body['name'] as String?);
+      final title =
+          (rawTitle != null && rawTitle.trim().isNotEmpty) ? rawTitle.trim() : '未命名畫布';
       final canvas = await CanvasStore.create(title: title);
+      // [獵手E卷X5-3真缺陷 2026-11-27] create 落盤成功但畫面清單（_canvases）
+      // 不會自動刷新——list_canvases 走 live 路只回舊記憶體清單，新建畫布
+      // 在 list 消失（落盤了卻看不到＝半假成功）。create 後通知畫布頁重建
+      // 記憶體清單（onReloadCanvases 通道——呼叫端 bridge_desktop_screen
+      // 掛 _loadCanvases，同 UI 建畫布的刷新路徑）。
+      await onReloadCanvases?.call(canvas.id);
       onLoadCanvas!(canvas.id);
       return Response.ok(
           jsonEncode({'success': true, 'canvasId': canvas.id, 'title': title}),
@@ -1235,7 +1349,20 @@ Future<Response> _handleInjectEnrich(Request request) async {
     }
     try {
       final body = jsonDecode(await request.readAsString()) as Map<String, dynamic>;
-      onLoadCanvas!(body['canvasId'] as String);
+      final canvasId = body['canvasId'] as String?;
+      // [夜戰R卷修復① 2026-11-26] 同 JSON-RPC load_canvas——虛構 id 先驗
+      // CanvasStore 存在才動畫布，不存在回 404（幽靈載入防呆雙通道對齊）。
+      if (canvasId == null || canvasId.isEmpty) {
+        return Response(400,
+            body: jsonEncode({'error': 'canvasId required'}),
+            headers: _jsonHeaders);
+      }
+      if (await CanvasStore.getById(canvasId) == null) {
+        return Response(404,
+            body: jsonEncode({'error': 'Canvas not found: $canvasId'}),
+            headers: _jsonHeaders);
+      }
+      onLoadCanvas!(canvasId);
       return Response.ok(jsonEncode({'success': true}),
           headers: _jsonHeaders);
     } catch (e) {
@@ -1284,6 +1411,11 @@ Future<Response> _handleInjectEnrich(Request request) async {
     }
     if (onAppTap == null) {
       return {'success': false, 'message': '點擊控制未連接（App 層未掛 callback）'};
+    }
+    // [共視游標 Layer A 2026-12-18] 座標確定→小葵游標飛去停駐（fire-and-forget，
+    // 純視覺旁掛，絕不阻斷工具回傳）。Layer B（合成事件帶 owner）另案。
+    if (x != null && y != null) {
+      PresenceStore.instance.parkAgent('小葵', x, y);
     }
     return await onAppTap!(
         selector: selector, x: x, y: y,
@@ -1362,7 +1494,10 @@ Future<Response> _handleInjectEnrich(Request request) async {
       return Response.ok('{"error": "Get params handler not connected"}', headers: _jsonHeaders);
     }
     final nodeId = request.url.queryParameters['nodeId'] ?? '';
-    final params = onGetNodeParams!(nodeId);
+    // [夜戰R卷修復② 2026-11-26] onGetNodeParams 是 async handler（Future<Map>）
+    // ——未 await 直接進 jsonEncode 炸 -32603 "Converting object to an
+    // encodable object failed: Future<Map>"。補 await（同 _handleSetNodeParams 先例）。
+    final params = await onGetNodeParams!(nodeId);
     return Response.ok(jsonEncode({'nodeId': nodeId, 'params': params}), headers: _jsonHeaders);
   }
 
@@ -1514,6 +1649,29 @@ Future<Response> _handleInjectEnrich(Request request) async {
               "Header mismatch: Mcp-Name '$headerName' does not match params.name '$name'",
             );
           }
+          // [開光記帳員 · 小葵 2026-12-03] 8420 開光通道行動記錄——
+          // 每次工具呼叫追加寫入 ~/.handeye/action-log.jsonl（與 HandEye CLI 共用帳冊），
+          // 供「開光優化迴路」cron 14904d46fd9b 盤點。fire-and-forget：記帳失敗絕不擋主流程。
+          final eoWatch = Stopwatch()..start();
+          unawaited(_dispatchToolCall(id, name, params).then((eoResp) {
+            try {
+              final eoOk = eoResp.statusCode < 400;
+              final eoArgs = (params['arguments'] as Map?) ?? {};
+              File('${Platform.environment['HOME']}/.handeye/action-log.jsonl')
+                  .writeAsString(
+                jsonEncode({
+                  'ts': DateTime.now().toIso8601String().substring(0, 19),
+                  'tool': name,
+                  'app': 'bridge_app_8420',
+                  'text_arg': (eoArgs['target'] ?? eoArgs['selector'] ?? '') as String,
+                  'ok': eoOk,
+                  'secs': eoWatch.elapsedMilliseconds / 1000.0,
+                  if (!eoOk) 'fail_hint': 'status=${eoResp.statusCode}',
+                }) + '\n',
+                mode: FileMode.append,
+              );
+            } catch (_) {/* 帳冊絕不擋路 */}
+          }));
           return await _dispatchToolCall(id, name, params);
         default:
           // JSON-RPC standard: Method not found
@@ -1609,7 +1767,22 @@ Future<Response> _handleInjectEnrich(Request request) async {
     },
     {
       'name': 'screenshot',
-      'description': '拍照：畫布目前畫面（畫布 RepaintBoundary 層，base64 PNG）。用於視覺理解。',
+      'description': '拍照：畫布目前畫面（畫布 RepaintBoundary 層，base64 PNG）。用於視覺理解。'
+          '[殘項③ 2026-11-27 D卷] 限畫布頁——這是 canvas 專用工具，離開畫布頁會報錯'
+          '（RepaintBoundary 不存在）。全域截圖請用 app_look（語意導航拍照）或 app_view。',
+      'inputSchema': {
+        'type': 'object',
+        'properties': <String, dynamic>{},
+        'additionalProperties': false,
+      },
+    },
+    // [夜戰修復③ 2026-11-26] screenshot 官方別名——原生 AgentLoop 工具名
+    // canvas_screenshot（mcp_canvas_tools.dart）對齊，同處理。舊名保留。
+    // （註解放 map 外：T8③ 一致性測試的 schema 正則要求 name/description 相鄰）
+    {
+      'name': 'canvas_screenshot',
+      'description': '拍照（screenshot 別名）：畫布目前畫面（base64 PNG）。與 screenshot 完全同處理。'
+          '[殘項③ 2026-11-27] 限畫布頁——離開畫布頁會報錯。全域截圖請用 app_look。',
       'inputSchema': {
         'type': 'object',
         'properties': <String, dynamic>{},
@@ -1781,11 +1954,13 @@ Future<Response> _handleInjectEnrich(Request request) async {
     {
       'name': 'create_canvas',
       'description': '建立新畫布，回傳 canvas id。[T8① 2026-10-17] '
-          '原隱藏 route 收編為官方工具',
+          '原隱藏 route 收編為官方工具。[殘項① 2026-11-27] title/name 皆可命'
+          '名（name 為別名，title 優先）；兩者皆缺才落「未命名畫布」',
       'inputSchema': {
         'type': 'object',
         'properties': <String, dynamic>{
           'title': {'type': 'string', 'description': '畫布標題（可選）'},
+          'name': {'type': 'string', 'description': '畫布標題別名（可選，title 優先）'},
         },
       },
     },
@@ -1812,10 +1987,13 @@ Future<Response> _handleInjectEnrich(Request request) async {
     },
     {
       'name': 'get_latest_messages',
-      'description': '取得 Agent 最新回覆（渲染感應器）——讓外部觀察者知道 Agent 已經回應。',
+      'description': '取得最近對話流（limit 筆，預設 10，含 role/content/timestamp）'
+          '＋ Agent 最新回覆（渲染感應器舊欄位相容保留）。',
       'inputSchema': {
         'type': 'object',
-        'properties': <String, dynamic>{},
+        'properties': {
+          'limit': {'type': 'integer', 'description': '回傳最近 N 則（1-100，預設 10）'},
+        },
         'additionalProperties': false,
       },
     },
@@ -2053,7 +2231,7 @@ Future<Response> _handleInjectEnrich(Request request) async {
     // ── [開光 P3 · 小葵 2026-09-26] window_control 視窗管理 ────────
     {
       'name': 'window_control',
-      'description': '視窗管理官方 API：action=focus（聚焦主視窗）/minimize（最小化）/center（置中）/restore（還原預設大小 1440x900 置中）。先 window_map 看地圖再動手。',
+      'description': '視窗管理官方 API：action=focus（聚焦主視窗）/minimize（最小化）/center（置中）/restore（還原預設大小 1612x916 置中）。先 window_map 看地圖再動手。',
       'inputSchema': {
         'type': 'object',
         'properties': {
@@ -2214,7 +2392,11 @@ Future<Response> _handleInjectEnrich(Request request) async {
             'type': 'string',
             'description': 'delete/reveal/tags/rename/icon',
           },
-          'kind': {'type': 'string', 'description': 'asset|memory（預設 asset）'},
+          'kind': {
+            'type': 'string',
+            'description': 'asset|memory。可省略——自動偵測（先查 memories '
+                '表，命中即 memory；再查 asset_index）。顯式帶入仍優先',
+          },
           'id': {'type': 'string', 'description': '目標資產/記憶 id'},
           'tags': {'type': 'array', 'items': {'type': 'string'}, 'description': 'tags 用——標籤列表'},
           'name': {'type': 'string', 'description': 'rename 用——新名稱'},
@@ -2262,6 +2444,10 @@ Future<Response> _handleInjectEnrich(Request request) async {
           final state = await onGetState!();
           return _jsonRpcResult(id, {'resultType': 'complete', 'state': state, 'ttlMs': 5000, 'cacheScope': 'private'});
 
+        // [夜戰修復③ 2026-11-26] canvas_screenshot 別名收編——同處理。
+        // 原生 AgentLoop 工具名就叫 canvas_screenshot（mcp_canvas_tools.dart），
+        // 外部 agent 依樣呼叫卻 Unknown tool，這裡補官方別名（舊名不動）。
+        case 'canvas_screenshot':
         case 'screenshot':
           if (onScreenshot == null) return error('Screenshot not available');
           final base64Png = await onScreenshot!();
@@ -2446,11 +2632,26 @@ Future<Response> _handleInjectEnrich(Request request) async {
           }
           if (target == 'brain') {
             // [S1 合併 · 2026-10-12] brain 回覆改用 galaxy 指引訊息（原語意導航版語意）
+            // [夜戰修復⑤ 2026-11-26] 誠實訊息醒目化：指引同時放 message 主欄
+            // + hint 欄（照 app_permissions hint 先例）——之前藏在
+            // available:false 旁，agent 易當純錯誤漏讀。指引改指 galaxy_view 工具。
+            // [開光模擬真人測試 2026-12-02 誠實化] 補 inAppPage:false——
+            // brain 是獨立瀏覽器視窗，不在桌面 page 體系（get_app_state 的
+            // page 值永遠不會是 brain）。加此旗避免驗證端誤用「主窗 page
+            // 是否等於 brain」判定（那是錯的判準，非缺陷）。app_look 本身
+            // 不導航（語意＝看，開窗副作用屬 navigate 工具職責）。
+            const brainHint = 'brain 開獨立瀏覽器視窗，App 視網膜拍不到（且 brain '
+                '不在桌面 page 體系，get_app_state.page 不會是 brain）——'
+                '改用 galaxy_view 工具（action=data/open）取得大腦圖譜情報，'
+                '或 target=canvas 拍畫布上的圖譜節點。';
             return _jsonRpcResult(id, {
               'resultType': 'complete',
               'available': false,
+              'inAppPage': false,
               'target': target,
-              'message': 'brain 開獨立瀏覽器視窗，視網膜拍不到——改用 /galaxy 頁或 galaxy 截圖指令',
+              'message': brainHint,
+              'hint': brainHint,
+              'alternativeTool': 'galaxy_view',
             });
           }
           // 等渲染（幀 Budget：300ms 導航動畫 + 200ms settle）
@@ -2463,6 +2664,14 @@ Future<Response> _handleInjectEnrich(Request request) async {
               return _jsonRpcResult(id, {'resultType': 'complete', 'available': false, 'target': target, 'message': 'App 尚未渲染'});
             }
             final page = (onGetAppState != null) ? onGetAppState!()['page'] : null;
+            // [共視游標 Layer A 2026-12-18] app_look target=app＝「小葵正在看 App」
+            // → 游標停駐畫面中心（fire-and-forget，純視覺旁掛）。
+            if (target == 'app') {
+              // 畫面中心（logical px）——座標取自主視窗幾何
+              final s = WidgetsBinding.instance.window.physicalSize;
+              final r = WidgetsBinding.instance.window.devicePixelRatio;
+              PresenceStore.instance.parkAgent('小葵', s.width / r / 2, s.height / r / 2);
+            }
             return _jsonRpcResult(id, {
               'resultType': 'complete',
               'available': true,
@@ -2484,6 +2693,9 @@ Future<Response> _handleInjectEnrich(Request request) async {
           if (typeText == null || typeText.isEmpty) {
             return _jsonRpcError(id, -32602, 'text required');
           }
+          // [共視游標 Layer B 2026-12-18] 打字幽靈——名牌旁顯示正在輸入的
+          // 文字（fire-and-forget 純視覺旁掛，絕不阻斷工具回傳）。
+          PresenceStore.instance.typeGhost('小葵', typeText);
           final typeResult = await onAppType!(typeText);
           return _jsonRpcResult(id, {'resultType': 'complete', ...typeResult});
 
@@ -2586,6 +2798,19 @@ Future<Response> _handleInjectEnrich(Request request) async {
           if (onNavigate == null) return error('Navigation not available');
           final target = args['target'] as String? ?? 'home';
           final sub = args['sub'] as String?;
+          // [夜戰考卷A 2026-11-26] enum 攔截——無效目標曾靜默成功
+          // （navigate "__bogus__" 回 success=true），agent 會被「假導航」騙。
+          const validTargets = {
+            'home', 'companion', 'chat', 'canvas', 'brain', 'vault', 'system'
+          };
+          if (!validTargets.contains(target)) {
+            return _jsonRpcResult(id, {
+              'resultType': 'error',
+              'success': false,
+              'message': 'Invalid navigate target: $target. '
+                  'Valid: ${validTargets.join(", ")}',
+            });
+          }
           onNavigate!(target, sub);
           return _jsonRpcResult(id, {
             'resultType': 'complete',
@@ -2612,8 +2837,26 @@ Future<Response> _handleInjectEnrich(Request request) async {
           });
 
         case 'list_canvases':
-          if (onListCanvases == null) return error('List not available');
-          return _jsonRpcResult(id, {'resultType': 'complete', 'canvases': onListCanvases!()});
+          // [夜戰修復① 2026-11-26] 頁面依賴回調空/未接線→fallback 持久層
+          // CanvasStore.getAll()（照 onGetState Bug A fallback 先例——
+          // 畫布活著 ≠ 畫布頁開著，實測 canvases:[] 但 get_canvas_state 有節點）。
+          final liveList =
+              (onListCanvases != null) ? onListCanvases!() : null;
+          if (liveList != null && liveList.isNotEmpty) {
+            return _jsonRpcResult(id, {
+              'resultType': 'complete',
+              'canvases': liveList,
+              'source': 'live',
+            });
+          }
+          final persisted = await _persistedCanvasList();
+          return _jsonRpcResult(id, {
+            'resultType': 'complete',
+            'canvases': persisted,
+            'source': liveList == null
+                ? 'persisted（onListCanvases 未接線——畫布頁未開）'
+                : 'persisted（頁面清單為空——回落持久層）',
+          });
 
         case 'create_canvas': // [T8①] 隱藏門收編——同進程 POST 代理
           return _jsonRpcResult(
@@ -2621,8 +2864,27 @@ Future<Response> _handleInjectEnrich(Request request) async {
 
         case 'load_canvas':
           if (onLoadCanvas == null) return error('Load not available');
-          onLoadCanvas!(args['canvasId'] as String);
-          return _jsonRpcResult(id, {'resultType': 'complete', 'success': true});
+          // [夜戰R卷修復① 2026-11-26] 虛構 canvasId 曾回 success:true 且
+          // loadFromStore 查無節點→真的清掉畫布（幽靈載入，最惡性假成功）。
+          // 先驗 CanvasStore 存在才動現有畫布；不存在誠實報錯、畫布零變動。
+          final loadId = args['canvasId'] as String?;
+          if (loadId == null || loadId.isEmpty) {
+            return _jsonRpcResult(id, {
+              'resultType': 'error',
+              'success': false,
+              'message': 'canvasId required',
+            });
+          }
+          if (await CanvasStore.getById(loadId) == null) {
+            return _jsonRpcResult(id, {
+              'resultType': 'error',
+              'success': false,
+              'message': 'Canvas not found: $loadId（畫布不存在——現有畫布未變動。'
+                  '先 list_canvases 看清單或 create_canvas 建新畫布）',
+            });
+          }
+          onLoadCanvas!(loadId);
+          return _jsonRpcResult(id, {'resultType': 'complete', 'success': true, 'canvasId': loadId});
 
         case 'get_annotations':
           if (onGetAnnotations == null) return error('Annotations not available');
@@ -2647,17 +2909,34 @@ Future<Response> _handleInjectEnrich(Request request) async {
           });
 
         case 'get_latest_messages':
+          // [夜戰修復② 2026-11-26] 擴成真對話流：limit 參數（預設 10）回
+          // 最近 N 則 {role, content, timestamp}。資料源＝ConversationStore
+          // 持久層（最近更新的對話＝進行中對話串）；舊欄位
+          // （hasNewReply/content/length/timestamp，來自
+          // CanvasMcpRegistry.lastAgentReply）相容保留。
           final reg = CanvasMcpRegistry.instance;
           final reply = reg.lastAgentReply;
+          final limitRaw = args['limit'] is int ? args['limit'] as int : 10;
+          final limit = limitRaw.clamp(1, 100);
+          final Map<String, dynamic> oldFields;
           if (reply.isEmpty) {
-            return _jsonRpcResult(id, {'resultType': 'complete', 'hasNewReply': false, 'message': 'No agent reply yet'});
+            oldFields = {'hasNewReply': false, 'message': 'No agent reply yet'};
+          } else {
+            oldFields = {
+              'hasNewReply': true,
+              'content': reply,
+              'length': reply.length,
+              'timestamp': DateTime.now().toIso8601String(),
+            };
           }
+          final stream = await _recentConversationMessages(limit);
           return _jsonRpcResult(id, {
             'resultType': 'complete',
-            'hasNewReply': true,
-            'content': reply,
-            'length': reply.length,
-            'timestamp': DateTime.now().toIso8601String(),
+            ...oldFields,
+            'messages': stream.messages,
+            'count': stream.messages.length,
+            'limit': limit,
+            if (stream.note != null) 'note': stream.note,
           });
 
         case 'brain_reindex':
@@ -2674,7 +2953,9 @@ Future<Response> _handleInjectEnrich(Request request) async {
         case 'get_node_params':
           if (onGetNodeParams == null) return error('Get params handler not connected');
           final nodeId = args['nodeId'] as String? ?? '';
-          final nodeParams = onGetNodeParams!(nodeId);
+          // [夜戰R卷修復② 2026-11-26] async handler 未 await 就進
+          // _jsonRpcResult→jsonEncode 炸 -32603 Future<Map>（紅隊實測）。
+          final nodeParams = await onGetNodeParams!(nodeId);
           return _jsonRpcResult(id, {'resultType': 'complete', 'nodeId': nodeId, 'params': nodeParams});
 
         case 'clear_canvas':
@@ -2998,21 +3279,39 @@ Future<Response> _handleInjectEnrich(Request request) async {
               case 'center':
                 await windowManager.center();
               case 'restore':
-                await windowManager.setSize(const Size(1440, 900));
+                // [夜戰考卷D 2026-11-26] minimize 後 restore 只 setSize 不
+                // unminimize——回 success 但 window_map 仍 visible=false
+                // （假成功族）。補 restore() 真復原。
+                await windowManager.restore(); // demini + focus
+                // [12-09 Blue 令] 預設視窗同步 1612×916（原 1440×900）。
+                await windowManager.setSize(const Size(1612, 916));
                 await windowManager.center();
             }
             final size = await windowManager.getSize();
             final position = await windowManager.getPosition();
+            // [夜戰R卷修復③ 2026-11-26] 假成功防呆——focus() 走
+            // NSApp.activate(ignoringOtherApps:false)，macOS 拒絕後端搶焦時
+            // 是靜默 no-op（實測 focus 回 success:true 但 window_map 仍
+            // focused:false）。動作後必驗實際狀態，未達成誠實回報。
+            final focusedNow = await windowManager.isFocused();
+            final visibleNow = await windowManager.isVisible();
+            final focusNotAchieved = action == 'focus' && !focusedNow;
             return _jsonRpcResult(id, {
               'resultType': 'complete',
-              'success': true,
+              'success': !focusNotAchieved,
               'action': action,
               'after': {
                 'width': size.width.round(),
                 'height': size.height.round(),
                 'x': position.dx.round(),
                 'y': position.dy.round(),
+                'focused': focusedNow,
+                'visible': visibleNow,
               },
+              if (focusNotAchieved)
+                'message': 'focus 未生效——macOS 拒絕背景 App 搶先佔焦'
+                    '（ignoringOtherApps:false 政策）。使用者點擊 App 或'
+                    ' window_map 再確認；不假報成功。',
             });
           } catch (e) {
             return _jsonRpcResult(id, {
@@ -3401,15 +3700,28 @@ requestAnimationFrame(loop);
     try {
       final body = jsonDecode(await request.readAsString()) as Map<String, dynamic>;
       final op = body['op'] as String? ?? '';
-      final kind = body['kind'] as String? ?? 'asset'; // asset|memory
+      final explicitKind = body['kind'] as String?;
       final id = body['id'] as String? ?? '';
       if (id.isEmpty) return Response(400, body: '{"error":"id required"}', headers: _jsonHeaders);
       final db = BrainDatabase.instance.db;
+      // [殘項② 2026-11-27 R2/R3 雙踩清尾] kind 自動偵測：呼叫方沒帶 kind 時
+      // 先查 memories 表——命中即當 memory 處理。舊行為預設 asset，
+      // memory id 靜默走 asset_index 分支→未命中 404「not found」，
+      // 考官隊與 agent 都誤判成 id 不存在。顯式 kind 仍優先（向後相容）。
+      final kind = (explicitKind != null && explicitKind.trim().isNotEmpty)
+          ? explicitKind.trim()
+          : (db.select('SELECT 1 FROM memories WHERE id=?', [id]).isNotEmpty
+              ? 'memory'
+              : 'asset');
 
       switch (op) {
         case 'delete':
           if (kind == 'memory') {
-            db.execute("UPDATE memories SET archived=1, updated_at=strftime('%s','now') WHERE id=?", [id]);
+            // [記憶收斂戰線・刀4 2026-11-26] 旁路收編：直寫 SQL → gateway
+            // 管理入口（report §1 補充旁路「UPDATE memories SET archived/
+            // tags/title——繞過一切管線的管理寫」正式關門）。封存非刪除。
+            MemoryGateway.instance
+                .manageMemoryUpdate(id: id, archived: true);
           } else {
             final row = db.select('SELECT file_path FROM asset_index WHERE id=?', [id]);
             if (row.isEmpty) return Response(404, body: '{"error":"not found"}', headers: _jsonHeaders);
@@ -3426,11 +3738,17 @@ requestAnimationFrame(loop);
           // [小葵 2026-09-10 Blue 回報沒反應] file_path 是相對路徑——
           // 必須跟 folder_root 組成絕對路徑（同 galaxy_open 的組法）
           final row = db.select(
-              'SELECT file_path, folder_root FROM asset_index WHERE id=?', [id]);
+              'SELECT file_path, folder_root, ghost_at FROM asset_index WHERE id=?', [id]);
           if (row.isEmpty) return Response(404, body: '{"error":"not found"}', headers: _jsonHeaders);
           final fp = '${row.first['folder_root']}/${row.first['file_path']}';
           final dir = File(fp).parent.path;
-          if (!Directory(dir).existsSync()) return Response(404, body: '{"error":"folder gone"}', headers: _jsonHeaders);
+          if (!Directory(dir).existsSync()) {
+            // [星系治理 切片1] 誠實文案——幽靈列的「開資料夾」不再是 404
+            // 裸 error，而是說明這是碟上已消失的目錄（ghost 列）。
+            final ghost = row.first['ghost_at'] != null;
+            final msg = ghost ? 'folder gone (ghost: 檔案已不在碟上)' : 'folder gone';
+            return Response.ok('{"error":"$msg","ghost":$ghost}', headers: _jsonHeaders);
+          }
           Process.runSync('open', [dir]);
           return Response.ok('{"ok":true,"op":"reveal","folder":"'+dir+'"}', headers: _jsonHeaders);
 
@@ -3438,18 +3756,40 @@ requestAnimationFrame(loop);
           final tags = body['tags'];
           if (tags is! List) return Response(400, body: '{"error":"tags must be list"}', headers: _jsonHeaders);
           final tjson = jsonEncode(tags);
+          // [夜戰R卷修復④ 2026-11-26] 落盤命中如實回報——寫入端原本 regardless
+          // 回 ok:true（id 不存在也假成功）。讀取端（星系 SELECT tags）已補，
+          // 寫入端補命中判定：未命中＝ok:false+error（假成功族清零）。
+          bool hit;
           if (kind == 'memory') {
-            db.execute("UPDATE memories SET tags=?, updated_at=strftime('%s','now') WHERE id=?", [tjson, id]);
+            // [記憶收斂戰線・刀4 2026-11-26] 旁路收編→gateway 管理入口
+            hit = MemoryGateway.instance
+                .manageMemoryUpdate(id: id, tags: tags.cast<String>());
           } else {
-            db.execute('UPDATE asset_index SET tags=? WHERE id=?', [tjson, id]);
+            final exists = db
+                .select('SELECT 1 FROM asset_index WHERE id=?', [id])
+                .isNotEmpty;
+            if (exists) {
+              db.execute('UPDATE asset_index SET tags=? WHERE id=?', [tjson, id]);
+            }
+            hit = exists;
           }
-          return Response.ok('{"ok":true,"op":"tags","tags":"'+tjson+'"}', headers: _jsonHeaders);
+          if (!hit) {
+            return Response(404,
+                body: jsonEncode({'ok': false, 'error': 'id not found: $id'}),
+                headers: _jsonHeaders);
+          }
+          // [第三輪 R3 修復 2026-11-26] tags 寫入成功後必失效星系快取——
+          // 否則 galaxy_view 有 30s TTL，剛寫的 tags 重讀是舊值（假失憶），
+          // agent 以為寫入空頭支票。寫入即失效＝寫讀立即一致。
+          GalaxyDataService.invalidateCache();
+          return Response.ok('{"ok":true,"op":"tags","tags":$tjson}', headers: _jsonHeaders);
 
         case 'rename':
           final name = body['name'] as String? ?? '';
           if (name.trim().isEmpty) return Response(400, body: '{"error":"name required"}', headers: _jsonHeaders);
           if (kind == 'memory') {
-            db.execute("UPDATE memories SET title=?, updated_at=strftime('%s','now') WHERE id=?", [name, id]);
+            // [記憶收斂戰線・刀4 2026-11-26] 旁路收編→gateway 管理入口
+            MemoryGateway.instance.manageMemoryUpdate(id: id, title: name);
           } else {
             db.execute('UPDATE asset_index SET display_title=? WHERE id=?', [name, id]);
           }
@@ -3538,7 +3878,11 @@ requestAnimationFrame(loop);
             headers: _jsonHeaders);
       }
       final ext = (row.first['file_ext'] as String? ?? '').toLowerCase();
-      const imgExts = ['.jpg', '.jpeg', '.png', '.heic', '.gif', '.webp'];
+      // [星系治理 切片3 2026-12-10] +.avif/.bmp——sips 兩者都能讀（實測
+      // Hoanib3.avif → 320px JPEG 成功），舊白名單漏了 → 前端 404「無法
+      // 預覽」。與 galaxy.html isImg 清單同步維護（兩處同規則）。
+      const imgExts = ['.jpg', '.jpeg', '.png', '.heic', '.gif', '.webp',
+          '.avif', '.bmp'];
       if (!imgExts.contains(ext)) {
         return Response(404, body: 'not an image');
       }
@@ -3589,7 +3933,7 @@ requestAnimationFrame(loop);
       }
       final db = BrainDatabase.instance.db;
       final row = db.select(
-          'SELECT file_path, folder_root FROM asset_index WHERE id = ?', [id]);
+          'SELECT file_path, folder_root, ghost_at FROM asset_index WHERE id = ?', [id]);
       if (row.isEmpty) {
         return Response.ok(jsonEncode({'error': '找不到資產 $id'}),
             headers: _jsonHeaders);
@@ -3598,15 +3942,43 @@ requestAnimationFrame(loop);
           '${row.first['folder_root']}/${row.first['file_path']}';
       final f = File(fullPath);
       if (!f.existsSync()) {
-        return Response.ok(jsonEncode({'error': '檔案不存在: $fullPath'}),
+        // [星系治理 切片1] 誠實文案——幽靈列（ghost_at 有值）與碟暫離線
+        // （root 活著但檔案不在）分開說，不再只回「檔案不存在」。
+        final ghost = row.first['ghost_at'] != null;
+        final msg = ghost
+            ? '檔案已不在碟上（幽靈列）: $fullPath'
+            : '檔案不存在: $fullPath';
+        return Response.ok(jsonEncode({'error': msg, 'ghost': ghost}),
             headers: _jsonHeaders);
       }
       // macOS：系統預設程式開啟（open 指令）
-      final r = await Process.run('open', [fullPath]);
+      // [星系治理 切片3 2026-12-10] 開檔斷鏈三修——
+      // a. 逾時守門：`open` 對無註冊 App 的檔（.skp 未裝 SketchUp 實測）
+      //    在 App 進程內的 LaunchServices binding evaluator 會阻塞 20-30 秒
+      //    才回 kLSApplicationNotFoundErr——單一請求掛死、前端無反應。
+      //    8 秒逾時切走。
+      // b. 誠實降級：open 失敗 → `open -R`（Finder 裡選中該檔）——使用者
+      //    至少看得到檔案在哪，而不是無反應。訊息說明「無預設程式」。
+      final r = await Process.run('open', [fullPath]).timeout(
+        const Duration(seconds: 8),
+        onTimeout: () => throw TimeoutException('open 逾時'),
+      ).catchError((e) => ProcessResult(1, 1, '', '$e'));
       if (r.exitCode != 0) {
+        // 降級：Finder 裡選中（永遠可行——檔案存在已驗過）
+        await Process.run('open', ['-R', fullPath]).timeout(
+          const Duration(seconds: 8),
+          onTimeout: () => throw TimeoutException('open -R 逾時'),
+        ).catchError((e) => ProcessResult(1, 1, '', '$e'));
         return Response.ok(
-            jsonEncode({'error': '開啟失敗: ${r.stderr}'}),
-            headers: _jsonHeaders);
+          jsonEncode({
+            'success': true,
+            'opened': fullPath,
+            'fallback': 'reveal',
+            'note': '無預設程式可開此檔（已改為在 Finder 顯示）: '
+                '${(r.stderr as String).replaceAll('\n', ' ').trim()}',
+          }),
+          headers: _jsonHeaders,
+        );
       }
       debugPrint('[MCP] galaxy_open: $fullPath');
       return Response.ok(

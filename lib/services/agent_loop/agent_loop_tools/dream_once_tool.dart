@@ -13,6 +13,12 @@ import 'package:flutter/foundation.dart';
 import '../../life_tree/life_tree_store.dart';
 import '../../memory_layer_service.dart'; // [T3] 分層寫入+BeliefGate
 import '../../belief_gate.dart'; // [T3] BeliefGateRejectedError
+import '../../routines/system_routine_store.dart'; // [A4 2026-12-09] 議程4
+import '../../brain_container/brain_database.dart'; // [A7 2026-12-10] 議程5 對話源
+import 'package:sqlite3/sqlite3.dart' show Database;
+import '../../life_tree/intention_fulfillment.dart'; // [A7 2026-12-10] 議程5 意圖兌現
+import '../../system/crash_guard.dart'; // [星系治理二期 刀二] SafeMode 進紅燈
+import '../../vector_db/ingest_circuit_breaker.dart'; // [星系治理二期 刀三] 熔斷/毒根進紅燈
 
 class DreamOnceTool extends AgentTool {
   @override
@@ -39,6 +45,29 @@ class DreamOnceTool extends AgentTool {
       final gauge = CompassSelfGauge.instance;
       final metrics = gauge.compute();
       final redFlags = metrics.redFlags();
+      // [星系治理二期 刀二/刀三 2026-12-10] 做夢議程補系統健康源：
+      // SafeMode 跳過自啟（brain_meta safe_mode_skip）與熔斷/毒根
+      // 掛牌直接進紅燈——跳過必留痕第三路（夢裡看見＝隔天能跟人講）。
+      try {
+        if (CrashGuard.instance.safeMode) {
+          redFlags.add('安全模式啟用中：背景索引與本地模型排程已暫停'
+              '（App 短時間內異常重啟的自動保護），待確認痊癒原因');
+        }
+        final cb = IngestCircuitBreaker.instance;
+        if (cb.hasOpenState) {
+          final roots = cb.openRoots;
+          final degraded = cb.degradedRoots;
+          final parts = <String>[];
+          if (roots.isNotEmpty) {
+            parts.add('${roots.length} 個根目錄熔斷（單輪新增量異常）');
+          }
+          if (degraded.isNotEmpty) {
+            parts.add('${degraded.length} 個根目錄毒根降級（掃描持續被中斷）');
+          }
+          redFlags.add('自動檔案巡邏非全域健康：${parts.join('、')}——'
+              '其他根目錄照常，隔離不連坐');
+        }
+      } catch (_) {/* 系統健康源失敗不擋夢 */}
       final regrets = LifeTreeStore.instance.unrevisitedBranches(limit: 5);
 
       // [Blue 2026-09-21 拍板「夢境收尾」] pending 傷口進議程：
@@ -58,7 +87,17 @@ class DreamOnceTool extends AgentTool {
           if (ok) healedCount.add('#${w.pitfallId}（${w.toolName}）');
           return ok;
         },
-        dreamers: const ['semiwasabi'],
+        dreamers: const ['companion'],
+        // [A4 修訂版 2026-12-09 議程 4] 招式體檢——store 全部招式入夢：
+        // shadow 對帳主機空檔自走，diverged 的進夢境報告。
+        // 呼叫端組裝制：這裡注真實數據（shadowCompare 不注＝
+        // dream_service 直接吃回放器純函數——乾跑零副作用）。
+        routinesForCheckup: await _routineCheckupSubjects(),
+        // [A7 2026-12-10 議程 5] 意圖兌現巡檢——最近對話入夢：
+        // 宣稱「接下來做 X」但無後續完成證據 → 巡檢結論卡（propose）；
+        // 全兌現＝靜默。對話源＝agent_memories L8/L9（腦庫現成真相源，
+        // tryDb 唯讀——不新開 DB 連接），判定走 IntentionFulfillment 純函數。
+        conversationLog: _conversationLog(),
       );
 
       // ── [小葵 2026-09-22 Blue 規格] LLM 深夢——向量選材＋敘事反思 ──
@@ -141,7 +180,7 @@ class DreamOnceTool extends AgentTool {
                   '題材 ${topics.length} 群（向量選材）',
                   'token ~${deep.tokensIn}（預算 ${DreamReflection.kTokenBudget}）',
                 ],
-                companionIds: const ['semiwasabi'],
+                companionIds: const ['companion'],
                 modelUsed: deep.modelUsed,
                 createdAt: DateTime.now(),
               ));
@@ -177,6 +216,67 @@ class DreamOnceTool extends AgentTool {
       return AgentToolResult.success(buf.toString());
     } catch (e) {
       return AgentToolResult.failure('做夢失敗: $e');
+    }
+  }
+
+  /// [A4 修訂版 2026-12-09 議程 4] 撈招式體檢源——store 全部招式。
+  /// 議程組裝制（比照紅燈/遺憾）：真實數據在這裡組，
+  /// shadowCompare 由 dream_service 直接吃回放器純函數。
+  Future<List<RoutineCheckupSubject>> _routineCheckupSubjects() async {
+    try {
+      final all = await SystemRoutineStore.instance.list();
+      return [
+        for (final r in all)
+          RoutineCheckupSubject(
+            routineId: r.id,
+            name: r.name,
+            events: r.events,
+          ),
+      ];
+    } catch (_) {
+      return const []; // fail-open：store 讀不到不擋夢
+    }
+  }
+
+  /// [A7 2026-12-10 議程 5] 撈對話源——agent_memories L8/L9 最近對話。
+  ///
+  /// L8 對話精華（含 hermes_conversation 匯入的 Blue/小葵交織全文）、
+  /// L9 原始匯入。tryDb 唯讀（未開→空表 fail-open，不擋夢）——
+  /// 腦庫現成單例連接，不新開 DB。created_at 文字時間戳解析失敗＝
+  /// 條目棄置（IntentionFulfillment 紀律⑤：時間未知無法判先後）。
+  static List<ConversationLogEntry> _conversationLog({int limit = 60}) {
+    final Database? db;
+    try {
+      db = BrainDatabase.instance.tryDb;
+    } catch (_) {
+      return const []; // fail-open：腦庫不可用＝議程 5 靜默跳過
+    }
+    if (db == null) return const [];
+    try {
+      final rows = db.select(
+        "SELECT id, content, created_at FROM agent_memories "
+        "WHERE layer IN ('L8', 'L9') AND is_archived = 0 "
+        "AND superseded_by IS NULL "
+        "ORDER BY created_at DESC LIMIT ?",
+        [limit],
+      );
+      final out = <ConversationLogEntry>[];
+      for (final r in rows) {
+        final content = (r['content'] as String?) ?? '';
+        if (content.trim().isEmpty) continue;
+        // created_at＝UTC ISO 文字（gateway writeNote datetime(?, 'unixepoch')）
+        final at = DateTime.tryParse(
+            ((r['created_at'] as String?) ?? '').replaceFirst(' ', 'T'));
+        if (at == null) continue; // 紀律⑤：時間未知→無法判先後→棄置
+        out.add(ConversationLogEntry(
+          id: (r['id'] as String?) ?? '',
+          content: content,
+          createdAt: at,
+        ));
+      }
+      return out;
+    } catch (_) {
+      return const []; // fail-open：讀炸不擋夢
     }
   }
 

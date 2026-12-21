@@ -25,6 +25,7 @@ import '../../sovereignty/data_path_gate.dart';
 import '../../sovereignty/data_path_interceptor.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../search/memory_search_facade.dart'; // [讀側收流 2026-11-26] R2 直呼退役——檢索統一入口
 import 'extraction_prompt.dart';
 import 'memory_guard.dart';
 import '../brain_container_service.dart';
@@ -208,8 +209,10 @@ class SmartMemoryExtractor {
       }
 
       // 向量去重：檢查是否已有相似記憶
+      // [讀側收流 2026-11-26] 改走檢索統一入口 MemorySearchFacade.retrieve()
+      // （R2 直呼退役——結果與直呼版一致：facade 直通同一 retrieveMemories）
       if (brain.isModelAvailable) {
-        final existing = await brain.retrieveMemories(
+        final existing = await MemorySearchFacade.instance.retrieve(
           query: fact.content,
           limit: 3,
         );

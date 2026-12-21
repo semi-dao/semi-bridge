@@ -33,6 +33,7 @@ import '../../storage_service.dart';
 import '../agent_provider_profile.dart';
 import '../agent_profile_store.dart';
 import '../agent_tool.dart';
+import '../eval/behavior_trace_hook.dart';
 import '../../sovereignty/data_path_gate.dart';
 import '../../sovereignty/data_path_interceptor.dart';
 
@@ -173,23 +174,38 @@ class DelegateSubagentTool extends AgentTool {
     // 判斷要使用哪個 provider
     // 不指定 → 用當前主大腦的 provider（走 ApiService.completeWithMessages）
     // 指定 → 用該 provider 的獨立 base URL + token
-    if (requestedProvider == null || requestedProvider.isEmpty) {
-      return _delegateWithCurrentProvider(goal: goal, context: context);
-    }
-
-    // 驗證 provider 是否支援
-    if (!_kSupportedProviders.contains(requestedProvider)) {
+    //
+    // [OPTIMIZE W1 刀7 2026-11-25] 跨 run 錄製——子任務「發起」「完成回報」
+    // 兩點進 BehaviorTrace（暫存，咽喉點 flush 掛樹）。只記動作不記值：
+    // 引數只記鍵名。fail-open：錄製器任何例外絕不影響委派。
+    if (requestedProvider != null &&
+        requestedProvider.isNotEmpty &&
+        !_kSupportedProviders.contains(requestedProvider)) {
+      // 參數驗證失敗＝尚未發起子任務，但有「意圖」：記一次 fail 回報，
+      // 讓 handoff 樹留痕（spawn 未發生）。
+      BehaviorTraceHook.instance.noteHandoffReturn(name, errored: true);
       return AgentToolResult.failure(
         '不支援的 provider「$requestedProvider」。'
         '支援的 provider：${_kSupportedProviders.join('、')}',
       );
     }
+    BehaviorTraceHook.instance
+        .noteHandoffSpawn(name, args.keys.where((k) => k != 'provider'));
 
-    return _delegateWithSpecifiedProvider(
-      goal: goal,
-      context: context,
-      provider: requestedProvider,
-    );
+    final AgentToolResult result;
+    if (requestedProvider == null || requestedProvider.isEmpty) {
+      result = await _delegateWithCurrentProvider(goal: goal, context: context);
+    } else {
+      result = await _delegateWithSpecifiedProvider(
+        goal: goal,
+        context: context,
+        provider: requestedProvider,
+      );
+    }
+    // 子任務「完成回報」——outcome 只記 ok/fail（errored 布爾）
+    BehaviorTraceHook.instance
+        .noteHandoffReturn(name, errored: !result.success);
+    return result;
   }
 
   /// 用當前主大腦的 provider 呼叫子代理

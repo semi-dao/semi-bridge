@@ -24,6 +24,7 @@ import 'package:bridge_app/services/canvas_state_store.dart';
 import 'package:bridge_app/services/digital_asset_registry_store.dart';
 import 'package:bridge_app/services/entity_relation_store.dart';
 import 'package:bridge_app/services/memory_store.dart';
+import 'package:bridge_app/services/search/memory_search_facade.dart'; // [刀4 R4 收編]
 import 'package:bridge_app/services/project_door_store.dart';
 import 'package:flutter/foundation.dart';
 
@@ -307,7 +308,11 @@ class EntityGraphService {
 
     // 搜 Memory
     if (typeFilter.contains(EntityType.memory)) {
-      final memories = await MemoryStore.search(q);
+      // [記憶收斂戰線・刀4 2026-11-26] R4 收編：MemoryStore.search 直呼
+      // → unified facade（superseded/expires 欄級過濾 R5 已有＝順便升級；
+      // prefs 幽靈副本降 last-resort，不再是召回源）
+      final memories =
+          await MemorySearchFacade.instance.searchMemories(q);
       for (final memory in memories) {
         results.add(await _wrapMemoryAsync(memory));
       }
@@ -349,7 +354,9 @@ class EntityGraphService {
     // Memory
     if (typeFilter.contains(EntityType.memory)) {
       try {
-        final memories = await MemoryStore.search(tagLower);
+        // [刀4 R4 收編] 直呼→facade（同上 searchEntities 路）
+        final memories =
+            await MemorySearchFacade.instance.searchMemories(tagLower);
         for (final memory in memories) {
           if (memory.tags.any((t) => t.toLowerCase().contains(tagLower))) {
             results.add(await _wrapMemoryAsync(memory));

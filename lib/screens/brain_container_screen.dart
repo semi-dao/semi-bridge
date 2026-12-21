@@ -10,6 +10,8 @@
 import 'package:flutter/material.dart';
 import '../../models/brain_container/brain_room.dart';
 import '../../services/brain_container/brain_container_service.dart';
+import '../../services/search/memory_search_facade.dart'; // [讀側收流 2026-11-26] R2 直呼退役——檢索統一入口
+import '../../services/brain_container/growth/room_growth_updater.dart'; // [乙2] SubdivisionEventStats
 import '../../theme/app_theme.dart';
 import '../theme/bridge_design_system.dart';
 import '../theme/tier.dart';
@@ -25,6 +27,9 @@ class BrainContainerScreen extends StatefulWidget {
 
 class _BrainContainerScreenState extends State<BrainContainerScreen> {
   Map<BrainRoom, int> _roomStats = {};
+  // [總體檢第三波 乙2 2026-11-25] subdivision_events 累計統計接到展示端
+  // （房間卡片顯示「N 次分化」）。key=房間名原始字串。
+  Map<String, SubdivisionEventStats> _subdivStats = {};
   bool _isLoading = true;
   bool _modelAvailable = false;
 
@@ -44,10 +49,13 @@ class _BrainContainerScreenState extends State<BrainContainerScreen> {
       }
     }
     final stats = await svc.getRoomStats();
+    // [乙2] subdivision_events 累計統計（房間卡片「N 次分化」徽章）
+    final subdivStats = await svc.getSubdivisionEventStats();
     final modelOk = svc.isModelAvailable;
     if (mounted) {
       setState(() {
         _roomStats = stats;
+        _subdivStats = subdivStats;
         _modelAvailable = modelOk;
         _isLoading = false;
       });
@@ -184,6 +192,8 @@ class _BrainContainerScreenState extends State<BrainContainerScreen> {
 
   Widget _buildRoomCard(BrainRoom room) {
     final count = _roomStats[room] ?? 0;
+    // [乙2] subdivision_events 累計（房間分化歷史軌跡的展示端）
+    final subdiv = _subdivStats[room.name];
     // 燈號：根據記憶數量決定活躍度
     final isActive = count > 0;
     final isHot = count > 10;
@@ -252,7 +262,9 @@ class _BrainContainerScreenState extends State<BrainContainerScreen> {
                         color: BridgeDSColors.of(context).textPrimary,),
                     ),
                     Text(
-                      '$count 條記憶',
+                      subdiv != null && subdiv.hasEvents
+                          ? '$count 條記憶 · 分化 ${subdiv.eventCount} 次'
+                          : '$count 條記憶',
                       style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: BridgeDSColors.of(context).textMuted,),
                     ),
                   ],
@@ -364,17 +376,10 @@ class _RoomMemoryListScreenState extends State<_RoomMemoryListScreen> {
   Future<List<_MemoryRow>> _fetchMemoriesFromDB(BrainRoom room) async {
     // 透過 BrainContainerService 的內部 DB 查詢
     // 這裡需要直接存取 BrainDatabase
-    final svc = BrainContainerService.instance;
-    // 使用 getAllMemoryContents 的模式，但加 room filter
-    // 因為 BrainContainerService 沒有公開 room-specific 查詢，
-    // 我們用 retrieveMemories 做語意搜尋，或直接用 SQL
-    //
-    // 暫時方案：用 retrieveMemories(query: room.displayName) 做近似搜尋
-    // 但這需要模型可用。fallback: 直接查 DB。
-    //
-    // 更好的方案：在 BrainContainerService 加 getMemoriesByRoom()
-    // 但為了不增加更多修改，這裡先用 retrieveMemories
-    final results = await svc.retrieveMemories(
+    // [讀側收流 2026-11-26] 改走檢索統一入口 MemorySearchFacade.retrieve()
+    // （R2 直呼退役——結果與直呼版一致：facade 直通同一 retrieveMemories
+    //  實作）。上方 getAllMemoryContents 註解鏈保留作歷史線索。
+    final results = await MemorySearchFacade.instance.retrieve(
       query: room.displayName,
       roomFilter: room,
       limit: 50,
@@ -542,8 +547,9 @@ class _MemorySearchDialogState extends State<_MemorySearchDialog> {
 
     setState(() => _loading = true);
 
-    final svc = BrainContainerService.instance;
-    final results = await svc.retrieveMemories(query: query, limit: 20);
+    // [讀側收流 2026-11-26] 改走檢索統一入口（R2 直呼退役）
+    final results =
+        await MemorySearchFacade.instance.retrieve(query: query, limit: 20);
 
     if (mounted) {
       setState(() {

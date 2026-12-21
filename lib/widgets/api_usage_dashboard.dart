@@ -3,6 +3,7 @@
 // 支援多 provider 分項顯示
 
 import 'dart:async';
+import 'dart:io' show Process;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/api_usage_tracker.dart';
@@ -89,14 +90,38 @@ class _ApiUsageDashboardState extends State<ApiUsageDashboard> {
   }
 
   void _togglePanel() {
-    if (_expanded) {
-      _removeOverlay();
-      setState(() => _expanded = false);
-    } else {
-      _overlayEntry = OverlayEntry(builder: (_) => _buildFloatingPanel());
-      Overlay.of(context).insert(_overlayEntry!);
-      setState(() => _expanded = true);
+    // [GaugePod 收編 Blue 令 2026-12-05] 「API」按鈕改開儀表板獨立窗
+    // （GaugePod 玻璃水晶球三球，:8799）——取代原本 App 內下拉彈窗。
+    // 視窗跟星系窗同款「獨立 NSWindow＋WKWebView」架構（Swift 端
+    // openGaugeWindow）。收集器 = launchd bridge_app.gauge-pod
+    // （:8799 每 20 秒一採）；原 -ui 懸浮艙已由 launchd 卸下歸 App。
+    // 收集器沒活（窗開起來會空白）→ fallback 走原本的輕量彈窗不空轉。
+    _openGaugeWindow();
+  }
+
+  Future<void> _openGaugeWindow() async {
+    try {
+      // 收集器健檢：:8799 沒應 → 不開空白窗，走舊彈窗 fallback
+      final probe = await Process.run(
+        'curl', ['-s', '-m', '2', 'http://127.0.0.1:8799/metrics.json']);
+      if (probe.exitCode != 0 || !(probe.stdout as String).contains('"ts"')) {
+        _openLegacyPanel();
+        return;
+      }
+      const channel = MethodChannel('bridge.desktop_shell.macos.v1');
+      await channel.invokeMethod('openGaugeWindow',
+          {'url': 'http://127.0.0.1:8799/index.html'});
+    } catch (e) {
+      debugPrint('[GaugePod] 開儀表板窗失敗，fallback 彈窗: $e');
+      _openLegacyPanel();
     }
+  }
+
+  /// 舊 App 內下拉彈窗（收集器不在時的 fallback）
+  void _openLegacyPanel() {
+    _overlayEntry = OverlayEntry(builder: (_) => _buildFloatingPanel());
+    Overlay.of(context).insert(_overlayEntry!);
+    setState(() => _expanded = true);
   }
 
   int get _totalTokens => ApiUsageTracker.instance.todayTotalTokens;
@@ -124,21 +149,36 @@ class _ApiUsageDashboardState extends State<ApiUsageDashboard> {
           onTap: _togglePanel,
           child: AnimatedContainer(
             duration: BridgeDS.durationFast,
-            curve: BridgeDS.transitionSpring,
+            // [Blue 12-12 三刷令] 與 BridgeChip 同步：decoration 用 easeOut
+            // 防彈簧回彈眨眼（亮框關掉又開啟）。
+            curve: Curves.easeOut,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
+              // [Blue 12-12 三抓包] API 按鈕沒掛深玻璃——補齊頂欄同款：
+              // 深玻璃底色＋hover 紫框＋外圈暈（恆定 1px 內框零抖動）。
               color: _expanded
                   ? accentColor.withValues(alpha: 0.15)
                   : (_hovering
-                      ? ds.surfaceGlassHover
-                      : ds.surfaceGlass),
+                      ? ds.surfaceGlassDeepHover
+                      : ds.surfaceGlassDeep),
               borderRadius: BorderRadius.circular(BridgeDS.roundPill),
               border: Border.all(
                 color: _expanded
                     ? accentColor.withValues(alpha: 0.4)
-                    : (_hovering ? ds.borderSubtle : Colors.transparent),
+                    : (_hovering
+                        ? ds.accentPurple
+                        : ds.accentPurple.withValues(alpha: 0.3)),
                 width: 1,
               ),
+              boxShadow: _hovering && !_expanded
+                  ? [
+                      BoxShadow(
+                        color: ds.accentPurple.withValues(alpha: 0.55),
+                        blurRadius: 0,
+                        spreadRadius: 1,
+                      ),
+                    ]
+                  : null,
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -371,26 +411,30 @@ class _ApiUsageDashboardState extends State<ApiUsageDashboard> {
             'K tokens',
             style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: ds.textMuted),
           ),
-          const Spacer(),
-          // [教練 Agent 2026-07-29] 套用成功短暫顯示「✓ 已套用」回饋（1.2s 後復原）
-          if (_thresholdJustApplied)
-            Padding(
-              padding: const EdgeInsets.only(right: 4),
-              child: Text(
-                '✓ 已套用',
-                style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: ds.accentGreen),
+          const SizedBox(width: 6),
+          // [Blue 抓包 2026-11-30] 尾端（✓已套用＋按鈕）改彈性包裹——
+          // 長內容自動換行不 overflow（舊 Spacer() 硬排會爆黃黑條）。
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 4,
+            children: [
+              if (_thresholdJustApplied)
+                Text(
+                  '✓ 已套用',
+                  style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: ds.accentGreen),
+                ),
+              TextButton(
+                onPressed: () => _applyThreshold(_thresholdController.text),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 28),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                ),
+                child: Text(
+                  '套用',
+                  style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: ds.accentBlue),
+                ),
               ),
-            ),
-          TextButton(
-            onPressed: () => _applyThreshold(_thresholdController.text),
-            style: TextButton.styleFrom(
-              minimumSize: const Size(0, 28),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            ),
-            child: Text(
-              '套用',
-              style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: ds.accentBlue),
-            ),
+            ],
           ),
         ],
       ),
@@ -451,12 +495,14 @@ class _ApiUsageDashboardState extends State<ApiUsageDashboard> {
             ),
             const SizedBox(height: 4),
             // 明細
-            Row(
+            // [Blue 抓包 2026-11-30] 版面依內容自動拓寬/換行——彈性包裹取代硬排
+            // （舊：固定三塊硬塞一 Row，數字大就 RenderFlex overflow 26px 黃黑條）。
+            Wrap(
+              spacing: 8,
+              runSpacing: 2,
               children: [
                 _miniStat('${p.requestCount} 次', ds),
-                const SizedBox(width: 8),
                 _miniStat('↓ ${_formatTokens(p.inputTokens)}', ds),
-                const SizedBox(width: 8),
                 _miniStat('↑ ${_formatTokens(p.outputTokens)}', ds),
               ],
             ),

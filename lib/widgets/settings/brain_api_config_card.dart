@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 import '../../services/storage_service.dart';
 import '../../services/api_service.dart';
 import '../../services/billing_modes.dart';
+import '../../services/system_auth_service.dart';
 import '../../theme/bridge_design_system.dart';
 import '../../theme/tier.dart';
 import '../../theme/tier_style.dart';
@@ -41,6 +42,28 @@ class _BrainApiConfigCardState extends State<BrainApiConfigCard> {
   bool _saveJustSucceeded = false;
   String? _selectedApiModel;
   String _selectedBillingMode = 'payg';
+  // [Blue 令 2026-11-29] 完成設定鎖——持久化狀態（prefs），切頁不飄移。
+  bool _configLocked = false;
+  // [Blue 令 2026-11-29] 鑰匙有效性（入庫真相，非輸入框現值）——
+  // 本卡設的是切換模型方式的預設值，鑰匙在「我的金鑰」入庫一次即可；
+  // 鎖定後不顯示鑰匙內容，只顯示這盏「有效/無效」燈。
+  bool _keyValid = false;
+  bool get _isLocalRuntime => _apiProvider == 'local' || _apiProvider == 'ollama';
+
+  /// [Blue 令 2026-11-29] 「預設的切換模型方式」的當前落點——跟引擎同一條
+  /// 真相鏈（api_service L131 同款）：getProvider() 非 default 直接用；
+  /// 'default' 模式吃角色映射（chat 角色），再不行 detectAvailableProvider。
+  /// 之前卡片直接 getProvider() ?? 'kimi'——'default' 被當 'kimi' 顯示，
+  /// 用戶在「glm」鎖了鑰匙、卡片重進卻亮 kimi 家的欄位＝燈號飄移真兇。
+  Future<String> _resolveCurrentProvider() async {
+    final stored = await StorageService.getProvider();
+    if (stored != null && stored.isNotEmpty && stored != 'default') {
+      return stored;
+    }
+    final role = await StorageService.getRoleProvider('chat');
+    if (role != null && role.isNotEmpty) return role;
+    return (await StorageService.detectAvailableProvider()) ?? 'kimi';
+  }
 
   // Per-provider state
   final Map<String, bool> _providerSaved = {};
@@ -97,14 +120,30 @@ class _BrainApiConfigCardState extends State<BrainApiConfigCard> {
     'ollama', // [教練 Agent 2026-08-21] Ollama——全本地主權（DGX Spark 計畫）
   ];
 
+  // [Blue 令 2026-11-29] 髒污監聽——「已儲存」綠章不可按，但欄位一改
+  // 必須退位讓儲存鈕回歸（否則改了內容再也存不進去）。
+  // _suspendDirtyGuard：程式性填欄（載入/切家）不誤標髒。
+  bool _suspendDirtyGuard = true;
+  late final VoidCallback _onFieldDirty;
+
   @override
   void initState() {
     super.initState();
+    _onFieldDirty = () {
+      if (_suspendDirtyGuard || !mounted) return;
+      if (_providerSaved[_apiProvider] == true) {
+        setState(() => _providerSaved[_apiProvider] = false);
+      }
+    };
+    _apiUrlController.addListener(_onFieldDirty);
+    _apiTokenController.addListener(_onFieldDirty);
     _loadApiConfig();
   }
 
   @override
   void dispose() {
+    _apiUrlController.removeListener(_onFieldDirty);
+    _apiTokenController.removeListener(_onFieldDirty);
     _apiUrlController.dispose();
     _apiTokenController.dispose();
     super.dispose();
@@ -215,18 +254,30 @@ class _BrainApiConfigCardState extends State<BrainApiConfigCard> {
     String? token;
     try {
       url = await StorageService.getGatewayUrl();
-      provider = await StorageService.getProvider() ?? 'kimi';
+      provider = await _resolveCurrentProvider();
       token = await StorageService.getToken(provider: provider);
       debugPrint('[BrainApiConfigCard] 載入成功: provider=$provider, url=$url, token=${token != null ? "${token.length} chars" : "null"}');
     } catch (e) {
       debugPrint('[BrainApiConfigCard] 載入 API 設定失敗: $e');
     }
     final nonNullProvider = provider ?? 'kimi';
+    // [Blue 令 2026-11-29] 完成設定鎖現值載入（切頁回来不飄移）
+    bool lockedNow = false;
+    try {
+      final lockMap = await StorageService.getConfigLockedMap();
+      lockedNow = lockMap[nonNullProvider] == true;
+    } catch (_) {}
     if (mounted) {
       setState(() {
         _apiUrlController.text = url ?? _defaultApiUrl(nonNullProvider);
         _apiProvider = nonNullProvider;
         _apiTokenController.text = token ?? '';
+        _configLocked = lockedNow;
+        // [Blue 令 2026-11-29] 鑰匙有效性＝入庫真相（該家鑰匙在不在），
+        // 與輸入框現值無關——鎖後不顯示鑰匙只顯這盏燈。
+        _keyValid = nonNullProvider == 'local' ||
+            nonNullProvider == 'ollama' ||
+            (token != null && token.trim().isNotEmpty);
         // 已儲存的 provider 標記為已鎖定
         if (token != null && token.isNotEmpty) {
           _providerSaved[nonNullProvider] = true;
@@ -238,6 +289,8 @@ class _BrainApiConfigCardState extends State<BrainApiConfigCard> {
     await _scanAllProviderLockStatus();
     // 載入計費模式
     await _loadBillingMode(_apiProvider);
+    // [Blue 令 2026-11-29] 載入鏈全部填欄結束——開始監聽使用者真實改動
+    _suspendDirtyGuard = false;
   }
 
   /// 掃描所有 provider，有 token 的標記為已鎖定
@@ -327,11 +380,25 @@ class _BrainApiConfigCardState extends State<BrainApiConfigCard> {
     }
     // 直接切換，不暫停 listener
     if (mounted) {
+      // [Blue 令 2026-11-29] 同步該 provider 的完成鎖狀態（持久化真相）
+      bool lockedNow = false;
+      try {
+        final lockMap = await StorageService.getConfigLockedMap();
+        lockedNow = lockMap[provider] == true;
+      } catch (_) {}
+      if (!mounted) return;
+      // 程式性填欄（切家）不觸發髒污誤標
+      _suspendDirtyGuard = true;
       setState(() {
         _apiProvider = provider;
         _apiUrlController.text = _defaultApiUrl(provider);
         _apiTokenController.text = nextToken ?? '';
         _selectedApiModel = storedModel;
+        _configLocked = lockedNow;
+        // [Blue 令 2026-11-29] 切家也同步鑰匙有效性（入庫真相）
+        _keyValid = provider == 'local' ||
+            provider == 'ollama' ||
+            (nextToken != null && nextToken.trim().isNotEmpty);
         // 切到已有 token 的 provider → 保持鎖定
         // 沒有 token 的 provider → 清除狀態，讓用戶可以測試+儲存
         if (nextToken != null && nextToken.isNotEmpty) {
@@ -347,10 +414,15 @@ class _BrainApiConfigCardState extends State<BrainApiConfigCard> {
     }
     // 載入 billing mode
     await _loadBillingMode(provider);
+    // [Blue 令 2026-11-29] 切家填欄鏈結束（billing mode 也會改 URL 欄）——放行監聽
+    _suspendDirtyGuard = false;
   }
 
   /// 儲存 API 設定
   Future<void> _saveApiConfig() async {
+    // [A6 咽喉①] 金鑰庫寫入咽喉——落盤前先過系統認證閘（Touch ID/密碼）。
+    // 未認證＝不執行＋誠實紅字（不落任何 token）。
+    if (!await _gateSystemAuth('儲存 API 金鑰')) return;
     // [教練 Agent 2026-08-21] 本地 runtime 家族（local/ollama）token 可留空——
     // 全本地部署不需要金鑰，URL 即一切。DGX Spark 主權方案。
     final isLocalRuntime =
@@ -486,10 +558,89 @@ class _BrainApiConfigCardState extends State<BrainApiConfigCard> {
     }
   }
 
+  /// [Blue 令 2026-11-29] 完成設定——本卡設的是「預設的切換模型方式」，
+  /// 鑰匙在「我的金鑰」掃描入庫即完成輸入，這裡**不需要再打一號鑰匙**。
+  /// 一鍵持久化（provider＋URL）＋上鎖；鎖後鑰匙不再顯示，只顯示有效/無效。
+  /// 換模型選型、換品牌型號都吃同一支已入庫的鑰匙（tokens 經 golden_keys
+  /// /prefs 按 provider 落盤，型號不影響鑰匙歸屬）。
+  Future<void> _finishConfig() async {
+    // [A6 咽喉①] 完成設定＝金鑰庫鎖定咽喉——上鎖前先過系統認證閘。
+    // 未認證＝不執行（不上鎖、不落 provider/URL）。
+    if (!await _gateSystemAuth('完成主腦 API 設定')) return;
+    setState(() => _apiSaving = true);
+    try {
+      await StorageService.saveProvider(_apiProvider);
+      await StorageService.saveGatewayUrl(_apiUrlController.text.trim());
+      // 寫後讀驗證（落地刀鐵則：不信回執信回讀）——
+      // 鑰匙有效性＝「該 provider 有無入庫鑰匙」，純 prefs 讀取零網路。
+      // ⚠️ 禁在此走 hasAnyCloudToken/ProviderRegistry 探測——那會打網路
+      // （每個 provider 一輪 models 探測），讓完成設定卡在「處理中」數分鐘，
+      // 期間鈕 disabled（onPressed=null）＝使用者再按全部空轉。
+      // 真「有效性」终审歸「測試連線」鈕（使用者主動按才有網路等待預期）。
+      final verifyProvider = await StorageService.getProvider();
+      final keyValid = _isLocalRuntime ||
+          (await StorageService.getToken(provider: _apiProvider))
+                  ?.trim()
+                  .isNotEmpty ==
+              true;
+      if (verifyProvider != _apiProvider || !keyValid) {
+        throw Exception(
+            '寫後驗證失敗：provider=$verifyProvider, 鑰匙=${keyValid ? '有效' : '無效'}');
+      }
+      await StorageService.setConfigLocked(_apiProvider, true);
+      if (mounted) {
+        setState(() {
+          _apiSaving = false;
+          _configLocked = true;
+          _keyValid = keyValid;
+          _providerSaved[_apiProvider] = true;
+          _providerTestError.remove(_apiProvider);
+          _saveJustSucceeded = true;
+        });
+        Future.delayed(const Duration(milliseconds: 1500), () {
+          if (mounted) setState(() => _saveJustSucceeded = false);
+        });
+      }
+      debugPrint('[BrainApiConfigCard] ✅ 完成設定：$_apiProvider 已鎖定（鑰匙不顯示，只顯有效性）');
+    } catch (e) {
+      debugPrint('[BrainApiConfigCard] ❌ 完成設定失敗: $e');
+      if (mounted) {
+        setState(() {
+          _apiSaving = false;
+          _providerTestError[_apiProvider] = '完成設定失敗：$e';
+        });
+      }
+    }
+  }
+
+  /// [A6 咽喉①] 系統認證閘——金鑰庫讀寫前現證（Touch ID/登入密碼，委託 OS）。
+  /// 回 true＝放行；false＝擋下＋誠實紅字（掛在卡面錯誤區）。
+  Future<bool> _gateSystemAuth(String reasonLabel) async {
+    final r = await SystemAuthService.instance.authenticate(reason: reasonLabel);
+    if (r != SystemAuthResult.authenticated) {
+      if (mounted) {
+        setState(() {
+          _providerTestError[_apiProvider] = '系統認證未完成——這次沒有執行。';
+        });
+      }
+      return false;
+    }
+    return true;
+  }
+
+  /// 解除完成鎖（token 不動，只解「確定」狀態）
+  Future<void> _unlockConfig() async {
+    await StorageService.setConfigLocked(_apiProvider, false);
+    if (mounted) setState(() => _configLocked = false);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final hasConfig = _apiUrlController.text.trim().isNotEmpty &&
-        _apiTokenController.text.trim().isNotEmpty;
+    // [Blue 令 2026-11-29] 燈號真相源改寫——之前看「輸入框現有字」，
+    // 切頁重進時 token 欄載入順序/時序一抖就飄回黃燈（假未設定）。
+    // 現在燈看持久化真相：token 已落盤（_apiSaved＝golden_keys 掃描）
+    // 或按過「完成設定」鎖（_configLocked＝prefs）。輸入框文字不參與判決。
+    final hasConfig = _apiSaved || _configLocked;
 
     return BridgeCard(
       child: Column(
@@ -503,11 +654,15 @@ class _BrainApiConfigCardState extends State<BrainApiConfigCard> {
               SelectableText('主腦 API 設定',
                   style: TierStyle.of(context, Tier.cardHeroTitle).toTextStyle()),
               Spacer(),
+              // [Blue 令 2026-11-29] 燈語意升級——鎖定後只講「鑰匙有效/無效」
+              // （入庫真相），不再重覆講「已設定」；未鎖定態維持設定進度提示。
               BridgeStatusTag(
-                label: hasConfig ? '已設定' : '未設定',
-                type: hasConfig
-                    ? BridgeTagType.success
-                    : BridgeTagType.warn,
+                label: _configLocked
+                    ? (_keyValid ? '鑰匙有效' : '鑰匙無效')
+                    : (hasConfig ? '已設定' : '未設定'),
+                type: _configLocked
+                    ? (_keyValid ? BridgeTagType.success : BridgeTagType.error)
+                    : (hasConfig ? BridgeTagType.success : BridgeTagType.warn),
               ),
             ],
           ),
@@ -614,6 +769,34 @@ class _BrainApiConfigCardState extends State<BrainApiConfigCard> {
           ),
           SizedBox(height: BridgeDS.spaceMD),
 
+          // [Blue 令 2026-11-29] 鑰匙鎖定後**不再顯示輸入欄**（免誤觸）——
+          // 本卡設的是切換模型方式的預設值，鑰匙在「我的金鑰」入庫一次即可，
+          // 換模型/換型號都吃同一支。這裡只顯示鑰匙有效/無效。
+          if (_configLocked)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                children: [
+                  Icon(
+                    _keyValid ? Icons.vpn_key : Icons.vpn_key_off,
+                    color: _keyValid
+                        ? BridgeDSColors.of(context).accentGreen
+                        : BridgeDSColors.of(context).accentRed,
+                    size: 16,
+                  ),
+                  SizedBox(width: 8),
+                  SelectableText(
+                    _keyValid ? '鑰匙已入庫 · 有效' : '鑰匙無效 — 請到「我的金鑰」重新入庫',
+                    style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(
+                      color: _keyValid
+                          ? BridgeDSColors.of(context).accentGreen
+                          : BridgeDSColors.of(context).accentRed,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
           // API Token 輸入欄
           TextField(
             controller: _apiTokenController,
@@ -730,26 +913,43 @@ class _BrainApiConfigCardState extends State<BrainApiConfigCard> {
           if (_apiSaved) ...[
             Row(
               children: [
-                Icon(Icons.lock, color: BridgeDSColors.of(context).accentGreen, size: 16),
+                Icon(_configLocked ? Icons.lock : Icons.check_circle,
+                    color: BridgeDSColors.of(context).accentGreen, size: 16),
                 SizedBox(width: 8),
                 SelectableText(
-                  '$_apiProvider 已鎖定',
+                  _configLocked ? '$_apiProvider 已完成設定（鎖定）' : '$_apiProvider 已儲存',
                   style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(
                     color: BridgeDSColors.of(context).accentGreen,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
                 Spacer(),
-                _buildSaveButton(
-                  saved: true,
-                  onPressed: _saveApiConfig,
-                ),
+                // [Blue 令 2026-11-29] 完成設定鈕——把 provider＋URL＋token
+                // 三項確定性持久化並上鎖，之後切頁燈號不再飄移。
+                if (!_configLocked) ...[
+                  // [Blue 令 2026-11-29] 已儲存態不再給藍色「儲存」鈕——
+                  // 之前按了亮綠勾、1.5 秒後跳回藍色可再按＝按不停的迴圈。
+                  // 已儲存＝不可按的綠勾確認章，直到內容變動才有儲存鈕。
+                  _buildSavedBadge(),
+                  SizedBox(width: 12),
+                  BridgePillButton(
+                    label: _apiSaving ? '處理中' : '完成設定',
+                    icon: _apiSaving ? null : Icons.lock_person,
+                    type: BridgeButtonType.primary,
+                    onPressed: _apiSaving ? null : _finishConfig,
+                  ),
+                ] else
+                  _buildSavedBadge(),
                 SizedBox(width: 12),
                 BridgePillButton(
-                  label: '解除鎖定',
+                  label: _configLocked ? '解除鎖定' : '解除鎖定',
                   icon: Icons.lock_open,
                   type: BridgeButtonType.ghost,
-                  onPressed: () {
+                  onPressed: () async {
+                    // [Blue 令 2026-11-29] 解除必須連完成鎖一起解——
+                    // 只清記憶體不清 prefs 鎖 = 下次重進又亮燈的殭屍鎖。
+                    await _unlockConfig();
+                    if (!mounted) return;
                     setState(() {
                       _providerSaved[_apiProvider] = false;
                       _providerTested[_apiProvider] = false;
@@ -775,6 +975,15 @@ class _BrainApiConfigCardState extends State<BrainApiConfigCard> {
                 _buildSaveButton(
                   saved: false,
                   onPressed: _saveApiConfig,
+                ),
+                // [Blue 令 2026-11-29] 未儲存狀態也給「完成設定」捷徑——
+                // 一鍵持久化＋上鎖，不用先測試再儲存兩段舞。
+                SizedBox(width: 24),
+                BridgePillButton(
+                  label: _apiSaving ? '處理中' : '完成設定',
+                  icon: _apiSaving ? null : Icons.lock_person,
+                  type: BridgeButtonType.primary,
+                  onPressed: _apiSaving ? null : _finishConfig,
                 ),
                 if (_apiTesting || _apiSaving) ...[
                   SizedBox(width: 16),
@@ -969,6 +1178,35 @@ class _BrainApiConfigCardState extends State<BrainApiConfigCard> {
         debugPrint(
             '[BrainApiConfigCard] 使用者指定預設模型：$_apiProvider → $model');
       },
+    );
+  }
+
+  /// [Blue 令 2026-11-29] 已儲存確認章——綠底白勾、**不可按**。
+  /// 取代舊「按了亮綠勾 1.5 秒後跳回藍色可再按」的儲存鈕：
+  /// 都儲存了還給你一顆能按的鈕＝按了不會更好、只會重跑同樣的存檔。
+  /// 內容一變（欄位改動）即解除已儲存態、儲存鈕回歸。
+  Widget _buildSavedBadge() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      decoration: BoxDecoration(
+        color: BridgeDSColors.of(context).accentGreen,
+        borderRadius: BorderRadius.circular(BridgeDS.roundComfortable),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.check_circle,
+              size: 16, color: BridgeDSColors.of(context).canvas),
+          SizedBox(width: 6),
+          Text(
+            '已儲存',
+            style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(
+                  color: BridgeDSColors.of(context).canvas,
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+        ],
+      ),
     );
   }
 

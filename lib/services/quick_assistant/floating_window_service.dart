@@ -20,6 +20,8 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:flutter/services.dart' show MethodChannel;
+
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -27,6 +29,7 @@ import 'package:flutter/material.dart';
 import '../../controllers/chat_controller.dart';
 import '../../quick_assistant_window.dart'
     show kQuickAssistantRelayChannel, kQuickAssistantWindowArg;
+import '../../screens/bridge_desktop_screen.dart';
 import '../../widgets/quick_assistant_panel.dart' show QuickAssistantManager;
 import 'quick_assistant_context.dart';
 
@@ -39,6 +42,15 @@ import 'quick_assistant_context.dart';
 /// final ok = await qa.isAvailable; // 平台支援檢查（不支援 → fallback overlay）
 /// ```
 class FloatingWindowService {
+  /// 主螢幕活體頁面標籤（讀取失敗退回浮動窗自報）
+  static String _livePageTag() {
+    try {
+      return BridgeDesktopScreen.livePageTag.value;
+    } catch (_) {
+      return 'floating_window';
+    }
+  }
+
   FloatingWindowService._();
   static final FloatingWindowService instance = FloatingWindowService._();
 
@@ -149,10 +161,48 @@ class FloatingWindowService {
         debugPrint('[FloatingWindow] 等待子視窗握手逾時——改用 plugin 預設 show');
       }
     }
+    // [Blue 令 2026-12-04] 隨身小幫手對話窗呼叫出現位置＝滑鼠遊標右側。
+    // （夥伴狀態圖 NSPanel 不在此列——它出現在上次關閉的地方，兩窗需求不同。）
+    // window_manager 的 setPosition 用邏輯座標（左上原點）；滑鼠位置從
+    // Swift 側拿不到，這裡用 platform channel 太重——先透過 controller
+    // invokeMethod window_set_bounds 前，向主視窗要滑鼠位置不可行。
+    // 輕量法：macOS 端 AppDelegate 全域滑鼠座標 → 這裡走 MethodChannel
+    // 查（已在 MainFlutterWindow 註冊 get_mouse_position）。
     try {
       await controller.invokeMethod('window_show');
     } catch (e) {
       debugPrint('[FloatingWindow] window_show failed: $e');
+    }
+    // [Blue 令 2026-12-04] 隨身小幫手呼叫出現位置＝滑鼠遊標右側。
+    // 滑鼠位置向 Swift 查（左上原點邏輯座標），算好位置後由子視窗
+    // 自己 setBounds（window_position_near_mouse relay），主引擎的
+    // WindowController 不支援 setBounds。
+    // fail-quiet：定位失敗窗照開（用子視窗自己的 fallback 位）。
+    try {
+      const mouseChannel = MethodChannel('bridge/native.mouse');
+      final pos = await mouseChannel.invokeMethod('getMouseScreenPosition');
+      if (pos is Map) {
+        final mx = (pos['x'] as num?)?.toDouble();
+        final my = (pos['y'] as num?)?.toDouble();
+        if (mx != null && my != null) {
+          const gap = 12.0;
+          const w = 420.0, h = 560.0;
+          var x = mx + gap;
+          // [Blue 令 2026-12-04 微調] 視窗「上緣」對齊滑鼠——
+          // （原為垂直置中：y = my - h/2。改上緣對齊：y = my。）
+          var y = my;
+          x = x.clamp(0.0, 3440.0 - w);
+          y = y.clamp(30.0, 1440.0 - h);
+          await controller.invokeMethod('window_position_near_mouse', {
+            'x': x,
+            'y': y,
+            'width': w,
+            'height': h,
+          });
+        }
+      }
+    } catch (e) {
+      debugPrint('[FloatingWindow] 遊標定位失敗（窗已開，用原位）: $e');
     }
     _ready = true;
   }
@@ -219,6 +269,28 @@ class FloatingWindowService {
           // 子視窗 UI 就緒握手——解開 showOrCreate 的等待閘門。
           final gate = _childReadyCompleter;
           if (gate != null && !gate.isCompleted) gate.complete();
+          // [懸浮窗開窗即接續 2026-12-04 Blue 令] 病例：開窗顯示空白——
+          // 舊碼此時 _watchedController 還是 null（只在送訊息時才接），
+          // _pushHistory 推了空清單。修法：握手時先把 controller 接上
+          // （active → fallback ensure，同 _handleUserMessage 的取得慣例）
+          // 再推——開窗瞬間就帶歷史。
+          try {
+            ChatController? readyCtrl;
+            try {
+              readyCtrl = QuickAssistantManager
+                  .activeControllerAccessor?.call();
+            } catch (_) {
+              readyCtrl = null;
+            }
+            if (readyCtrl == null && _watchedController == null) {
+              readyCtrl = QuickAssistantManager.ensureFallbackController();
+            } else {
+              readyCtrl ??= _watchedController;
+            }
+            if (readyCtrl != null) {
+              _watchReplies(readyCtrl);
+            }
+          } catch (_) {}
           await _pushHistory();
           return null;
         case 'hide_request':
@@ -249,7 +321,7 @@ class FloatingWindowService {
     // 2) 進入 Quick Assistant 模式（若尚未在模式中）。
     if (!ctrl.isQuickAssistantMode) {
       ctrl.enterQuickAssistantMode(QuickAssistantContext(
-        currentPage: 'floating_window',
+        currentPage: _livePageTag(), // [12-02 頁面感知] 主螢幕真實頁面（原floating_window太瞎）
         // [無限插槽 2026-10-06] 帶 slot → system prompt 注入 grill-me 人格
         slotLabel: _activeSlotLabel,
         slotRepoUrl: _activeSlotRepoUrl,

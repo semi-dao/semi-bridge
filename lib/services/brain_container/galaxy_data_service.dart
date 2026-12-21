@@ -170,8 +170,11 @@ class GalaxyDataService {
     final db = sqlite3.open('file:' + dbPath + '?mode=ro', uri: true); // [v194] 唯讀 URI 連線（WAL 並行讀）
 
       // ── 記憶節點 ──
+      // [夜戰R卷修復④ 2026-11-26] tags 欄入選——galaxy_edit tags op 真的
+      // 落盤 memories.tags（JSON text），但星系讀取端從未 SELECT 這欄，
+      // 導致「寫入成功、重讀 tags=null」的假失憶（紅隊 R 卷）。補欄。
       final realMem = db.select('''
-        SELECT id, room, sub_category, importance, access_count,
+        SELECT id, room, sub_category, importance, access_count, tags,
                replace(substr(content, 1, 40), char(10), ' ') AS txt,
                length(content) AS clen,
                CASE WHEN created_at > 1600000000000 AND created_at < 2000000000000
@@ -210,6 +213,11 @@ class GalaxyDataService {
           file_name AS fname,
           substr(COALESCE(content_text, ''), 1, 400) AS chead,
           COALESCE(NULLIF(topic_cluster, ''), 'solo') AS topic,
+          -- [星系治理 切片1 2026-12-10] 幽靈旗標進星系資料：前端把幽靈星
+          -- 渲染成暗淡＋點擊顯示「檔案已不在碟上（幽靈列）」，不再是
+          -- 亮著點不開的假星。DB 層軟刪（ghost_at），這裡只投影。
+          ghost_at IS NOT NULL AS gh,
+          tags AS tg_raw,
           CASE WHEN file_modified > 1600000000000 AND file_modified < 2000000000000
                THEN file_modified ELSE 0 END AS mt
         FROM asset_index
@@ -272,6 +280,12 @@ class GalaxyDataService {
                   r['chead'] as String? ?? '',
                   (r['mt'] as int?) ?? 0), // [小葵 2026-08-28 v9] 真實誕生日（內文日期優先）
               'c': _cleanChead(r['chead'] as String? ?? ''), // [v14] 內文摘要（點擊簡介卡）
+              // [夜戰R卷修復④ 2026-11-26] tags 進星系（檔案星側 a.tg）——
+              // galaxy_edit tags op 寫 asset_index.tags，讀取端 Previously
+              // 從未 SELECT→重讀恆 null。JSON text 解析，髒資料→空陣列。
+              'tg': _decodeTags(r['tg_raw']),
+              // [星系治理 切片1] 幽靈星旗標——前端用於暗淡渲染＋誠實提示
+              if ((r['gh'] as int? ?? 0) == 1) 'gh': 1,
             };
           }(),
       ];
@@ -378,6 +392,20 @@ class GalaxyDataService {
     };
   }
 
+  /// [夜戰R卷修復④ 2026-11-26] tags JSON text 欄 → List of String 的共用解析
+  /// （記憶側/檔案側同規則）。非字串/非 JSON/非 List → 空陣列（髒資料不炸包）。
+  static List<String> _decodeTags(dynamic raw) {
+    if (raw is String && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          return decoded.map((e) => e.toString()).toList();
+        }
+      } catch (_) {}
+    }
+    return const <String>[];
+  }
+
   static Map<String, dynamic> _memRow(dynamic r, bool dust) => {
         'id': r['id'],
         'room': r['room'] ?? '',
@@ -387,6 +415,8 @@ class GalaxyDataService {
         'acc': r['access_count'] ?? 0,
         'txt': r['txt'] ?? '',
         'clen': r['clen'] ?? 0,
+        // [夜戰R卷修復④ 2026-11-26] tags 欄入選——解析走共用 _decodeTags
+        'tags': _decodeTags(r['tags']),
         if (dust) 'dust': true,
       };
 

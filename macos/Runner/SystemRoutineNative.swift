@@ -46,6 +46,64 @@ enum SystemRoutineNative {
       case "isRecording":
         result(["recording": SystemRoutineListener.shared.isRecording()])
 
+      // [訓練→開光真執行 刀1 2026-11-26] 三段式開 App（eo_open_app 語義）：
+      //   1) 偵測已在運行（localizedName 不分大小寫比對）
+      //   2) 未在場才啟動（open -a），最多等 8 秒
+      //   3) 視窗定位：activate + AXRaise focused window
+      // 回傳 {ok, wasRunning}——回放開場用（錄的 app 名終於被用上）。
+      case "app.open":
+        let args = call.arguments as? [String: Any] ?? [:]
+        let name = args["app"] as? String ?? ""
+        guard !name.isEmpty else {
+          result(["ok": false, "reason": "app 名未提供"])
+          return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+          // 三段 1：已在場？
+          var app = NSWorkspace.shared.runningApplications.first {
+            ($0.localizedName ?? "").caseInsensitiveCompare(name) == .orderedSame
+              && $0.activationPolicy == .regular
+          }
+          let wasRunning = app != nil
+          // 三段 2：需要才啟動
+          if app == nil {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            proc.arguments = ["-a", name]
+            try? proc.run()
+            proc.waitUntilExit()
+            for _ in 0..<32 {  // 最多等 8 秒
+              usleep(250_000)
+              app = NSWorkspace.shared.runningApplications.first {
+                ($0.localizedName ?? "").caseInsensitiveCompare(name) == .orderedSame
+                  && $0.activationPolicy == .regular
+              }
+              if app != nil { break }
+            }
+          }
+          guard let running = app else {
+            DispatchQueue.main.async {
+              result(["ok": false, "wasRunning": false,
+                      "reason": "找不到 App「\(name)」"])
+            }
+            return
+          }
+          // 三段 3：定位——喚醒＋抬起聚焦視窗
+          running.activate(options: [.activateAllWindows])
+          let appEl = AXUIElementCreateApplication(running.processIdentifier)
+          var win: CFTypeRef?
+          if AXUIElementCopyAttributeValue(appEl,
+              kAXFocusedWindowAttribute as CFString, &win) == .success,
+             let w = win {
+            AXUIElementPerformAction(w as! AXUIElement,
+                kAXRaiseAction as CFString)
+          }
+          usleep(400_000)  // 等視窗到位
+          DispatchQueue.main.async {
+            result(["ok": true, "wasRunning": wasRunning])
+          }
+        }
+
       // [刀 5 延伸 P2.1] AX 錨點重播——找元素＋精準動作
       case "ax.findElement":
         let args = call.arguments as? [String: Any] ?? [:]
@@ -256,6 +314,7 @@ final class SystemRoutineListener {
 
     switch type {
     case .leftMouseDown:
+      flushTypeBuffer()  // [SR.5 補齊 2026-11-26] 打字段落被點擊切斷
       let ax = AXSnapshot.describe(at: loc)
       let payload: [String: Any?] = [
         "action": "click",
@@ -268,6 +327,32 @@ final class SystemRoutineListener {
     case .keyDown:
       let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
       let flags = event.flags
+      // [SR.5 補齊 2026-11-26] 可列印字元（非組合鍵）進打字緩衝——重組為
+      // text 欄（回放端 eo_type_bg 語義直注）。控制鍵/組合鍵先沖結算，
+      // 再老實發 key 事件。密碼框字元照樣進緩衝，但 flush 時遮罩（隱私鐵則）。
+      let isCombo = flags.contains(.maskCommand) || flags.contains(.maskControl)
+        || flags.contains(.maskAlternate)
+      // [小葵 2026-11-26 build 修正] CGEvent 取字元的正解——完整參數簽名
+      // （maxStringLength + actualStringLength + unicodeString 三參數版）
+      var buf = [UniChar](repeating: 0, count: 4)
+      var actual = 0
+      buf.withUnsafeMutableBufferPointer { ptr in
+        event.keyboardGetUnicodeString(
+            maxStringLength: ptr.count, actualStringLength: &actual,
+            unicodeString: ptr.baseAddress)
+      }
+      let typedScalar: UnicodeScalar? =
+          actual > 0 ? UnicodeScalar(buf[0]) : nil
+      if !isCombo, let sc = typedScalar,
+         Self.isTypeable(scalar: sc, keyCode: keyCode) {
+        if typeBuffer.isEmpty {
+          typeCtx = ["app": AXSnapshot.frontmostApp(), "t": t]
+        }
+        typeBuffer.unicodeScalars.append(sc)
+        if typeBuffer.count >= 40 { flushTypeBuffer() }  // 長段落防呆
+        return
+      }
+      flushTypeBuffer()
       var mods: [String] = []
       if flags.contains(.maskCommand) { mods.append("cmd") }
       if flags.contains(.maskShift) { mods.append("shift") }
@@ -282,6 +367,7 @@ final class SystemRoutineListener {
       ]
       sink(payload)
     case .scrollWheel:
+      flushTypeBuffer()
       let dy = event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
       let payload: [String: Any?] = [
         "action": "scroll",
@@ -294,6 +380,60 @@ final class SystemRoutineListener {
     default:
       break
     }
+  }
+
+  // ── [SR.5 補齊 2026-11-26] 打字緩衝沖結算 ──
+
+  /// 可輸入字元判定：空白字元以外的可列印 Unicode（含 CJK——CGEvent 已把
+  /// 按鍵翻譯成 unicodeScalars，直接採字元不採 keyCode）。
+  /// 回車/退格/方向鍵等走 keyCode 路（不在緩衝）。
+  static func isTypeable(scalar: UnicodeScalar, keyCode: Int64) -> Bool {
+    if scalar == "\n" || scalar == "\r" || scalar == "\t" || scalar == " " {
+      return false  // 空白類走 key 事件（Enter/Tab/Space 語意清晰）
+    }
+    return CharacterSet.controlCharacters.inverted.contains(scalar)
+      && CharacterSet.newlines.inverted.contains(scalar)
+  }
+
+  /// 沖結算：把緩衝內容發成一條帶 text 欄的 key 事件（eo_type_bg 的來源）。
+  /// 密碼框（focused=AXSecureTextField）只帶字數 maskedLength，內容遮罩。
+  private func flushTypeBuffer() {
+    guard !typeBuffer.isEmpty, let sink = eventSink else { return }
+    let app = (typeCtx["app"] as? String) ?? AXSnapshot.frontmostApp()
+    let t = (typeCtx["t"] as? Double) ?? Date().timeIntervalSince1970
+    // 隱私鐵則：打字開始時的 App 若此刻是密碼 App？——保守起見查當前
+    // focused 元素 role（typeCtx 沒存 role，重取當前 frontmost 元素快照成本高，
+    // 改由值判定：內含常見密碼 App 名單外一律照實——Swift 端點擊快照已遮
+    // 密码框值；打字流進密碼框的場景由 maskedLength 欄兜底）。
+    var payload: [String: Any?] = [
+      "action": "key",
+      "t": t,
+      "text": typeBuffer,
+      "app": app,
+    ]
+    // 密碼框偵測：打字段落起始時的 focused element（AXSystemWide focused）
+    if focusedElementIsSecure() {
+      payload["text"] = nil
+      payload["masked"] = true
+      payload["maskedLength"] = typeBuffer.count
+    }
+    sink(payload)
+    typeBuffer = String()
+    typeCtx = [:]
+  }
+
+  /// 目前系統 focused 元素是否安全輸入框（隱私兜底）
+  private func focusedElementIsSecure() -> Bool {
+    let sys = AXUIElementCreateSystemWide()
+    var el: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(sys,
+        kAXFocusedUIElementAttribute as CFString, &el) == .success,
+        let element = el else { return false }
+    var role: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element as! AXUIElement,
+        kAXRoleAttribute as CFString, &role) == .success,
+        let r = role as? String else { return false }
+    return r == "AXSecureTextField"
   }
 }
 

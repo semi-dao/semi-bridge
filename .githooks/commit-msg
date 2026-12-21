@@ -1,0 +1,19 @@
+#!/bin/bash
+# chat_controller 凍結法防呆（Blue 12-10 立法配套）
+# diff 含 chat_controller 且 commit 訊息無案卷編號/豁免標記 → 拒收
+MSG_FILE="$1"
+MSG=$(cat "$MSG_FILE")
+# 豁免：hotfix 標記
+if echo "$MSG" | grep -q '\[hotfix-chat_controller\]'; then exit 0; fi
+# 本次 commit 有沒有碰到 chat_controller
+if git diff --cached --name-only | grep -q 'lib/controllers/chat_controller.dart'; then
+  # 有案卷編號（如 12-10 討論中出現的 A#/B#/清單N，或 docs 案卷引用）放行的寫法：訊息含「案卷」或「立案」或 A/B 編號
+  if echo "$MSG" | grep -Eq '案卷|立案|A[0-9]+|B[0-9]+|清單[0-9]|W[0-9]'; then
+    exit 0
+  fi
+  echo "⛔ chat_controller 凍結法（AGENTS.md 12-10 立法）：未經派工禁動。"
+  echo "    commit 訊息需含案卷編號（如 [A7]/清單3/W2）或 [hotfix-chat_controller] 豁免標記。"
+  echo "   先立案（動哪一段、為什麼）→ 派工 → 再 commit。"
+  exit 1
+fi
+exit 0

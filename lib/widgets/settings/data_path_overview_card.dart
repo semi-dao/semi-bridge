@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import '../../services/sovereignty/data_path_gate.dart';
 import '../../services/sovereignty/trace_scrubber.dart';
 import '../../services/sovereignty/scrub_history_store.dart'; // [Blue 令 2026-10-17] 除痕歷史
+import '../../services/system_auth_service.dart'; // [A6 咽喉④] 手動除痕系統認證閘
 import '../../theme/bridge_design_system.dart';
 import '../bridge_desktop_widgets.dart';
 import '../../theme/tier.dart';
@@ -89,6 +90,21 @@ class _DataPathOverviewCardState extends State<DataPathOverviewCard> {
         ),
       );
       if (ok == true) {
+        // [A6 咽喉④] 除痕咽喉——預覽確認後、purge 前再過系統認證閘
+        // （破壞性操作雙閘：看懂內容→確認→Touch ID 蓋章→才刪）。
+        // 未認證＝不執行（一個檔都不刪）＋誠實提示。
+        final auth = await SystemAuthService.instance.authenticate(
+          reason: '一鍵除痕（刪除 ${items.length} 個外傳暫存檔）',
+        );
+        if (auth != SystemAuthResult.authenticated) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                  content: Text('系統認證未完成——這次沒有執行除痕。')),
+            );
+          }
+          return;
+        }
         final freed = await TraceScrubber.instance.purge(items);
         // [Blue 令 2026-10-17] 除痕歷史——手動一鍵除痕也記錄
         await ScrubHistoryStore.instance.record(

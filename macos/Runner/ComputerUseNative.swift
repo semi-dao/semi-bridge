@@ -314,9 +314,17 @@ enum InputInjector {
       let up = CGEvent(mouseEventSource: nil, mouseType: upType,
                        mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: btn)
       if down == nil || up == nil { return false }
+      // [小葵 2026-12-05] 幽靈按鍵防呆（377956d3 教訓推到外部 App）：
+      // down 一出手，up 必達——defer 保證即使中途任何異常跳出，目標 App
+      // 不會卡在「按鍵仍按著」狀態（否則其內部拖曳狀態機永久卡死，
+      // 症狀＝該 App 所有視窗 thereafter 無法拖曳）
+      var downDelivered = false
+      defer { if downDelivered { post(up!) } }
       post(down!)
+      downDelivered = true
       usleep(60_000) // 60ms —— 真人節奏（spec 2.3 節流）
       post(up!)
+      downDelivered = false
       usleep(60_000)
     }
     return true
@@ -330,6 +338,13 @@ enum InputInjector {
 
     let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
                        mouseCursorPosition: start, mouseButton: .left)!
+    // [小葵 2026-12-05] 同 click()：down 既出，up 必達（defer 兜底防幽靈按鍵）
+    var upDelivered = false
+    defer { if !upDelivered {
+        let rescue = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp,
+                             mouseCursorPosition: end, mouseButton: .left)!
+        post(rescue)
+    } }
     post(down)
     // 曲線插值：真人節奏（禁直線瞬移）
     let steps = max(10, durationMs / 20)
@@ -345,6 +360,7 @@ enum InputInjector {
     }
     let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp,
                      mouseCursorPosition: end, mouseButton: .left)!
+    upDelivered = true
     return post(up)
   }
 

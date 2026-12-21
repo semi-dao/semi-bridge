@@ -27,7 +27,9 @@ class MoveMemoryBridge {
         ..write('摘要：${summary.isEmpty ? "（看操作故事）" : summary}\n')
         ..write('使出：use_move(move_name: "${move.name}") 或畫布🥋招式節點\n')
         ..write('學會日期：${move.recordedAt.year}/${move.recordedAt.month}/${move.recordedAt.day}');
-      AgentKnowledgeService.instance.createMemory(
+      // [刀2] createMemory 改 async（收編進 MemoryGateway）——await 後
+      // 回呼契約（回傳 id 後才可檢索）更強：落地即 FTS 可查。
+      await AgentKnowledgeService.instance.createMemory(
         title: '招式：${move.name}',
         content: content.toString(),
         tags: 'skill, move, 招式, 代操作',
@@ -60,7 +62,7 @@ class MoveMemoryBridge {
           _ => '這招已過時（目標軟體改版？）——建議重錄。',
         })
         ..write('\n時間：${DateTime.now().month}/${DateTime.now().day}');
-      AgentKnowledgeService.instance.createMemory(
+      await AgentKnowledgeService.instance.createMemory(
         title: '經驗：使出「${move.name}」（$verdict）',
         content: content.toString(),
         tags: 'experience, move, 招式經驗, $verdict',

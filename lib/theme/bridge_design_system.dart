@@ -49,6 +49,8 @@ class BridgeDSColors extends ThemeExtension<BridgeDSColors> {
     required this.borderStrong,
     required this.surfaceGlass,
     required this.surfaceGlassHover,
+    this.surfaceGlassDeep = const Color(0x7306070F),
+    this.surfaceGlassDeepHover = const Color(0x8C06070F),
     required this.tagSuccessBg,
     required this.tagSuccessFg,
     required this.tagErrorBg,
@@ -91,6 +93,10 @@ class BridgeDSColors extends ThemeExtension<BridgeDSColors> {
   final Color borderStrong;
   final Color surfaceGlass;
   final Color surfaceGlassHover;
+  // [Blue 12-12 令] 頂欄按鈕深玻璃——比 surfaceGlass 更不透光更暗（星系底層
+  // 上按鈕太透明）。陀飛輪夜色 06070F 系半透明，純 color 無 blur＝零耗能。
+  final Color surfaceGlassDeep;
+  final Color surfaceGlassDeepHover;
 
   // ── 狀態標籤 ──────
   final Color tagSuccessBg;
@@ -129,6 +135,9 @@ class BridgeDSColors extends ThemeExtension<BridgeDSColors> {
     borderStrong: Color(0x33FFFFFF),
     surfaceGlass: Color(0x0DFFFFFF),
     surfaceGlassHover: Color(0x14FFFFFF),
+    // [Blue 12-12 令] 深玻璃＝陀飛輪夜色 06070F 65%/70% 不透明（12-12 二刷：45%→65%）
+    surfaceGlassDeep: Color(0xA606070F),
+    surfaceGlassDeepHover: Color(0xB306070F),
     tagSuccessBg: Color(0xFF0E1B12),
     tagSuccessFg: Color(0xFFB8E8CC),
     tagErrorBg: Color(0xFF1B0E0E),
@@ -168,6 +177,9 @@ class BridgeDSColors extends ThemeExtension<BridgeDSColors> {
     borderStrong: Color(0x33000000),     // rgba(0,0,0,0.20)
     surfaceGlass: Color(0x0D000000),     // rgba(0,0,0,0.05)
     surfaceGlassHover: Color(0x14000000),// rgba(0,0,0,0.08)
+    // [Blue 12-12 令] 淺色主題深玻璃＝夜色同值（按鈕底色兩主題一致偏暗）
+    surfaceGlassDeep: Color(0x7306070F),
+    surfaceGlassDeepHover: Color(0x8C06070F),
     // 標籤：淺色底+深色字
     tagSuccessBg: Color(0xFFE8F5ED),
     tagSuccessFg: Color(0xFF1B6B3F),
@@ -261,6 +273,8 @@ class BridgeDSColors extends ThemeExtension<BridgeDSColors> {
     Color? borderStrong,
     Color? surfaceGlass,
     Color? surfaceGlassHover,
+    Color? surfaceGlassDeep,
+    Color? surfaceGlassDeepHover,
     Color? tagSuccessBg,
     Color? tagSuccessFg,
     Color? tagErrorBg,
@@ -296,6 +310,9 @@ class BridgeDSColors extends ThemeExtension<BridgeDSColors> {
       borderStrong: borderStrong ?? this.borderStrong,
       surfaceGlass: surfaceGlass ?? this.surfaceGlass,
       surfaceGlassHover: surfaceGlassHover ?? this.surfaceGlassHover,
+      surfaceGlassDeep: surfaceGlassDeep ?? this.surfaceGlassDeep,
+      surfaceGlassDeepHover:
+          surfaceGlassDeepHover ?? this.surfaceGlassDeepHover,
       tagSuccessBg: tagSuccessBg ?? this.tagSuccessBg,
       tagSuccessFg: tagSuccessFg ?? this.tagSuccessFg,
       tagErrorBg: tagErrorBg ?? this.tagErrorBg,
@@ -336,6 +353,9 @@ class BridgeDSColors extends ThemeExtension<BridgeDSColors> {
       borderStrong: Color.lerp(borderStrong, other.borderStrong, t)!,
       surfaceGlass: Color.lerp(surfaceGlass, other.surfaceGlass, t)!,
       surfaceGlassHover: Color.lerp(surfaceGlassHover, other.surfaceGlassHover, t)!,
+      surfaceGlassDeep: Color.lerp(surfaceGlassDeep, other.surfaceGlassDeep, t)!,
+      surfaceGlassDeepHover: Color.lerp(
+          surfaceGlassDeepHover, other.surfaceGlassDeepHover, t)!,
       tagSuccessBg: Color.lerp(tagSuccessBg, other.tagSuccessBg, t)!,
       tagSuccessFg: Color.lerp(tagSuccessFg, other.tagSuccessFg, t)!,
       tagErrorBg: Color.lerp(tagErrorBg, other.tagErrorBg, t)!,

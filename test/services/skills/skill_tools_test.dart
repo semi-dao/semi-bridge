@@ -211,6 +211,18 @@ BULK $i。
       expect(decoded['results'][0]['name'], 'marketing-guru');
     });
 
+    test('[3.5刀活體鏈] 參數別名 q/keyword/searchTerm 照樣搜到（防靜默丟參數假0筆）',
+        () async {
+      final tool = SkillSearchTool(catalog);
+      for (final alias in ['q', 'keyword', 'searchTerm', 'search']) {
+        final r = await tool.execute({alias: '行銷'});
+        expect(r.success, isTrue, reason: '別名 $alias 必須被受理');
+        final decoded = jsonDecode(r.content) as Map<String, dynamic>;
+        expect(decoded['results'], isNotEmpty,
+            reason: '別名 $alias 不應靜默變 0 筆（假搜不到）');
+      }
+    });
+
     test('SkillSearchTool limit>25 裁到 25、query 缺漏回 failure', () async {
       final bulk = Directory('${skillsDir.path}/bulk');
       await bulk.create();

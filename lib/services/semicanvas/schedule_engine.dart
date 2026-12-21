@@ -13,6 +13,7 @@ import 'dart:async';
 import 'package:bridge_app/models/entity_graph/entity.dart';
 import 'package:bridge_app/services/entity_graph/entity_graph_service.dart';
 import 'package:bridge_app/services/semicanvas/dag_engine.dart';
+import 'package:bridge_app/services/semicanvas/schedule_avalanche_guard.dart';
 import 'package:bridge_app/services/semicanvas/workflow_executor.dart';
 import 'package:flutter/foundation.dart';
 
@@ -26,6 +27,41 @@ typedef ScheduleFiredCallback = void Function(
   String nodeTitle,
   List<NodeExecutionResult> results,
 );
+
+/// [W4 2026-11-24 OPTIMIZE] 跳過回報回調——禁止沉默 skip。
+/// 同因跳過在 SkipLedger 合併為單行計數；本回調只在「首次通知」或
+/// 「帳本行結算（擋路 run 結束）」時呼叫，宿主負責寫可見日誌/落盤。
+typedef ScheduleSkipCallback = void Function(
+  String nodeId,
+  String nodeTitle,
+  SkipLedgerEntry entry,
+  bool firstNotice,
+);
+
+/// [W4 2026-11-24 OPTIMIZE] run limit 安全停回報回調。
+typedef ScheduleTimeoutCallback = void Function(
+  String nodeId,
+  String nodeTitle,
+  Duration workElapsed,
+);
+
+/// [W4] 進行中的排程 run（記憶體態，單一真相源：同節點同時最多一個）。
+class _ActiveScheduleRun {
+  /// 單調工作時鐘（免疫睡眠/時鐘跳動，只計 running 工作時間）
+  final RunClock clock = RunClock();
+
+  /// run 自訂上限（params.timeoutMinutes；null = 用全域預設 180 分鐘）
+  final int? timeoutMinutes;
+
+  /// limit-reached 優雅停旗——executor wrapper 據此短路後續節點，
+  /// 已在跑的節點跑完即自然收尾（非硬 kill）
+  bool aborted = false;
+
+  /// 擋路標識（記進 skip 帳本的 behind 欄）
+  final String behindId;
+
+  _ActiveScheduleRun({required this.behindId, this.timeoutMinutes});
+}
 
 /// 排程引擎 — 定時掃描畫布上的 schedule 節點，符合條件就觸發執行。
 ///
@@ -44,6 +80,16 @@ class ScheduleEngine {
   /// 排程觸發時的回調（用於 UI 通知、log 等）
   final ScheduleFiredCallback? onFired;
 
+  /// [W4 2026-11-24 OPTIMIZE] 跳過回報（禁止沉默 skip）——首次通知與
+  /// 帳本結算時呼叫；同因重複跳過只在 Ledger 合併計數，不逐輪打擾。
+  final ScheduleSkipCallback? onSkip;
+
+  /// [W4] run limit 安全停回報（優雅 stop 後呼叫）
+  final ScheduleTimeoutCallback? onRunLimitReached;
+
+  /// [W4] 補跑窗：喚醒後只補跑窗內的最近一次 occurrence（防傾瀉）
+  final Duration catchUpWindow;
+
   /// [小葵 2026-09-19 W0.5] 真相回寫——節點執行結果交還 UI 層寫回節點 entity。
   /// 沒有這條，排程執行完畫布上還顯示舊檔名（Single Source of Truth 破口，
   /// Blue 2026-09-19 驗收發現：10:42 跑完，節點還顯示昨天 19:37 的檔名）。
@@ -59,6 +105,18 @@ class ScheduleEngine {
   Timer? _timer;
   bool _running = false;
 
+  /// [W4 2026-11-24 OPTIMIZE] 進行中的 run（nodeId → run）。同節點有 active
+  /// run 時，本次觸發「不建立 run、直接跳過」（overlap skip，語義鐵則：
+  /// 不是建了再 cancel）。run 結束（_fire 返回）即移除。
+  final Map<String, _ActiveScheduleRun> _activeRuns = {};
+
+  /// [W4] 同因跳過合併計數帳本（單行 count，非每輪一行）
+  @visibleForTesting
+  final SkipLedger skipLedger = SkipLedger();
+
+  /// [W4] 上一次 tick 時刻——大 gap（睡眠/被暫停）偵測→喚醒補跑語義
+  DateTime? _lastTickAt;
+
   /// 每個節點最後觸發的 DateTime（防重複）
   final Map<String, DateTime> _lastFiredMap = {};
 
@@ -70,6 +128,9 @@ class ScheduleEngine {
     required this.nodeExecutor,
     this.onFired,
     this.onNodeResult,
+    this.onSkip,
+    this.onRunLimitReached,
+    this.catchUpWindow = const Duration(hours: 6),
     this.scanInterval = const Duration(seconds: 60),
     this.canvasId,
   });
@@ -140,6 +201,31 @@ class ScheduleEngine {
       final entries = await entityGraph.getCanvasNodes(canvasId: canvasId);
       final now = DateTime.now();
 
+      // ── [W4 2026-11-24 OPTIMIZE] 喚醒補跑（任務第 4 項）──
+      // Timer gap（睡眠/App 被暫停）> 3×掃描間隔 且 > 2 分鐘 → 视为「醒來」：
+      // 對每個排程節點用 missedOccurrences 判定——窗內最近一次錯過補跑，
+      // 更早的直接作廢（記 superseded 合併帳）。不做「錯過的每一輪全補」
+      // ——傾瀉補跑是雪崩的直接來源（藍本 §2b-5 雙重閘門）。
+      final prevTick = _lastTickAt;
+      final gap = prevTick == null ? Duration.zero : now.difference(prevTick);
+      final wokeFromGap = prevTick != null &&
+          gap > const Duration(minutes: 2) &&
+          gap > scanInterval * 3;
+      _lastTickAt = now;
+
+      // ── [W4] run limit 掃描迴路（藍本 routines.ts:1028–1031）──
+      // 逾時的 active run 立優雅停旗（在跑節點收尾、後續節點短路）+ 回報。
+      for (final e in _activeRuns.entries) {
+        if (!e.value.aborted &&
+            runOverLimit(e.value.clock, e.value.timeoutMinutes)) {
+          e.value.aborted = true;
+          e.value.clock.stop();
+          debugPrint('[ScheduleEngine] run limit 安全停: ${e.key} '
+              '（工作時間 ${e.value.clock.workElapsed}）');
+          onRunLimitReached?.call(e.key, e.key, e.value.clock.workElapsed);
+        }
+      }
+
       for (final entry in entries) {
         final props = entry.props;
         if (props.nodeType != WorkflowNodeType.schedule) continue;
@@ -154,12 +240,56 @@ class ScheduleEngine {
         }
 
         // 檢查是否該觸發
-        if (!shouldFire(params, now, nodeId)) continue;
+        var due = shouldFire(params, now, nodeId);
+
+        // [W4] 醒來補跑：本輪未到點，但 gap 窗內有錯過的 occurrence → 補跑一次
+        var superseded = 0;
+        if (!due && wokeFromGap) {
+          final missed = missedOccurrences(
+            (t) => shouldFire(params, t, nodeId),
+            prevTick,
+            now,
+            catchUpWindow: catchUpWindow,
+          );
+          due = missed.catchUp;
+          superseded = missed.supersededCount;
+          if (missed.catchUp) {
+            debugPrint('[ScheduleEngine] 喚醒補跑: '
+                '${entry.entity.title}（錯過後作廢 $superseded 次）');
+          }
+        }
+        if (superseded > 0) {
+          final r = skipLedger.record(
+              nodeId, SkipCauseKind.superseded, now, behind: 'gap-catchup');
+          if (r.firstNotice) {
+            onSkip?.call(nodeId, entry.entity.title, r.entry, true);
+            skipLedger.markTold(nodeId);
+          }
+        }
+        if (!due) continue;
 
         // 防重複：同分鐘不重複觸發
         final lastFired = _lastFiredMap[nodeId];
         if (lastFired != null) {
           if (_isSameMinute(lastFired, now)) continue;
+        }
+
+        // ── [W4 2026-11-24 OPTIMIZE] overlap skip（任務第 1 項）──
+        // 同節點已有 active run（進行中）→ 本次觸發「不建立 run、直接跳過」
+        // （語義鐵則 R1：不是建了再 cancel）。合併計數入帳（任務第 2 項），
+        // 首次/結算經 onSkip 寫可見回報——禁止沉默 skip。
+        final blocker = _activeRuns[nodeId];
+        if (blocker != null) {
+          final cause = SkipCauseKind.stillRunning;
+          final r = skipLedger.record(nodeId, cause, now,
+              behind: blocker.behindId);
+          if (r.firstNotice && !r.entry.told) {
+            onSkip?.call(nodeId, entry.entity.title, r.entry, true);
+            skipLedger.markTold(nodeId);
+          }
+          debugPrint('[ScheduleEngine] overlap skip: ${entry.entity.title} '
+              '（count:${r.entry.count}，前一次仍在跑——不建立新 run）');
+          continue; // ← 不觸發、不建 run
         }
 
         // 觸發！
@@ -177,7 +307,9 @@ class ScheduleEngine {
           continue;
         }
         _firingCanvasId = nodeCanvasId;
-        await _fire(nodeId, entry.entity.title, canvasId: nodeCanvasId);
+        await _fire(nodeId, entry.entity.title,
+            canvasId: nodeCanvasId,
+            timeoutMinutes: _timeoutMinutesOf(params));
         _firingCanvasId = null;
       }
     } catch (e, stack) {
@@ -185,9 +317,30 @@ class ScheduleEngine {
     }
   }
 
+  /// [W4] 讀排程節點的 run limit 設定（可選欄位，分鐘為單位；
+  /// 0/未設定 = 用全域預設 kDefaultRunLimit=180 分鐘）
+  static int? _timeoutMinutesOf(Map<String, dynamic> params) {
+    final v = params['timeoutMinutes'];
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v);
+    return null;
+  }
+
   /// 判斷排程節點是否應該在 [now] 觸發
   @visibleForTesting
   bool shouldFire(Map<String, dynamic> params, DateTime now, String nodeId) {
+    // [P0-1 大搬家雷一 2026-12-02] paused 執行閘——鏡像卡（hermesJobId
+    // 雙跑保險）與使用者手動暫停卡一律不自動觸發。hermes_task_migration
+    // 註記「shouldFire 現行不看 paused，零雙跑靠執行權留在 Hermes 的約定」
+    // ——本閘把約定升級成引擎層硬攔截：66 條鏡像全量落地後，即使畫布引擎
+    // 掃到鏡像 schedule 節點也不可能雙跑（雙倍 LLM 費＋產出打架）。
+    // 語意邊界：只攔自動觸發；fireNow（使用者手動▶）不经此閘＝人工意圖放行。
+    // 字串变體防御：鏡像卡 params 可能經 MCP/vLLM 路徑被字串化（自家病歷
+    // 「數字/布林字串化」）——'true'/'1' 亦視為暫停（代價不對稱：漏跑只延後、
+    // 雙跑=雙倍錢＋產出打架）。
+    final paused = params['paused'];
+    if (paused == true || paused == 'true' || paused == '1') return false;
     final scheduleType = params['scheduleType']?.toString() ?? 'daily';
     final timeStr = params['time']?.toString() ?? '09:00';
 
@@ -329,14 +482,49 @@ class ScheduleEngine {
   }
 
   Future<void> _fire(String nodeId, String nodeTitle,
-      {String? canvasId}) async {
+      {String? canvasId, int? timeoutMinutes}) async {
+    // ── [W4 2026-11-24 OPTIMIZE] run 登記 ──
+    // 進入即登記 active run（overlap skip 判定的資料源）＋啟動單調時鐘。
+    // timeoutMinutes=null → runOverLimit 走全域預設 180 分鐘。
+    final run = _ActiveScheduleRun(
+        behindId: '$nodeId@${DateTime.now().toIso8601String()}',
+        timeoutMinutes: timeoutMinutes);
+    _activeRuns[nodeId] = run;
     try {
       // [教練 Agent 2026-08-26 跨畫布洩漏修復] 排程也只跑自己畫布
       final dagEngine = DagEngine(entityGraph: entityGraph, canvasId: canvasId);
+      // [W4] executor wrapper：limit 優雅停旗生效時短路「尚未開始」的節點
+      // （在跑節點由 WorkflowExecutor 層級自然收尾——非硬 kill，
+      // 對應藍本 stopRun(..., "limit-reached") 走正常收尾路徑）。
+      // wrapper 同時是等待計時的掛鉤點：排程路徑的節點執行全在 running 態，
+      // 未來若加 awaiting 態，在進入/離開處呼叫 run.clock.pause()/resume()。
+      Future<NodeExecutionResult> guardedExecutor(
+        String nId,
+        WorkflowNodeType? nType,
+        Map<String, dynamic> params,
+        UpstreamData upstreamData,
+      ) async {
+        if (run.aborted) {
+          debugPrint('[ScheduleEngine] run limit：短路節點 $nId（優雅停止）');
+          return NodeExecutionResult.failure(
+              nId, 'run limit 安全停——後續節點未執行（limit-reached）');
+        }
+        // 每次節點前再檢查一次（DAG 多層時不依赖 tick 粒度）
+        if (runOverLimit(run.clock, run.timeoutMinutes)) {
+          run.aborted = true;
+          run.clock.stop();
+          debugPrint('[ScheduleEngine] run limit 安全停（節點間檢查）: $nodeId');
+          onRunLimitReached?.call(nodeId, nodeTitle, run.clock.workElapsed);
+          return NodeExecutionResult.failure(
+              nId, 'run limit 安全停——工作時間超過上限（limit-reached）');
+        }
+        return nodeExecutor(nId, nType, params, upstreamData);
+      }
+
       final executor = WorkflowExecutor(
         entityGraph: entityGraph,
         dagEngine: dagEngine,
-        nodeExecutor: nodeExecutor,
+        nodeExecutor: guardedExecutor,
         canvasId: canvasId,
         // [教練 Agent 2026-08-21] 自律——排程是無人值守，更要保守：
         // 首個付費資產完成即停止本次觸發（不彈窗——背景環境無 UI 可承載；
@@ -366,6 +554,18 @@ class ScheduleEngine {
       onFired?.call(nodeId, nodeTitle, results);
     } catch (e, stack) {
       debugPrint('[ScheduleEngine] 觸發失敗 ($nodeId): $e\n$stack');
+    } finally {
+      // ── [W4] run 結算 ──
+      // 擋路 run 結束：若該節點有 stillRunning 帳（曾被合併計數），
+      // 結帳並經 onSkip 做「結算回報」（firstNotice=false 語意=結算行），
+      // 之後清帳——下輪恢復正常，不帶舊帳。
+      run.clock.stop();
+      _activeRuns.remove(nodeId);
+      final settled = skipLedger.entryOf(nodeId);
+      if (settled != null && settled.count > 0) {
+        onSkip?.call(nodeId, nodeTitle, settled, false);
+        skipLedger.clear(nodeId);
+      }
     }
   }
 

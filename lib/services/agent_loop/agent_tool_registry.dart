@@ -20,9 +20,9 @@ import 'agent_loop_tools/bridge_action_tool.dart';
 import 'agent_loop_tools/memory_search_tool.dart';
 import 'agent_loop_tools/memory_write_tool.dart';
 import 'package:bridge_app/models/brain_container/memory_source.dart';
-import 'package:bridge_app/services/brain_container/brain_container_service.dart';
-import 'package:bridge_app/services/brain_container/brain_database.dart'; // [T3②] L4 直寫 agent_memories
-import 'package:bridge_app/services/brain_container/memory_provenance_service.dart'; // [小葵 2026-11-11] 出處簽章
+import 'package:bridge_app/services/brain_container/brain_database.dart'; // [刀2] gateway 落庫前 isInitialized 檢查
+import 'package:bridge_app/services/brain_container/memory_gateway.dart'; // [記憶收斂戰線・刀2 2026-11-25] L0/L4 落庫收編
+import 'package:bridge_app/services/memory_layer_service.dart' show MemoryLayer; // [刀2] 層參數
 import 'agent_loop_tools/use_move_tool.dart'; // [Blue 拍板] 招式工具
 import 'agent_loop_tools/compass_tools_agent.dart';
 import 'agent_loop_tools/compass_seek_agent_tool.dart';
@@ -38,6 +38,7 @@ import 'agent_loop_tools/audio_transcribe_tool.dart'; // [影片分析] Whisper 
 import 'agent_loop_tools/local_code_generate_tool.dart'; // [向量工作流] 本地模型程式碼生成
 import 'agent_loop_tools/delegate_subagent_tool.dart'; // [向量工作流維度1] 多模型協同——派子代理用外部 LLM
 import 'agent_loop_tools/delegate_batch_tool.dart'; // [向量工作流維度1] 批次平行派多個子代理
+import 'agent_loop_tools/two_rod_task_tool.dart'; // [兩棒制引擎常駐化 2026-12-18] 偵察棒→實作棒→驗收官打迴圈
 import 'agent_loop_tools/canvas_remove_tool.dart';
 import 'agent_loop_tools/decision_card_agent_tool.dart'; // [小葵 2026-11-03] 待決策卡拍板流
 import 'agent_loop_tools/canvas_find_nodes_tool.dart';
@@ -52,7 +53,10 @@ import 'agent_loop_tools/restart_app_tool.dart';
 import 'agent_loop_tools/ui_automation_tool.dart';
 import 'agent_loop_tools/app_senses_tools.dart'; // [開光 v0.4] 內建感官
 import 'mcp_canvas_tools.dart'; // [Phase 0 Track A 2026-07-17] — 不衝突，MCP 版已改名 Mcp 前綴
+import 'agent_loop_tools/write_export_file_tool.dart';
+import 'agent_loop_tools/wall_rules_tool.dart'; // [T2 寫檔缺口 2026-11-30]
 import 'vault_agent_tools.dart'; // [教練 Agent 2026-07-22] Phase 4 Agent Vault 工具
+import 'agent_loop_tools/concept_extract_tool.dart'; // [清單1-P3 2026-12-10] 概念抽取批次入口
 import 'agent_knowledge_tools.dart'; // [教練 Agent 2026-07-22] Phase E Agent 本地知識庫工具
 import 'agent_get_script_tool.dart'; // [搬遷 2026-09-13] 招式全文讀取
 import 'agent_workflow_tools.dart'; // [教練 Agent 2026-07-22] Phase F 控制面板整合工具
@@ -61,7 +65,22 @@ import '../collab/intel_tools.dart'; // [TRIO M2 2026-09-22] 共享情報池工�
 import '../collab/swarm_tools.dart'; // [TRIO M4 2026-09-22] 蜂群作戰六關工具
 import '../skills/skill_catalog.dart'; // [插槽輕量化 T4 2026-10-13] skill 搜尋/載入工具
 import '../skills/skill_tools.dart';
+import '../sop/sop_run_tool.dart'; // [SOP.md 刀②] sop_run 執行層工具
+import '../sop/sop_runner.dart'; // SopToolRegistrySeam（執行接縫）
+import '../sop/sop_tools.dart'; // [SOP.md 渲染器 刀⓪ 2026-12-10] sop_render 工具
+import '../entity_graph/entity_graph_service.dart'; // 刀⓪ 工具層圖層
+import '../memory_store.dart';
+import '../project_door_store.dart';
+import '../digital_asset_registry_store.dart';
 import '../slots/slot_registry.dart'; // [插槽輕量化 T4] 停用卡名單
+import 'agent_loop_tools/slot_request_tool.dart'; // [插槽行為化 v2 2026-11-26] 羅盤精靈工具管家
+import 'agent_loop_tools/slot_invoke_tool.dart'; // [插槽行為化 v2] 網頁插槽軟通道
+
+/// [T2-4 補刀3 2026-12-01] 瀏覽器服務靜態持有人——跨 controller 生命
+/// 週期的單一接線點。
+class AgentToolRegistryShared {
+  static dynamic browserAutomationService;
+}
 
 class AgentToolRegistry {
   final Map<String, AgentTool> _tools = {};
@@ -103,46 +122,49 @@ class AgentToolRegistry {
     tools.add(MemorySearchTool(brainContainerService));
     // [T3② 2026-10-17] memory_write——L4 必過 BeliefGate（≥3 證據），
     // agent 路徑 manualOverride 永遠 false；L0 走腦容器寫入管線。
+    // [記憶收斂戰線・刀2 2026-11-25] L0/L4 落庫改走 MemoryGateway.writeFact
+    //（W4 內聯 INSERT 與 W5 mirrorL0ToAgentMemories 雙雙退役——agent_memories
+    // 真相源＋memories 向量鏡像由 gateway ④ 步同管線原生雙落庫，丁1 補圓的
+    // 「先寫主再鏡像」fail-open 雙寫在此消滅，report §3.2-④）。
     tools.add(MemoryWriteTool(
-      // L0：腦容器標準寫入管線（嵌入+房間分類+連結偵測）
+      // L0：一般記憶——gateway 雙落庫（agent_memories L9 原始層＝原鏡像落點；
+      // memories 鏡像筆帶嵌入進向量檢索）。tags 透傳——topic:<key> 主題鍵
+      // 靠 gateway ③ 步進寫時合併（OPTIMIZE W2+W5 2026-11-24 語義不變）。
       onL0Write: (content, tags) async {
         try {
-          final svc = BrainContainerService.instance;
-          if (!svc.isInitialized) return false;
-          return await svc.writeMemory(
+          if (!BrainDatabase.instance.isInitialized) return false;
+          final result = await MemoryGateway.instance.writeFact(
             content: content,
-            agent: 'bridge_agent',
-            source: MemorySource.chat, // agent 寫入標記為 chat 來源（enum 無 agent 值）
+            layer: MemoryLayer.l9Raw, // 原 W5 鏡像落點（長期域原始層）
             tags: tags,
+            source: MemorySource.chat, // agent 寫入標記為 chat 來源（enum 無 agent 值）
+            // gate 只設 L4——L9 不經 gate；manualOverride 保持預設 false。
           );
+          if (result.agentMemoryId == null) {
+            debugPrint('[memory_write] L0 經 gateway 落庫失敗'
+                '（flags=${result.degradedFlags}）');
+            return false;
+          }
+          return true;
         } catch (_) {
           return false;
         }
       },
-      // L4：信念層——過 BeliefGate 後寫 agent_memories(layer='L4')
+      // L4：信念層——memory_write_tool 上游已過 BeliefGate（拒絕根本不會
+      // 到這裡）；manualOverride=true 只作 gateway 側 gate 直通旗，杜絕
+      // 同斷言雙跑（比照 W2 收編同款處理）。
       onL4Write: (content, tags) async {
         try {
-          final svc = BrainContainerService.instance;
-          if (!svc.isInitialized) return false;
-          final db = BrainDatabase.instance.db;
-          final id =
-              'l4_${DateTime.now().millisecondsSinceEpoch}_${content.hashCode.toRadixString(36)}';
-          db.execute(
-            "INSERT INTO agent_memories (id, title, content, tags, memory_type, "
-            "embed_model_version, layer) VALUES (?, ?, ?, ?, ?, ?, 'L4')",
-            [
-              id,
-              content.length > 60 ? content.substring(0, 60) : content,
-              content,
-              tags.join(','),
-              'belief',
-              '', // 信念層不走向量檢索—— BeliefGate 證據鏈才是真相源
-            ],
+          if (!BrainDatabase.instance.isInitialized) return false;
+          final result = await MemoryGateway.instance.writeFact(
+            content: content,
+            layer: MemoryLayer.l4Environment,
+            tags: tags,
+            source: MemorySource.chat,
+            memoryType: 'belief', // 原 W4 內聯 INSERT 的 memory_type 語義保留
+            manualOverride: true, // gate 已在 memory_write_tool 上游把過
           );
-          // [小葵 2026-11-11 出處簽章] L4 信念寫入即簽
-          final title = content.length > 60 ? content.substring(0, 60) : content;
-          unawaited(MemoryProvenanceService.instance.reSign(id, title, 'shared'));
-          return true;
+          return result.agentMemoryId != null;
         } catch (_) {
           return false;
         }
@@ -176,6 +198,12 @@ class AgentToolRegistry {
     tools.add(SwarmStatusTool());
 
     // 瀏覽器自動化（S19，如果可用）
+    // [T2-4 補刀3 2026-12-01] 注入面兜底——controller 每則新對話各自建
+    // ChatController，gateway 晚到接線只覆蓋當下兩個實例（00:35 病例：
+    // 新 controller 欄位 null＝「工具不存在」第四發）。靜態持有人：
+    // gateway 建立服務時登記，registry 組裝時自動取得。
+    browserAutomationService ??=
+        AgentToolRegistryShared.browserAutomationService;
     if (browserAutomationService != null) {
       tools.add(BrowserNavigateTool(browserAutomationService));
       tools.add(BrowserScreenshotTool(browserAutomationService));
@@ -205,6 +233,11 @@ class AgentToolRegistry {
 
     // [向量工作流維度1] 批次平行派多個子代理——一次派多個子代理同時執行
     tools.add(DelegateBatchTool());
+
+    // [兩棒制引擎常駐化 2026-12-18 Blue 立案] 偵察棒→實作棒→驗收官打回圈
+    // ——把兩棒制 SOP 降級為引擎常駐 graph 節點，驗收官固定檢核
+    // （白名單指令逐項跑），最多 3 輪，三振回紅字（寧紅字不假成功）。
+    tools.add(TwoRodTaskTool());
 
     // [教練 Agent 2026-08-21] 畫布能力盤點整頓——
     // (a) canvas_place 是永遠失敗的 stub（B1 未實作），佔工具名額只會誤導 LLM → 拔。
@@ -273,6 +306,18 @@ class AgentToolRegistry {
       tools.add(CanvasSendChatTool(mcpCanvasExecutor));
       tools.add(CanvasListTool(mcpCanvasExecutor));
       tools.add(CanvasLoadTool(mcpCanvasExecutor));
+      // [刀二 畫布開案紀律 2026-11-30 Blue 令] 開新畫布＋存檔——
+      // 病例：41 節點全擠 default 畫布＋canvases.json 空陣列（未存檔態）。
+      tools.add(CanvasCreateTool(mcpCanvasExecutor));
+      tools.add(CanvasSaveTool(mcpCanvasExecutor));
+      // [T2 寫檔缺口 2026-11-30 Blue 令] 指定路徑寫檔（匯出家專用）——
+      // 病例：agent 想存週摘要到 bridge_exports，查證後宣判無路可寫
+      // （create_document 無路徑參數、run_terminal 白名單無寫檔指令）。
+      tools.add(WriteExportFileTool());
+      // [此刻牆自然語言排版框架 2026-12-02 Blue 令] wall_rules 工具——
+      // 全域對話/桌面 agent 用它即時調版面（get/patch/reset/revert），
+      // NowWallRules 盤上參數 → 輪詢重畫。驗收：小橋用對話調出拍板版面。
+      tools.add(WallRulesTool());
       // [教練 Agent 2026-07-22] Phase C — Agent 畫布快捷工具
       tools.add(CanvasGetTopologyTool(mcpCanvasExecutor));
       tools.add(CanvasBatchConnectTool(mcpCanvasExecutor));
@@ -284,6 +329,8 @@ class AgentToolRegistry {
       tools.add(CanvasMoveNodeTool(mcpCanvasExecutor));
       // [教練 Agent 2026-08-26 使用者 基礎規則] 一鍵自動排版——發現重疊直接修
       tools.add(CanvasAutoLayoutTool(mcpCanvasExecutor));
+      // [畫圖本能 Phase 2.2 2026-11-27] 建 diagram 節點＋渲染一次完成
+      tools.add(CanvasAddDiagramTool(mcpCanvasExecutor));
       // [因果引擎 L4 2026-09-12] 狀態分叉——可執行的反事實（快照→干預→diff→還原）
       tools.add(CausalForkTool(mcpCanvasExecutor));
       tools.add(CanvasDetectCrossingsTool(mcpCanvasExecutor));
@@ -300,6 +347,9 @@ class AgentToolRegistry {
     if (vaultSendToCanvasCallback != null) {
       tools.add(VaultSendToCanvasTool(onSendToCanvas: vaultSendToCanvasCallback));
     }
+    // [清單1-P3 2026-12-10] 概念抽取批次入口——vault 文字→蜂兵抽取→
+    // EntityRelationStore（3D 星系圖譜）。夜戰分批限量（DGX 禮貌）。
+    tools.add(ConceptExtractTool());
 
     // [教練 Agent 2026-07-22] Phase E — Agent 本地知識庫工具
     tools.add(AgentSearchKnowledgeTool());
@@ -328,9 +378,49 @@ class AgentToolRegistry {
         disabledNamesProvider: disabledSkillNames));
     tools.add(SkillLoadTool(skillCatalog,
         disabledNamesProvider: disabledSkillNames));
+    // [目錄式 Skill 刀② 2026-12-02 搬家清單5] 附屬檔讀取通道
+    tools.add(SkillReadFileTool(skillCatalog,
+        disabledNamesProvider: disabledSkillNames));
+
+    // [插槽行為化 v2 2026-11-26 Blue 拍板③] 羅盤精靈工具管家——
+    // 「工具去找羅盤精靈要」的「要」本體（slot_request）＋網頁插槽軟通道
+    // （slot_invoke，C5 缺口本體）。單一工具＋動態清單（防呆：一卡一工具爆）。
+    tools.add(SlotRequestTool());
+    tools.add(SlotInvokeTool());
+
+    // [SOP.md 渲染器 刀⓪ 2026-12-10] sop_render——SOP 資料夾→共視畫布。
+    // 入口走既有工具通道（紅線3：不開新按鈕）；渲染冪等、寫入走正規
+    // setCanvasProps/addRelation 管線。圖層延遲取（工具呼叫當下才建，
+    // 避免啟動期搶 DB 連線）。
+    tools.add(SopRenderTool(
+      graphFactory: () => EntityGraphService.withSqliteCanvasStore(
+        memoryStore: MemoryStore(),
+        doorStore: ProjectDoorStore(),
+        assetStore: DigitalAssetRegistryStore(),
+      ),
+    ));
+
+    // [SOP.md 刀② 60分檔 2026-12-10] sop_run——執行層活體入口。
+    // 序盤器三件套（Runner＋GateFlow 拍板卡＋WriteGate 針孔）組裝。
+    // 執行接縫＝本 registry 既有工具通道（tool: 行對位）——
+    // seam 的 registry 晚接（registry 本體在本函數尾建，先工具後接線）。
+    // 圖服務與 sop_render 同款延遲取。
+    final sopRunTool = SopRunTool(
+      seam: SopRunToolSeam(
+        unitSeam: null,
+        graphFor: (c) => EntityGraphService.withSqliteCanvasStore(
+          memoryStore: MemoryStore(),
+          doorStore: ProjectDoorStore(),
+          assetStore: DigitalAssetRegistryStore(),
+        ),
+      ),
+    );
+    tools.add(sopRunTool);
 
     // [教練 Agent 2026-08-17 Token 樹精簡] tool_help 隨需查詢——註冊後自引用
     final registry = AgentToolRegistry(tools: tools);
+    // [SOP.md 刀②] 執行接縫後接線——registry 出爐了，把工具通道綁給 sop_run
+    sopRunTool.seam.attach(SopToolRegistrySeam(registry));
     registry.register(ToolHelpTool(registry));
     // [小葵 2026-09-22 Blue 設計] 工具櫃檯——向量遞工具（prompt 工具區
     // 從 8.5K 型錄縮成一行指引）
@@ -353,6 +443,10 @@ class AgentToolRegistry {
   void register(AgentTool tool) {
     _tools[tool.name] = tool;
   }
+
+  /// [插槽行為化 v2 2026-11-26] 工具註銷——偵察 S4「只進不出」缺口補齊。
+  /// 回傳是否真有移除（名字不存在＝false，不 throw，動態增減安全）。
+  bool unregister(String toolName) => _tools.remove(toolName) != null;
 
   AgentTool? get(String name) => _tools[name];
 
@@ -420,3 +514,13 @@ class ToolHelpTool extends AgentTool {
     return AgentToolResult.success(tool.toFullDescription());
   }
 }
+
+// ------------------------------------------------------------------
+// [記憶收斂戰線・刀2 2026-11-25] mirrorL0ToAgentMemories 整支刪除。
+// 丁1 補圓（體檢 B-01「一記憶一真相源」）的鏡像職責由 MemoryGateway
+// .writeFact ④ 步原生雙落庫取代（agent_memories 真相源＋memories 向量
+// 鏡像同管線）——「先寫主再鏡像」的 fail-open 雙寫自此消滅（report
+// §3.3 遷移映射表 W5 行「消失」）。呼叫點（上方 MemoryWriteTool.onL0Write）
+// 同刀改接 gateway。
+// ------------------------------------------------------------------
+

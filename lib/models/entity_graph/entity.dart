@@ -184,6 +184,10 @@ enum WorkflowNodeType {
   /// 被採用的自動掛 coCreated: true（機制 4 共視產物標記）。
   /// 共識往返的畫布載體（使用者 2026-08-25 簽核：幽靈節點形態不做，素材池承擔）。
   materialPool,
+  /// [畫圖本能 Phase 2.1 2026-11-27] 結構圖節點——Mermaid 碼為本體真相源，
+  /// mermview 渲染只是快取（渲染失敗降級顯示碼，寧降級不假成功）。
+  /// 可經 canvas_auto_layout(expand_diagram:) 展開成可拖可改的真節點連線。
+  diagram,
 }
 
 /// 資料流型別 — 連線的資料型別。

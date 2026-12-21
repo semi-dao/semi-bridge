@@ -14,7 +14,6 @@ import 'package:bridge_app/theme/bridge_design_system.dart';
 import 'package:flutter/material.dart';
 import '../theme/tier.dart';
 import '../theme/tier_style.dart';
-import '../theme/bridge_design_system.dart';
 
 class FileExportPanel extends StatefulWidget {
   const FileExportPanel({super.key});

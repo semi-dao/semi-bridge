@@ -91,11 +91,21 @@ class IdentityReembedService {
 
           db.execute(
             "UPDATE asset_index SET embedding = vector_as_f32(?), "
-            "  content_text = ?, embed_source = 'identity', "
-            "  indexed_at = ? WHERE file_path = ?",
+                "  content_text = ?, embed_source = 'identity', "
+                // [小葵 2026-12-11 blade7 狀態機修復] 嵌入成功 → 一併轉
+                // indexed（防「有向量卡 pending」隱形病——SELECT 只撈
+                // indexed，但 race 下（掃描重插後）同一列可能非 indexed）。
+                // [小葵 2026-12-16 版本蓋章] embedOne 回傳 result.modelVersion
+                // 一併寫入 embed_model_version——identity 線 917 筆未蓋章的
+                // 病根（hybrid_search 硬過濾 embed_model_version → 新嵌入被
+                // 檢索排除＝「抓不到」頭號嫌疑，見 vector-ghost forensics）。
+                "  embed_model_version = ?, "
+                "  index_status = 'indexed', "
+                "  indexed_at = ? WHERE file_path = ?",
             [
               jsonEncode(result.vector),
               clamped,
+              result.modelVersion,
               DateTime.now().millisecondsSinceEpoch,
               relPath,
             ],

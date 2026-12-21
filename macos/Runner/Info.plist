@@ -26,6 +26,8 @@
 	<string>$(PRODUCT_COPYRIGHT)</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>橋樑需要使用麥克風，將你的語音轉成聊天輸入文字。</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>橋樑需要驗證你是這台電腦的帳號主人，才會執行金鑰、付款、除痕這類敏感操作。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>橋樑需要語音辨識權限，將你的自然語言輸入轉成文字。</string>
 	<key>NSMainNibFile</key>

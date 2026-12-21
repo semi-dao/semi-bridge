@@ -27,7 +27,10 @@ import '../../../models/conversation.dart';
 import '../../../models/second_brain_file_index.dart';
 import '../../../models/second_brain_trace.dart';
 import '../../../services/agent_motivation_engine.dart';
+import '../../../services/growth/growth_ledger.dart'; // [RSI-B+ 切片2] 使用者回饋入帳
 import '../../../services/brain_container/brain_container_service.dart';
+import '../../../services/brain_container/memory_gateway.dart'; // [刀4] W8 寫路收編
+import '../../../services/memory_layer_service.dart'; // [刀4] MemoryLayer（writeFact layer 參數）
 import '../../../services/brain_progress_store.dart';
 import '../../../services/conversation_store.dart';
 import '../../../services/memory_store.dart';
@@ -380,6 +383,31 @@ class ChatMemoryHandler {
     await ConversationStore.save(updatedConv);
     _onConversationUpdated(updatedConv);
 
+    // [RSI-B+ 切片2 2026-12-10] 使用者回饋通道（Reflexion 外部訊號）——
+    // 回饋事件入 GrowthLedger（kind='user_feedback'，高權重外部訊號：
+    // 2608.03392 §10「保留外部 accept-reject 稽核則六模型全面改善」）。
+    // inaccurate/muted = 負訊號（Blue 的 👎 = 強訊號）；accurate = 正訊號。
+    // 掛點在卡片層 handler（chat_controller 凍結法禁動——AnswerFeedbackBar
+    // 本就走這條 callback 鏈，零新入口、UI 零改動）。fail-open 在 emit 內。
+    // origin='real'：這是使用者本人的動作，資料主權上屬真實互動資料。
+    try {
+      GrowthLedger.instance.emit(
+        sourceOrgan: 'answer_feedback_bar',
+        sourceRef: message.id,
+        kind: 'user_feedback',
+        payload: {
+          'verdict': feedbackValue, // accurate/inaccurate/muted
+          'polarity': feedback == TransurfingInsightFeedback.accurate
+              ? 'positive'
+              : 'negative',
+          'excerpt': message.content.length > 80
+              ? '${message.content.substring(0, 80)}…'
+              : message.content,
+          'conversation': conv.id,
+        },
+      );
+    } catch (_) {} // fail-open：記帳失敗不擋回饋本身
+
     _triggerFlash(
       flashText: _answerFeedbackFlashText(feedback, progressChange),
       motivation: motivation,
@@ -628,7 +656,25 @@ class ChatMemoryHandler {
                                           final text = newMemoryController.text
                                               .trim();
                                           if (text.isNotEmpty) {
-                                            await MemoryStore.add(text);
+                                            // [記憶收斂戰線・刀4 2026-11-26]
+                                            // W8 prefs 寫路封存：原
+                                            // MemoryStore.add（prefs 幽靈
+                                            // 副本）退役——改派正規入口
+                                            // MemoryGateway.writeFact
+                                            // （report §3.3 W8 映射：
+                                            // layer L8 對話精華；memories
+                                            // 鏡像由管線雙落庫原生完成，
+                                            // 下方 writeMemory 薄殼轉接
+                                            // 保留＝rooms/收錄行為不動）。
+                                            await MemoryGateway.instance
+                                                .writeFact(
+                                              content: text,
+                                              layer: MemoryLayer.l8Talks,
+                                              source: MemorySource.idea,
+                                              speaker:
+                                                  MemorySpeaker.user, // [出處戳]
+                                              title: text,
+                                            );
                                             await BrainContainerService.instance
                                                 .writeMemory(
                                               content: text,

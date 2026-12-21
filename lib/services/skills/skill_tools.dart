@@ -303,9 +303,16 @@ class SkillSearchTool extends AgentTool {
 
   @override
   Future<AgentToolResult> execute(Map<String, dynamic> args) async {
-    final query = (args['query'] as String?)?.trim() ?? '';
+    // [3.5刀 2026-12-02 活體鏈] 參數名別名容錯——vLLM 病歷同款坑：agent 常把
+    // query 寫成 q/keyword/searchTerm，旧版要求精確 query → 空字串 → 0 筆
+    // 「誠實空結果」＝假成功（表面搜不到，實為參數被靜默丟棄）
+    final query = (args['query'] ?? args['q'] ?? args['keyword'] ??
+            args['searchTerm'] ?? args['search'] ?? '')
+        .toString()
+        .trim();
     if (query.isEmpty) {
-      return AgentToolResult.failure('請提供 query 參數', toolName: name);
+      return AgentToolResult.failure(
+          '請提供 query 參數（搜尋詞）', toolName: name);
     }
     try {
       final result = await SkillTools.search(
@@ -362,10 +369,87 @@ class SkillLoadTool extends AgentTool {
       if (!result.success) {
         return AgentToolResult.failure(result.error ?? '未知錯誤', toolName: name);
       }
-      return AgentToolResult.success(
-          '${result.name}\n\n${result.body ?? ''}');
+      // [目錄式 Skill 刀②提示面 2026-12-02] 目錄式 skill：本體結尾附
+      // 附屬檔清單＋skill_read_file 用法（agent 才「知道」還有哪些檔可挖）
+      var body = '${result.name}\n\n${result.body ?? ''}';
+      final entry = catalog.find(slug);
+      if (entry != null && entry.attachedFiles.isNotEmpty) {
+        body += '\n\n〔本 skill 為目錄式，另附 ${entry.attachedFiles.length} 個檔案'
+            '（需要的話用 skill_read_file(slug, path) 讀）：\n'
+            '${entry.attachedFiles.map((f) => '  - $f').join('\n')}〕';
+      }
+      return AgentToolResult.success(body);
     } catch (e) {
       return AgentToolResult.failure('skill_load 失敗：$e', toolName: name);
     }
+  }
+}
+
+/// [目錄式 Skill 刀② 2026-12-02 搬家清單5] 讀目錄式 skill 的附屬檔
+/// （references/ scripts/ assets/）。lazy 語義：目錄清單進 prompt，
+/// 內容用到才讀——與 Claude skill 規範同構。
+class SkillReadFileTool extends AgentTool {
+  final SkillCatalog catalog;
+  final Set<String> Function() disabledNamesProvider;
+
+  SkillReadFileTool(
+    this.catalog, {
+    Set<String> Function()? disabledNamesProvider,
+  }) : disabledNamesProvider = disabledNamesProvider ?? _defaultDisabled;
+
+  @override
+  String get name => 'skill_read_file';
+
+  @override
+  String get description =>
+      '讀取目錄式 skill 的附屬檔案（skill_load 回傳結尾會附檔案清單）。'
+      'slug＝skill 名稱，path＝相對路徑（如 references/api.md）。';
+
+  @override
+  List<AgentToolParamSpec> get paramSpecs => [
+        AgentToolParamSpec(
+          name: 'slug',
+          description: 'skill 名稱（skill_search 回傳的 slug）',
+          required: true,
+        ),
+        AgentToolParamSpec(
+          name: 'path',
+          description: '附屬檔相對路徑（例：references/api.md）',
+          required: true,
+        ),
+      ];
+
+  @override
+  Future<AgentToolResult> execute(Map<String, dynamic> args) async {
+    final slug = (args['slug'] as String?)?.trim() ?? '';
+    // 參數名容錯（vLLM 字串化病歷：agent 常把 path 寫成 file/filePath）
+    final relPath = (args['path'] ?? args['file'] ?? args['filePath'] ?? '')
+        .toString()
+        .trim();
+    if (slug.isEmpty || relPath.isEmpty) {
+      return AgentToolResult.failure('請提供 slug 與 path 參數', toolName: name);
+    }
+    if (disabledNamesProvider().contains(slug)) {
+      return AgentToolResult.failure('skill「$slug」已被停用', toolName: name);
+    }
+    final entry = catalog.find(slug);
+    if (entry == null) {
+      return AgentToolResult.failure(
+          '找不到 skill「$slug」——先用 skill_search 確認名稱', toolName: name);
+    }
+    if (entry.dirPath == null) {
+      return AgentToolResult.failure(
+          'skill「$slug」是單檔式，沒有附屬檔——用 skill_load 讀本體即可',
+          toolName: name);
+    }
+    final content = await catalog.readAttachedFile(entry, relPath);
+    if (content == null) {
+      // 誠實報錯＋給清單（agent 可自我修正路徑，不盲猜）
+      return AgentToolResult.failure(
+          '讀不到「$slug/$relPath」——該 skill 的附屬檔清單：'
+          '${entry.attachedFiles.isEmpty ? '（無附屬檔）' : entry.attachedFiles.join(', ')}',
+          toolName: name);
+    }
+    return AgentToolResult.success('$slug/$relPath\n\n$content');
   }
 }

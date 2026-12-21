@@ -11,6 +11,10 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import '../causal/causal_ledger_service.dart'; // [RSI P2] fork 帳鏡像率讀者
+import '../growth/growth_ledger.dart'; // [RSI P2] 行為差異指標讀者（唯讀）
+import '../life_tree/life_tree_store.dart'; // [RSI P2] 生命樹計數讀者
+
 /// compass.self 儀表快照
 class CompassSelfMetrics {
   final int k1Judgments; // K1 判斷總數
@@ -26,6 +30,11 @@ class CompassSelfMetrics {
   final double coverage; // 器官覆蓋率（0-1）
   final int dreams; // 生命樹夢境結論卡數
   final int unrevisited; // 遺憾清單長度
+  // [RSI P0 2026-11-27 Task 0.2] redflag.stall_days——紅旗停帳天數：
+  // decision_cards MAX(opened_at) 距今天數。制式遷移後紅旗 22 天零新卡，
+  // 之前無 gauge 分辨「失靈」還是「康復」——這把尺就是分辨器。
+  // -1 = decision_cards 表不可讀（資料源故障，非停帳）。
+  final int redFlagStallDays;
   final DateTime computedAt;
 
   const CompassSelfMetrics({
@@ -42,6 +51,7 @@ class CompassSelfMetrics {
     required this.coverage,
     required this.dreams,
     required this.unrevisited,
+    this.redFlagStallDays = 0,
     required this.computedAt,
   });
 
@@ -71,6 +81,14 @@ class CompassSelfMetrics {
     if (unrevisited >= 10) {
       flags.add('遺憾清單 $unrevisited 條未重評——夢境議程積壓');
     }
+    // [RSI P0 2026-11-27 Task 0.2] 紅旗停帳——decision_cards 超過 7 天
+    // 零新卡（遷移後 22 天懸案的偵測器）。-1=資料源故障，單獨立紅。
+    if (redFlagStallDays == -1) {
+      flags.add('redflag.stall_days 資料源故障——decision_cards 不可讀');
+    } else if (redFlagStallDays > 7) {
+      flags.add('紅旗停帳 $redFlagStallDays 天——主動決策卡零新卡，'
+          '紅旗偵測可能失靈（康復需新卡開張證據）');
+    }
     return flags;
   }
 
@@ -87,6 +105,7 @@ class CompassSelfMetrics {
         'coverage': coverage,
         'dreams': dreams,
         'unrevisited': unrevisited,
+        'redflag_stall_days': redFlagStallDays,
         'computed_at': computedAt.toIso8601String(),
       };
 }
@@ -113,7 +132,7 @@ class CompassSelfGauge {
     final home = _home;
     var p = '$home/Library/Application Support/$base/$file';
     if (!File(p).existsSync()) {
-      p = '$home/Library/Application Support/farm.semiwasabi.bridgeApp/$file';
+      p = '$home/Library/Application Support/bridge_app/$file';
     }
     return sqlite3.open(p);
   }
@@ -144,6 +163,7 @@ class CompassSelfGauge {
 
         var pending = 0, meds = 0, pits = 0, cogWounds = 0;
         double cov = 0;
+        var stallDays = 0;
         try {
           final compass = _open('bridge_app', 'compass_store.db');
           try {
@@ -163,11 +183,25 @@ class CompassSelfGauge {
             final withRule = _count(compass,
                 "SELECT COUNT(DISTINCT r.organ_id) FROM compass_rules r JOIN compass_organs o ON o.id = r.organ_id WHERE r.status='active'");
             cov = total > 0 ? withRule / total : 0.0;
+            // [RSI P0 2026-11-27 Task 0.2] redflag.stall_days——最後一張
+            // decision_card 開卡距今天數（MAX(opened_at) 直查，只讀）。
+            // 表不存在/無卡 → -1（資料源故障語意，與「停帳 N 天」分開）。
+            try {
+              final r = compass.select(
+                  'SELECT MAX(opened_at) AS m FROM decision_cards');
+              final m = r.isEmpty ? null : r.first['m'] as String?;
+              final last = m == null ? null : DateTime.tryParse(m);
+              stallDays =
+                  last == null ? -1 : now.difference(last).inDays;
+            } catch (_) {
+              stallDays = -1;
+            }
           } finally {
             compass.close();
           }
         } catch (e) {
           debugPrint('[CompassSelf] compass 源失敗（給 0 不炸）: $e');
+          stallDays = -1;
         }
 
         return CompassSelfMetrics(
@@ -184,6 +218,7 @@ class CompassSelfGauge {
           coverage: cov,
           dreams: dreams,
           unrevisited: unrev,
+          redFlagStallDays: stallDays,
           computedAt: now,
         );
       } finally {
@@ -195,9 +230,84 @@ class CompassSelfGauge {
         k1Judgments: 0, k1Need: 0, k1Escalated: 0, k1EscalateRate: 0,
         k1RuleShare: 0, selfHeals: 0, pendingWounds: 0, cognitiveWounds: 0,
         medicines: 0, pitfalls: 0, coverage: 0, dreams: 0, unrevisited: 0,
+        redFlagStallDays: -1, // 全源失靈——誠實標故障，不假裝 0 天
         computedAt: now,
       );
     }
+  }
+
+  /// [RSI P0 2026-11-27 Task 0.2] redflag.stall_days 輕量直查（心跳探針用，
+  /// 免跑全儀表）。decision_cards MAX(opened_at) 距今天數；
+  /// 表不可讀/無卡 → -1（故障語意）。
+  int redFlagStallDays() {
+    try {
+      final compass = _open('bridge_app', 'compass_store.db');
+      try {
+        final r =
+            compass.select('SELECT MAX(opened_at) AS m FROM decision_cards');
+        final m = r.isEmpty ? null : r.first['m'] as String?;
+        final last = m == null ? null : DateTime.tryParse(m);
+        return last == null
+            ? -1
+            : DateTime.now().difference(last).inDays;
+      } finally {
+        compass.close();
+      }
+    } catch (_) {
+      return -1;
+    }
+  }
+
+  /// [RSI P2 2026-11-27 Task 2.2] 行為差異指標——RSI 的自證面（7 天窗口）。
+  /// 四條全從既有資料源直讀（儀表是讀者不是寫者）：
+  /// - tree.new_branch_7d：生命樹 7 天內新枝數（growth 長枝的直接證據）
+  /// - dream.card_cited_7d：教訓被 prompt 軌引用次數（兩條軌 lesson_cited emit 計數）
+  /// - redflag.stall_days：紅旗停帳天數（既有 redFlagStallDays）
+  /// - fork.mirrored_ratio：fork 鏡像率%（0-100，-1=無 fork 帳）
+  /// fail-open：任一源故障給 -1（誠實標故障，不假裝 0）。
+  Map<String, int> behaviorMetrics() {
+    final m = <String, int>{};
+    // ① new_branch_7d——LifeTree 直查
+    try {
+      m['tree.new_branch_7d'] = LifeTreeStore.instance.newBranchCount(days: 7);
+    } catch (_) {
+      m['tree.new_branch_7d'] = -1;
+    }
+    // ② card_cited_7d——growth_ledger lesson_cited 計數
+    m['dream.card_cited_7d'] =
+        GrowthLedger.instance.countSince(kind: 'lesson_cited');
+    // ③ stall_days——既有輕量直查
+    m['redflag.stall_days'] = redFlagStallDays();
+    // ④ mirrored_ratio——fork 帳鏡像率（工具失敗教訓卡同款確定性算法）
+    try {
+      final forks = [
+        for (final e in CausalLedger.instance.recentEntries(limit: 2000))
+          if (e.toolName == 'causal_fork') e
+      ];
+      if (forks.isEmpty) {
+        m['fork.mirrored_ratio'] = -1;
+      } else {
+        final ids = LifeTreeStore.instance.mirroredLedgerIds();
+        final hit = forks.where((e) => e.id != null && ids.contains(e.id)).length;
+        m['fork.mirrored_ratio'] = (hit * 100 / forks.length).round();
+      }
+    } catch (_) {
+      m['fork.mirrored_ratio'] = -1;
+    }
+    return m;
+  }
+
+  /// 行為指標文字版（compass_read/簡報用；故障誠實標 -1）
+  String behaviorBriefing(Map<String, int> m) {
+    String v(String k) {
+      final n = m[k] ?? -1;
+      return n < 0 ? '資料源故障' : '$n';
+    }
+
+    return '- tree.new_branch_7d：${v('tree.new_branch_7d')}（生命樹 7 天新枝）\n'
+        '- dream.card_cited_7d：${v('dream.card_cited_7d')}（教訓被引用次數）\n'
+        '- redflag.stall_days：${v('redflag.stall_days')}\n'
+        '- fork.mirrored_ratio：${v('fork.mirrored_ratio')}%';
   }
 
   int _count(Database db, String sql) {
@@ -226,6 +336,11 @@ class CompassSelfGauge {
     buf.writeln();
     buf.writeln('**生命樹**');
     buf.writeln('- 夢境結論卡 ${m.dreams} 張｜遺憾清單 ${m.unrevisited} 條');
+    buf.writeln();
+    buf.writeln('**紅旗帳單**');
+    buf.writeln(m.redFlagStallDays < 0
+        ? '- redflag.stall_days：資料源故障（decision_cards 不可讀）'
+        : '- 距最後一張決策卡：${m.redFlagStallDays} 天');
     final flags = m.redFlags();
     if (flags.isNotEmpty) {
       buf.writeln();

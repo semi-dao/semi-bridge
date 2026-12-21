@@ -16,6 +16,8 @@ import 'local_model_runtime_service.dart'; // [教練 Agent 2026-08-05] resolveS
 import 'sovereignty/data_path_gate.dart'; // [資料主權 P0-b] DataPathGrade/Class/Purpose
 import 'sovereignty/data_path_interceptor.dart'; // [資料主權 P0-b] 主幹 Dio 咽喉 interceptor
 import 'agent_loop/agent_provider_profile.dart'; // [教練 Agent 2026-07-18] Provider 能力適配
+import 'agent_loop/monologue_guard.dart'; // [獨白洩漏根治 2026-11-28] reasoning fallback 品質閘
+import 'agent_loop/language_follow.dart'; // [語言跟隨引擎 2026-11-28] 語言事實（本軌無對話上下文，由最後一則訊息偵測）
 import 'agent_loop/agent_profile_store.dart'; // [教練 Agent 2026-07-18] 自進化 ProviderProfileStore
 import 'brain_container/brain_container_service.dart'; // [教練 Agent 2026-07-03]
 import 'intent_classifier.dart';
@@ -77,10 +79,25 @@ class RealStreamUsage {
 }
 
 class ApiService {
+  // [DGX 2026-12-01 病理] 請求採樣計數器
+  static int _reqDumpSeq = 0;
   // [小葵 2026-09-21 收尾驗收] 串流真值——_doStreamRequest 攔到的 usage
   // （stream_options.include_usage 最後 chunk 回的真實 token 數）
   static RealStreamUsage? _lastStreamUsage;
   static final Dio _dio = _createDio();
+
+  // [強制結束刀 2026-12-03 Blue 令] 回合級中止權——App 自體的斷頭台。
+  // 停止鍵/看門狗咬合都呼叫 abortActiveTurn()：正在進行中的 LLM HTTP
+  // stream 即時掐斷（不再是「等這輪 LLM 回來才生效」的遲鈍取消）。
+  // token 每次 abort 後重建，避免誤殺後續合法請求。
+  static CancelToken _turnCancelToken = CancelToken();
+  static void abortActiveTurn() {
+    if (!_turnCancelToken.isCancelled) {
+      debugPrint('[ApiService] ⛔ abortActiveTurn——掐斷進行中的 LLM 請求');
+      _turnCancelToken.cancel('使用者/系統強制結束本輪');
+    }
+    _turnCancelToken = CancelToken();
+  }
 
   static Dio _createDio() {
     final dio = Dio(
@@ -136,6 +153,14 @@ class ApiService {
     if (await StorageService.getLocalOnly()) {
       debugPrint('[T7④TRACE] _getBaseUrl localOnly → 本地 endpoint');
       return await StorageService.getLocalModelEndpoint() ?? 'http://127.0.0.1:18789';
+    }
+    // [DGX 2026-12-01 補刀2] 明選 dgx＝直連 18500 隧道——先於路由層。
+    // 病例：BrandLadder init/reset 異步把 routedBaseUrl 覆寫成 glm 的
+    // z.ai URL（死鑰匙）→ dgx-local token 打 z.ai → 401 連發。
+    // dgx 是本地家庭，使用者的選擇是一票直達，不經任何雲端階梯。
+    final storedForDgx = await StorageService.getProvider();
+    if (storedForDgx == 'dgx') {
+      return ProviderRegistry.baseUrlOf('dgx') ?? 'http://127.0.0.1:18500';
     }
     // [T7① 2026-10-16 編織線 D7] 分流只有一個腦——一律先吃 ProviderRouter
     // 路由結果（chat_controller 每輪 setCurrent；使用者明選 provider 時
@@ -366,13 +391,18 @@ class ApiService {
     // 根據意圖取得對應 persona
     final persona = PersonaPrompt.getPersonaByIntent(intentName);
 
+    // [語言跟隨引擎 2026-11-28] 本軌（ApiService 直連，Agent Loop 未啟用時）
+    // 無對話層屬性可讀——由最後一則使用者訊息就地偵測（'other'＝null＝零回歸）。
+    final langDetected = LanguageFollow.detect(lastUserMsg);
+    final replyLanguage = langDetected == 'other' ? null : langDetected;
+
     // 組合 system prompt（加入自動搭橋能力說明）
     final bridgeCapabilities = _buildBridgeCapabilities();
     final companionPrompt = _buildActiveCompanionPrompt();
     final projectDoorPrompt = _buildProjectDoorPrompt(activeProjectDoor);
 
     final systemContent =
-        '''${PersonaPrompt.build(memories: allMemories, intentName: intentName, intentIcon: intentIcon)}
+        '''${PersonaPrompt.build(memories: allMemories, intentName: intentName, intentIcon: intentIcon, replyLanguage: replyLanguage)}
 
 $persona
 
@@ -772,6 +802,12 @@ $bridgeCapabilities''';
     Object e,
     ApiErrorCategory category,
   ) async {
+    // [強制結束刀 2026-12-03] 主動掐斷（cancel）原樣放行——包成人話
+    // Exception 會讓上層丟失 DioExceptionType.cancel 型別，AgentLoop
+    // 就認不出「這是使用者按停止」而誤報成 API 錯誤紅字。
+    if (e is DioException && e.type == DioExceptionType.cancel) {
+      return e;
+    }
     String raw;
     if (e is DioException) {
       final data = e.response?.data;
@@ -1014,6 +1050,11 @@ $bridgeCapabilities''';
           profile: profile,
         );
       } catch (e) {
+        // [強制結束刀 2026-12-03] 使用者/系統主動掐斷＝立即放棄，
+        // 不進任何重試路徑（取消不是暫時錯誤，重試＝復活被砍的輪）。
+        if (e is DioException && e.type == DioExceptionType.cancel) {
+          rethrow;
+        }
         // 最後一次嘗試 → 直接丟出
         if (attempt == effectiveMaxRetries) {
           debugPrint('[ApiService] retry 累計 $attempt 次仍失敗，放棄: $e');
@@ -1141,12 +1182,24 @@ $bridgeCapabilities''';
     // 舊路徑只能 chars÷4 估算，中文低估 2-6 倍，不能當測試依據。
     // 保守送法：只在請求沒設過 stream_options 時補上（不覆寫既有設定）。
     httpRequestData['stream_options'] ??= {'include_usage': true};
+    // [DGX 2026-12-01] 送出前落檔（失敗請求也看得到 payload——
+    // 262145-token 爆炸案的取證點）
+    try {
+      final pre = io.File('/tmp/dgx_presend.json');
+      pre.writeAsStringSync(jsonEncode({
+        'ts': DateTime.now().toIso8601String(),
+        'body': httpRequestData,
+      }));
+    } catch (_) {}
     final response = await _dio.post(
       '$resolvedUrl/chat/completions',
       options: Options(
         headers: {'Authorization': 'Bearer $token'},
         responseType: ResponseType.stream,
       ),
+      // [強制結束刀 2026-12-03] 掛上回合級中止權——abortActiveTurn()
+      // 呼叫即刻掐斷這條 stream（停止鍵即時生效）。
+      cancelToken: _turnCancelToken,
       data: httpRequestData, // [教練 Agent 2026-07-30] 用移除 _provider 後的 data
     );
 
@@ -1154,6 +1207,9 @@ $bridgeCapabilities''';
     final contentBuf = StringBuffer();
     final reasoningBuf = StringBuffer();
     final lineBuf = StringBuffer();
+    // [DGX 2026-12-01 原生工具協議] delta.tool_calls 累積桶
+    final toolCallBuckets = <int, StringBuffer>{};
+    final toolCallNames = <int, StringBuffer>{};
 
     // [教練 Agent 2026-07-19] 用 utf8.decoder stream transformer 處理 chunk 邊界
     // 逐 chunk utf8.decode 會在中文多位元組中間斷裂（FormatException）
@@ -1216,6 +1272,29 @@ $bridgeCapabilities''';
               contentBuf.write(contentDelta);
             }
 
+            // [DGX 2026-12-01 原生工具協議] vLLM qwen3_xml parser 把
+            // 工具呼叫放進 delta.tool_calls（content 恆空）。增量累積：
+            // index 分桶 + name/arguments 片段拼接。
+            final toolCallDeltas = delta['tool_calls'] as List?;
+            if (toolCallDeltas != null) {
+              for (final tcRaw in toolCallDeltas) {
+                final tc = tcRaw as Map<String, dynamic>;
+                final idx = (tc['index'] as int?) ?? 0;
+                final bucket = toolCallBuckets.putIfAbsent(idx, () => StringBuffer());
+                final fn = tc['function'] as Map<String, dynamic>?;
+                if (fn != null) {
+                  final nameDelta = fn['name'] as String?;
+                  if (nameDelta != null && nameDelta.isNotEmpty) {
+                    toolCallNames.putIfAbsent(idx, () => StringBuffer()).write(nameDelta);
+                  }
+                  final argsDelta = fn['arguments'] as String?;
+                  if (argsDelta != null && argsDelta.isNotEmpty) {
+                    bucket.write(argsDelta);
+                  }
+                }
+              }
+            }
+
             final reasoningDelta = delta['reasoning_content'] as String?;
             if (reasoningDelta != null && reasoningDelta.isNotEmpty) {
               reasoningBuf.write(reasoningDelta);
@@ -1228,7 +1307,33 @@ $bridgeCapabilities''';
       }
     }
 
-    final content = contentBuf.toString();
+    var content = contentBuf.toString();
+
+    // [DGX 2026-12-01 原生工具協議] vLLM qwen3_xml 把工具呼叫放在
+    // delta.tool_calls（content 空）。轉成 App 內部文字協議格式——
+    // downstream（AgentToolCallParser/AgentLoop/nudge）零改動：
+    // 適配器模式，邊界就在 client 端。
+    if (toolCallBuckets.isNotEmpty) {
+      final sb = StringBuffer(content.isNotEmpty ? '$content\n\n' : '');
+      final idxs = toolCallBuckets.keys.toList()..sort();
+      for (final idx in idxs) {
+        final name = (toolCallNames[idx]?.toString() ?? '').trim();
+        var args = toolCallBuckets[idx].toString().trim();
+        // arguments 是 JSON 字串（OpenAI 慣例）——包成 {"name":...,"args":...}
+        Map<String, dynamic> parsedArgs;
+        try {
+          parsedArgs = (args.isEmpty ? <String, dynamic>{} : jsonDecode(args)) as Map<String, dynamic>;
+        } catch (_) {
+          parsedArgs = {'_raw': args};
+        }
+        sb.write('<<<tool_call>>>');
+        sb.write(jsonEncode({'name': name, 'args': parsedArgs}));
+        sb.write('<<<tool_call_end>>>\n');
+      }
+      content = sb.toString().trim();
+      debugPrint('[ApiService] 原生 tool_calls 轉文字協議：'
+          '${toolCallBuckets.length} 個呼叫');
+    }
 
     // [小葵 2026-09-21 收尾驗收] 真值優先記帳——有攔到 usage 用真值並標
     // estimated=false；沒有才退回 chars÷4 估算（中文低估但同方向）。
@@ -1265,22 +1370,73 @@ $bridgeCapabilities''';
       }
     }
 
+    // [DGX 2026-12-01 病理採樣] 每次完整 payload 落檔供離線重放（ Always）
+    try {
+      _reqDumpSeq++;
+      final dbg = io.File('/tmp/dgx_req_${_reqDumpSeq}.json');
+      dbg.writeAsStringSync(jsonEncode({
+        'ts': DateTime.now().toIso8601String(),
+        'url': resolvedUrl,
+        'body': httpRequestData,
+        'content_len': content.length,
+        'reasoning_len': reasoningBuf.length,
+      }));
+    } catch (_) {}
+    // [DGX 2026-12-01 空回應診斷] content 空時印出 stream 尾巴證據
+    if (content.isEmpty) {
+      debugPrint('[ApiService] ⚠️ stream 空內容——reasoning=${reasoningBuf.length} chars，'
+          'usage=${_lastStreamUsage?.promptTokens ?? 'na'} prompt tokens，'
+          'provider=${apiData['_provider']}，model=${apiData['model']}');
+    }
     if (content.isNotEmpty) return content;
 
     // [小葵 2026-10-01 Blue 令] 本地 reasoning fallback——content 空但
     // reasoning 有料時，退回 reasoning 文字（寧可給思考過程也不給空）。
     // 適用：enable_thinking 未生效的本地模型／模板不支援 kwargs 的引擎。
     // reasoning 裡通常已含完整回答，剝 <think> 標籤後即為可用文字。
+    // [獨白洩漏根治 2026-11-28] 品質閘——病例（11-28 開光 Q1）：退回的
+    // reasoning 是純英文內部獨白（Hmm, looking at the format examples...）
+    // 直接出站。獨白偵測命中→先試段級剝除留交付句；剝光則回空字串，
+    // 交給 AgentLoop 空回應防護走「注入提示重試」的退回重生成路徑，
+    // 絕不把思考過程當回覆送給使用者。
     final reasoning = reasoningBuf.toString();
     if (reasoning.isNotEmpty) {
       final cleaned = reasoning
           .replaceAll(RegExp(r'<think>|</think>', caseSensitive: false), '')
           .trim();
-      if (cleaned.isNotEmpty) return cleaned;
+      if (cleaned.isNotEmpty) {
+        if (MonologueGuard.looksLikeMonologue(cleaned)) {
+          final salvaged = MonologueGuard.stripMonologue(cleaned);
+          if (salvaged.isNotEmpty &&
+              !MonologueGuard.looksLikeMonologue(salvaged)) {
+            debugPrint('[ApiService] reasoning fallback 獨白品質閘——'
+                '剝除獨白段留交付句（${cleaned.length}→${salvaged.length} chars）');
+            return salvaged;
+          }
+          // 整包都是獨白：回空字串→AgentLoop 空回應防護觸發重生成，
+          // 不讓思考過程冒充回覆出站。
+          debugPrint('[ApiService] reasoning fallback 獨白品質閘——'
+              '全段為內部獨白，回空走重生成路徑');
+          return '';
+        }
+        return cleaned;
+      }
     }
 
     if (profile.supportsReasoningContent) {
-      if (reasoning.isNotEmpty) return reasoning;
+      // [獨白洩漏根治 2026-11-28] 同閘——此路徑同樣不得讓獨白直接出站。
+      if (reasoning.isEmpty) return '';
+      if (MonologueGuard.looksLikeMonologue(reasoning)) {
+        final salvaged = MonologueGuard.stripMonologue(reasoning);
+        if (salvaged.isNotEmpty &&
+            !MonologueGuard.looksLikeMonologue(salvaged)) {
+          return salvaged;
+        }
+        debugPrint('[ApiService] supportsReasoningContent 路徑獨白品質閘——'
+            '回空走重生成路徑');
+        return '';
+      }
+      return reasoning;
     }
 
     return '';
@@ -1427,6 +1583,7 @@ $bridgeCapabilities''';
   static Future<String> completeWithMessagesRaw({
     required List<Map<String, dynamic>> messages,
     String? model,
+    List<Map<String, dynamic>>? tools,
   }) async {
     final baseUrl = await _getBaseUrl();
     final token = await _getToken();
@@ -1463,7 +1620,24 @@ $bridgeCapabilities''';
       'messages': messages,
       'stream': true,
       '_provider': provider,
+      // [DGX q38n 思維鏈解鎖 2026-12-04 Blue 令「給他更長的思維鏈，
+      // 不要再限制他了」] 上午的 enable_thinking:false 是過度矯正——
+      // vLLM --reasoning-parser qwen3 已開，思考走 reasoning 欄位
+      // 不會洩漏 content；攔截器留作保險絲。現在恢復思考（medium effort
+      // 平衡延遲），讓它在複雜任務（讀碼/規劃）有完整推理。
+      // 配方研究=作戰室/BRIDGE/dgx-q38n-調適配方-20261204.md。
+      if (provider == 'dgx')
+        'chat_template_kwargs': {'enable_thinking': true, 'reasoning_effort': 'medium'},
     };
+    // [DGX 2026-12-01 原生工具協議] vLLM 起了 --enable-auto-tool-choice +
+    // --tool-call-parser qwen3_xml——prompt 文字協議會被伺服器半路攔截
+    // （模型輸出 < 就被解析器吞掉 → content 空或殘缺）。原生路：tools
+    // 欄位讓模板+解析器全程接管；delta.tool_calls 在 _doStreamRequest
+    // 轉回 App 內部文字協議（適配器在 client 邊界）。
+    if (tools != null && tools.isNotEmpty) {
+      apiData['tools'] = tools;
+      apiData['tool_choice'] = 'auto';
+    }
     apiData.addAll(profile.apiParamsForHttp);
 
     try {

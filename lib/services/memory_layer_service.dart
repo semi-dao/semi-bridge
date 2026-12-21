@@ -17,8 +17,10 @@ import 'package:flutter/foundation.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'brain_container/brain_database.dart';
-import 'brain_container/memory_provenance_service.dart'; // [小葵 2026-11-11] 出處簽章
+import 'brain_container/memory_gateway.dart'; // [記憶收斂戰線・刀2 2026-11-25] W2 寫入收編
+import 'brain_container/memory_health.dart'; // [OPTIMIZE W2+W5 2026-11-24] until 讀時過濾
 import 'belief_gate.dart'; // [小葵 2026-10-14 M3] L4 信念證據門檻
+import 'package:bridge_app/models/brain_container/memory_source.dart'; // [刀2] gateway 落庫來源標記
 
 /// 層的定義——單一真相源
 enum MemoryLayer {
@@ -92,6 +94,14 @@ class MemoryLayerService {
   /// [小葵 2026-10-14 M3] L4 信念證據門檻：寫 L4 前先過 BeliefGate
   /// （≥3 次一致證據；manualOverride 直通）。其他層不設限。
   /// 拒絕時 throw BeliefGateRejectedError（呼叫端可捕獲降級寫 L7 專案冷存）。
+  ///
+  /// [記憶收斂戰線・刀2 2026-11-25] 落庫改走 [MemoryGateway.writeFact]
+  /// （W2 收編）：agent_memories 真相源＋memories 向量鏡像雙落庫、
+  /// agent_memories_fts 補建、topic 寫時合併、同步簽章全部由 gateway
+  /// 管線原生完成（舊直寫 INSERT 段刪除）。L4 拒絕→throw 的對外契約
+  /// 在本函式保留（dream_once/agent_save_memory 的降 L7 catch 不斷）：
+  /// 先過 gate，拒絕＝一筆未寫直接 throw（gateway 不被呼叫）；通過＝
+  /// 以 manualOverride=true 進 gateway（免 gate 二跑）。
   Future<String> write({
     required MemoryLayer layer,
     required String title,
@@ -112,20 +122,30 @@ class MemoryLayerService {
         throw BeliefGateRejectedError(verdict);
       }
     }
-    final id = 'mem_${DateTime.now().microsecondsSinceEpoch}';
-    db.execute('''
-      INSERT INTO agent_memories
-        (id, title, content, tags, memory_type, layer, owner_companion_id, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
-    ''', [id, title, content, tags, memoryType ?? layer.code.toLowerCase(), layer.code, owner]);
-    // [小葵 2026-11-11 出處簽章] 寫入即簽（async 函式內直接 await）
-    final sig = await MemoryProvenanceService.instance
-        .sign(id, title, owner);
-    if (sig != null) {
-      db.execute('UPDATE agent_memories SET provenance_sig = ? WHERE id = ?',
-          [sig, id]);
+    final result = await MemoryGateway.instance.writeFact(
+      content: content,
+      layer: layer,
+      // tags 語法轉換：W2 舊簽名吃逗號字串 → gateway 吃清單
+      tags: (tags ?? '')
+          .split(',')
+          .map((t) => t.trim())
+          .where((t) => t.isNotEmpty)
+          .toList(),
+      owner: owner,
+      source: MemorySource.chat, // enum 無 agent/layer 值——比照 W4 前例
+      // gate 已在本函式上方把過（L4）或不適用（其他層）——gateway 側直通，
+      // 杜絕雙跑；manualOverride 語意（人類 UI 直通）照舊透傳。
+      manualOverride: true,
+      title: title,
+      memoryType: memoryType,
+    );
+    if (result.agentMemoryId == null) {
+      // 舊直寫路 DB 異常會向上拋——收斂後同契約如實抛（呼叫端 fail-open
+      // 捕獲邏輯照舊生效），降級細節寫進訊息。
+      throw StateError(
+          'MemoryGateway.writeFact 落庫失敗（flags=${result.degradedFlags}）');
     }
-    return id;
+    return result.agentMemoryId!;
   }
 
   /// 工作域全量注入內容（L1+L2+L3）——注入引擎（M3）的資料源。
@@ -136,18 +156,36 @@ class MemoryLayerService {
       return const WorkingMemorySnapshot(entries: [], overCap: []);
     }
     final rows = db.select('''
-      SELECT id, title, content, layer FROM agent_memories
+      SELECT id, title, content, layer, tags, created_at FROM agent_memories
       WHERE layer IN ('L1','L2','L3') AND is_archived = 0
       ORDER BY created_at DESC
     ''');
+    // [OPTIMIZE W2+W5 殘項 2026-11-24] topic supersede 讀時過濾——
+    // 同主題鍵（tag `topic:<key>`）的舊條按寫時合併同一規則（cap=
+    // floor(n×0.2)、n<5→0 小本不許改、舊→新取最舊 cap 條）在讀取瞬間
+    // 重算可見性，被最新條蓋過的舊條不進注入。agent_memories 表無
+    // superseded_by 欄（寫時合併只落在 brain memories 表），故这里是
+    // 純函式重算而非欄位過濾——隱藏非刪除，DB 本體與寫入路徑不動。
+    final supersededIdx = MemoryHealth.topicSupersededIndices(
+      tags: [for (final r in rows) r['tags'] as String?],
+      createdAt: [for (final r in rows) (r['created_at'] as String?) ?? ''],
+    );
+    // [OPTIMIZE W2+W5 2026-11-24] until 讀時過濾（fail-open）：title/content
+    // 尾端帶 `· until YYYY-MM-DD` 且已過期 → 不進注入（隱藏非刪除，
+    // agent_memories 本體不動）。這是「記憶進 prompt」的第二條實際
+    // 呼叫鏈：chat_controller → buildInjectionSection → 此處。
     final entries = <LayerEntry>[
-      for (final r in rows)
-        LayerEntry(
-          id: r['id'] as String,
-          layer: MemoryLayer.fromCode(r['layer'] as String?) ?? MemoryLayer.l8Talks,
-          title: r['title'] as String,
-          content: r['content'] as String,
-        ),
+      for (var i = 0; i < rows.length; i++)
+        if (!supersededIdx.contains(i) &&
+            !_isEntryExpired(rows[i]['title'] as String,
+                rows[i]['content'] as String))
+          LayerEntry(
+            id: rows[i]['id'] as String,
+            layer: MemoryLayer.fromCode(rows[i]['layer'] as String?) ??
+                MemoryLayer.l8Talks,
+            title: MemoryHealth.cleanContent(rows[i]['title'] as String),
+            content: MemoryHealth.cleanContent(rows[i]['content'] as String),
+          ),
     ];
     final overCap = <LayerEntry>[];
     // 每層各自檢查軟上限（超過的舊條目列出——降溫候選）
@@ -163,6 +201,11 @@ class MemoryLayerService {
     }
     return WorkingMemorySnapshot(entries: entries, overCap: overCap);
   }
+
+  /// [OPTIMIZE W2+W5] 條目級 until 判定——title 或 content 任一帶有效
+  /// 過期後綴且已過期即隐藏（fail-open 在 MemoryHealth.isExpired 內）。
+  static bool _isEntryExpired(String title, String content) =>
+      MemoryHealth.isExpired(title) || MemoryHealth.isExpired(content);
 
   /// [M5+ Blue 令] 取某層的條目清單（側欄點層 → 主區顯示）。
   /// 新的在前；上限 500 條防爆（L8 有 1,891 條——顯示用不需全撈）。
@@ -215,52 +258,12 @@ class MemoryLayerService {
     }
   }
 
-  /// 檢索（長期域 L4-L10 走 FTS，以引用形式出現，不注入全文）
-  ///
-  /// [小葵 2026-10-07 FTS 中文化] 含 CJK 的查詢 unicode61 tokenizer
-  /// 不分詞（整句=單 token）永遠零命中——對齊 hybrid_search_service
-  /// 2026-09-22 修法：CJK 查詢走 bigram LIKE；FTS 只服務英文/數字詞。
-  List<LayerEntry> search(String query, {int limit = 8}) {
-    final db = _db;
-    if (db == null) return const [];
-    final hasCjk = RegExp(r'[\u4e00-\u9fff]').hasMatch(query);
-    if (hasCjk) {
-      // bigram 切詞：任一 bigram LIKE 命中即取（OR 語意）
-      final q = query.trim();
-      final bigrams = <String>{
-        for (var i = 0; i + 2 <= q.length; i++) q.substring(i, i + 2),
-      }.take(12);
-      final conds = [for (final _ in bigrams) '(m.content LIKE ? OR m.title LIKE ?)'];
-      final params = [for (final b in bigrams) ...['%$b%', '%$b%']];
-      if (conds.isEmpty) return const [];
-      final rows = db.select('''
-        SELECT m.id, m.title, m.content, m.layer FROM agent_memories m
-        WHERE m.is_archived = 0 AND m.layer IN ('L4','L5','L6','L7','L8','L9','L10')
-          AND (${conds.join(' OR ')})
-        ORDER BY m.created_at DESC LIMIT ?
-      ''', [...params, limit]);
-      return [for (final r in rows) LayerEntry(id: r['id'] as String,
-          layer: MemoryLayer.fromCode(r['layer'] as String?) ?? MemoryLayer.l8Talks,
-          title: r['title'] as String, content: r['content'] as String)];
-    }
-    final rows = db.select('''
-      SELECT m.id, m.title, m.content, m.layer FROM agent_memories m
-      JOIN agent_memories_fts f ON f.rowid = m.rowid
-      WHERE agent_memories_fts MATCH ? AND m.is_archived = 0
-        AND m.layer IN ('L4','L5','L6','L7','L8','L9','L10')
-        AND m.provenance_sig IS NOT NULL -- [小葵 2026-11-11] 出處簽章過濾
-      LIMIT ?
-    ''', [query, limit]);
-    return [
-      for (final r in rows)
-        LayerEntry(
-          id: r['id'] as String,
-          layer: MemoryLayer.fromCode(r['layer'] as String?) ?? MemoryLayer.l8Talks,
-          title: r['title'] as String,
-          content: r['content'] as String,
-        ),
-    ];
-  }
+  /// ⛔ [記憶收斂戰線・刀4 2026-11-26] R1 分層檢索已砍除（report §4：
+  /// 「R1 直接砍——生產零呼叫端的殭屍入口」，全 repo grep 零生產呼叫者
+  /// 實證；分層需求由 MemorySearchFacade.search(layer:) 收編路帶 layer
+  /// 過濾參數完成）。原 [search]（長期域 L4-L10 FTS/bigram 路）整支刪除；
+  /// 讀取端過濾由 workingSnapshot（欄級＋純函式雙保險）＋facade 接手。
+  /// 資料本體與 FTS 表不動（封存＝程式碼端停用，記憶鐵律）。
 
   /// 升降溫：搬家不是丟棄（記憶鐵律）。
   /// 例：L1 過時鐵則 → L5 決策層保存（歷史可考）。

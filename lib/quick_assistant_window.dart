@@ -89,6 +89,21 @@ Future<void> main(List<String> args) async {
         await windowManager.show();
         await windowManager.focus();
         return null;
+      case 'window_position_near_mouse':
+        // [Blue 令 2026-12-04 遊標右側現身] 主引擎送滑鼠位置來定位——
+        // 子視窗自己在 window_manager 裡 setPosition（主引擎的
+        // WindowController.invokeMethod 不支援 window_set_bounds）。
+        final args = call.arguments;
+        if (args is Map) {
+          final x = (args['x'] as num?)?.toDouble();
+          final y = (args['y'] as num?)?.toDouble();
+          final w = (args['width'] as num?)?.toDouble() ?? 420;
+          final h = (args['height'] as num?)?.toDouble() ?? 560;
+          if (x != null && y != null) {
+            await windowManager.setBounds(Rect.fromLTWH(x, y, w, h));
+          }
+        }
+        return null;
       case 'window_hide':
       case 'window_close_and_hide':
         await windowManager.hide();
@@ -114,11 +129,18 @@ Future<void> main(List<String> args) async {
         skipTaskbar: true,
       ),
       () async {
-        await windowManager.setAlwaysOnTop(true);
+        // [三窗分層 Blue 令 2026-12-05] 對話懸浮窗＝只在橋樑 App 視窗之上、
+        // 焦點與主窗同步——同 App 同 normal level 天生同進退（App 被別的
+        // App 蓋住時對話窗跟著被蓋，點任何一方整體回前景）。
+        // 原 true（.floating）＝浮在所有人的視窗上＝跨 App 置頂，作廢。
+        // （夥伴狀態圖 NSPanel 不同層——那是唯一全局置頂的窗。）
+        await windowManager.setAlwaysOnTop(false);
         await windowManager.setPreventClose(true);
         await windowManager.setResizable(true); // [問題3] 拖邊框自由縮放
         await windowManager.setSize(const Size(420, 560));
-        await windowManager.setAlignment(Alignment.bottomRight);
+        // [Blue 令 2026-12-04 遊標右側現身] 初始位置改由主引擎開窗時指定
+        // （滑鼠遊標右側）——這裡只設 fallback 對齊（bottomRight），
+        // 不再覆蓋主引擎的定位（setAlignment 會蓋掉 setPosition）。
       },
     );
     // 隱藏 ≠ 關閉：訊息歷史留在主引擎，子視窗 engine 常駐。
@@ -226,14 +248,32 @@ class _QuickAssistantFloatingPanelState
   void initState() {
     super.initState();
     _installRelayHandler();
+    // [小葵 2026-12-04 App端根治——懸浮窗語音輸入雙焦點病]
+    // 病根：hidden titleBar 子視窗點擊拿到 AX 焦點，但 key window 按鍵路由
+    // 留在主視窗（Blue 12-02 抓包：懸浮窗聚焦時主視窗游標仍在閃）→ 合成
+    // ⌘V/合成打字沿 key window 飛去主視窗。修法：輸入框聚焦時主動把本視窗
+    // 搶回 key window 地位（windowManager.focus → makeKeyAndOrderFront）。
+    _inputFocus.addListener(_onInputFocusChanged);
     // UI 就緒 → 通知主引擎推歷史回來（hide 不 destroy，重開續接對話）。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _invokeMain({'type': 'window_ready'});
     });
   }
 
+  void _onInputFocusChanged() {
+    if (!_inputFocus.hasFocus) return;
+    // 子引擎環境 window_manager 有註冊（AppDelegate 補註冊過）；
+    // 失敗不炸 UI——VoiceKey B3 打字注入已是保底路徑，這裡是根治層。
+    try {
+      windowManager.focus();
+    } catch (e) {
+      debugPrint('[QAWindow] focus 搶 key window 失敗（VoiceKey B3 保底仍可出字）: $e');
+    }
+  }
+
   @override
   void dispose() {
+    _inputFocus.removeListener(_onInputFocusChanged);
     _input.dispose();
     _inputFocus.dispose();
     _scroll.dispose();

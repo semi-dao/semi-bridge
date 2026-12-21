@@ -2,6 +2,9 @@
 // 記憶寫入管線 — 編排預處理 → 嵌入 → 分類 → 寫入 → 連結偵測
 // 建立日期: 2026-07-02
 // 修改日期: 2026-07-03 — P1: 接入 RoomClassifier + ConnectionDetector
+// [刀4] MemoryWriter 直呼入口已 @Deprecated——本檔（BrainContainerService
+// writeMemory 管線＝gateway 復用的內部實作）是合法內部呼叫點。
+// ignore_for_file: deprecated_member_use
 
 import 'package:bridge_app/models/brain_container/connection.dart';
 import 'package:bridge_app/models/brain_container/memory.dart';

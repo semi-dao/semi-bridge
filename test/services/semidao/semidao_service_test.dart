@@ -33,6 +33,9 @@ void main() {
     tempDir = await Directory.systemTemp.createTemp('semidao_test_');
     PathProviderPlatform.instance = _MockPathProvider(tempDir.path);
     service = SemidaoService();
+    // [A6 切片3] registerAsset 掛了系統認證閘——既有測試注入
+    // 「認證通過」走接縫（authGateOverride），不碰真 LAContext。
+    service.authGateOverride = (reason) async => true;
     await service.signatureService.ensureKeypair(displayName: 'TestCreator');
   });
 

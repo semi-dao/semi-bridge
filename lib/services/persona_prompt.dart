@@ -16,14 +16,22 @@
 
 class PersonaPrompt {
   /// 根據意圖產生對應的 system prompt
+  ///
+  /// [replyLanguage]：[語言跟隨引擎 2026-11-28] 本對話回覆語言（對話層屬性，
+  /// 呼叫端經 LanguageFollow 解析後餵入）。null/'zh'＝維持繁體中文規範零回歸；
+  /// 'en'＝語言事實改講 English（內部獨白同步）。
   static String build({
     required String memories,
     required String intentName,
     required String intentIcon,
+    String? replyLanguage,
   }) {
-    const languageRules =
-        '【語言規範】請一律使用台灣繁體中文回覆，避免簡體、香港粵語用語、中國大陸網路用語。'
-        '避免任何性別化詞語。';
+    final languageRules = replyLanguage == 'en'
+        ? '【語言事實】本對話回覆語言=English：對使用者交付的一切文字與你的內部獨白一律 English。'
+            '使用者下一則訊息若改用中文，系統會在下一輪自動更新，即時跟隨即可。'
+            '避免任何性別化詞語。'
+        : '【語言規範】請一律使用台灣繁體中文回覆，避免簡體、香港粵語用語、中國大陸網路用語。'
+            '避免任何性別化詞語。';
 
     final memoryBlock = memories.isEmpty ? '（目前尚無長期記錄）' : memories;
 

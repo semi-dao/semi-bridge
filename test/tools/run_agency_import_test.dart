@@ -42,5 +42,5 @@ void main() {
         'skippedExisting=${result.skippedExisting} '
         'errors=${result.errors.length}');
     expect(result.errors, isEmpty, reason: result.errors.take(3).join('; '));
-  }, timeout: const Timeout(Duration(minutes: 10)));
+  }, skip: homeSkip, timeout: const Timeout(Duration(minutes: 10)));
 }

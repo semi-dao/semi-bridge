@@ -16,6 +16,7 @@
 // - 動畫不阻塞使用者操作（forward 但不阻塞）
 
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'bridge_design_system.dart';
 
@@ -960,6 +961,118 @@ class _BridgeSuccessCheckState extends State<BridgeSuccessCheck>
       ),
     );
   }
+}
+
+/// ═══════════════════════════════════════════════════
+/// Bridge Motion — 共用呼吸時鐘（[2026-12-16 Blue 令] 紫框常態呼吸）
+/// ═══════════════════════════════════════════════════
+///
+/// 首頁卡片紫框「常態性呼吸發光」的單一共用驅動——與 3D 星系圖譜
+/// （assets/galaxy/galaxy.html v157 的 vPulse 紫線）同款節奏律動。
+///
+/// 設計（Blue 拍板規格）：
+/// - 週期 2800ms 來回（章魚光 sine 節奏，同 BridgeBreathLine/BreathingImage
+///   家族先例）；整面牆所有卡片**共享同一相位**——一起吸一起呼，不是各卡隨機。
+/// - 只驅動 alpha 亮度（各卡片自行把 0~1 標準化值映射到建議區間 0.20↔0.45）；
+///   框粗細與排版一律不動。
+/// - 全 App **單一時鐘**：一個 Timer + 一個 ChangeNotifier，卡片用
+///   AnimatedBuilder 監聽即可——禁每張卡一個 ticker
+///   （節能鐵律 2026-10-05 根修立法：同頁多元素共用一支 controller）。
+/// - 12fps 離散取樣（83ms ticker）：慢呼吸人眼零差異、CPU 砍 1/5
+///   （BridgePulseDot / BreathingImage 先例）。
+/// - attach/detach 訂閱計數：歸零自動停錶——無卡顯示時零 CPU；
+///   有卡重新訂閱即從當前相位續跑，冪等。
+/// - sine 波形（星系 vPulse = 0.5+0.5·sin(uTime·uPulseSpd) 同款精神），
+///   非三角波——「章魚光」原話即 sine 律動。
+/// - Reduced Motion：setReducedMotion(true) 時停錶、value 定格 0.5
+///   （Motion decorates state; it is never the state——呼吸是純裝飾，
+///   降級後卡片退常亮中位 alpha，紫框色彩語意完整保留）。
+class BridgeBreathClock extends ChangeNotifier {
+  BridgeBreathClock._();
+
+  static final BridgeBreathClock instance = BridgeBreathClock._();
+
+  /// 單程 5600ms（[Blue 12-16 令] 原本 2800ms 加長一倍——呼吸更慢更深；
+  /// 週期 = 峰到谷到峰一整圈 5600ms）。
+  static const Duration kLegDuration = Duration(milliseconds: 5600);
+
+  /// 12fps 低頻取樣（83ms/格，BridgeBreathLine 同款）。
+  static const Duration kTickInterval = Duration(milliseconds: 83);
+
+  /// 標準化呼吸值（0~1）。0=最暗、1=最亮、0.5=中位。reduced motion 時定格 0.5。
+  double get value => _value;
+  double _value = 0.5;
+
+  /// 連續相位（ms 累積，逕增不重置）——卡片斷線重接不跳相。
+  double _phaseMs = 0;
+
+  Timer? _ticker;
+  int _listeners = 0;
+
+  /// [Reduced Motion] 降級開關——卡片層 didChangeDependencies 經
+  /// BridgeMotion.resolve 判定後上拋（ChangeNotifier 無 context 不自讀）。
+  bool _reducedMotion = false;
+
+  /// 訂閱歸零後下次 attach 的重啟旗標（冪等保護）。
+  bool _wasRunning = false;
+
+  /// 訂閱呼吸時鐘（配對 detach）。首次 attach 啟動 ticker；歸零 detach 停錶。
+  void attach() {
+    _listeners++;
+    if (_reducedMotion) return; // 降級中：常亮 0.5，不起錶
+    if (_listeners == 1) {
+      _wasRunning = true;
+      _startTicker();
+    }
+  }
+
+  /// 解除訂閱。最後一張卡離場 → 停錶（無卡閒置零 CPU 紀律）。
+  void detach() {
+    if (_listeners <= 0) return;
+    _listeners--;
+    if (_listeners == 0) {
+      _ticker?.cancel();
+      _ticker = null;
+    }
+  }
+
+  /// Reduced Motion 上拋（任一訂閱卡片呼叫即全體生效）。
+  /// true：停錶、value 定格 0.5（常亮中位）。false：恢復律動。
+  void setReducedMotion(bool reduced) {
+    if (reduced == _reducedMotion) return;
+    _reducedMotion = reduced;
+    if (reduced) {
+      _ticker?.cancel();
+      _ticker = null;
+      _value = 0.5;
+      notifyListeners();
+    } else if (_listeners > 0 && _wasRunning) {
+      _startTicker();
+    }
+  }
+
+  void _startTicker() {
+    _ticker?.cancel();
+    _ticker = Timer.periodic(kTickInterval, (_) {
+      _phaseMs += kTickInterval.inMilliseconds;
+      // 章魚光 sine：0.5+0.5·sin(2πt/T)，整條線同相位均勻呼吸（同星系 vPulse）
+      final t = _phaseMs % kLegDuration.inMilliseconds;
+      _value = 0.5 + 0.5 * math.sin(2 * math.pi * t / kLegDuration.inMilliseconds);
+      notifyListeners();
+    });
+  }
+}
+
+/// 把 [BridgeBreathClock.value]（0~1）映射到 alpha 區間（暗→亮）。
+/// 全部卡片共用同一時鐘相位，呼吸幅度（區間）由各卡視覺密度自訂——
+/// 呼吸 alpha 區間是「參數」不是顏色 token（Blue 規格註記），常數可寫但附註解。
+double bridgeBreathLerp(
+  double breath, {
+  required double min,
+  required double max,
+}) {
+  assert(min >= 0 && max <= 1 && min <= max, 'alpha 區間必須在 0~1 且暗≤亮');
+  return min + (max - min) * breath.clamp(0.0, 1.0);
 }
 
 /// ═══════════════════════════════════════════════════

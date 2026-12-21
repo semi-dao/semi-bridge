@@ -105,7 +105,8 @@ flutter:
     - assets/icons/
     - assets/theme_packs/
     - assets/companions/xiaoqiao/
-    - assets/persona/  # [T4① 2026-10-16 編織線] M2 語氣層——App 資產不是訓練產物（D6）
+    # [鏡像版] assets/persona/ 私有語氣層留本尊（開源衛生慣例，第三輪基準）
+    # ——M2 測試對不存在 asset 走 SKIP 分支，本尊照常驗證。
     - assets/companions/mimemi/
   fonts:
     # [Security 2026-11-20] Caveat 打包取代 google_fonts 執行時外連（塗鴉手寫體，OFL 授權）

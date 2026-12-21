@@ -312,8 +312,8 @@ MBTI：${companion.mbtiCode} ${mbti != null ? '（${mbti.name}）' : ''}
       // 先封存舊的人格卡（同 title 的舊記錄）
       _knowledge.archiveMemoryByTitle(key);
 
-      // 存新的
-      _knowledge.createMemory(
+      // 存新的（[刀2] createMemory 收編進 gateway＝async）
+      await _knowledge.createMemory(
         title: key,
         content: jsonStr,
         tags: 'persona_card,${card.companionId}',

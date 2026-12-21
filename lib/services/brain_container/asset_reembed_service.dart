@@ -119,8 +119,18 @@ class AssetReembedService {
           final vec = results[i].vector;
           final blob = _vecToBlob(vec);
           db.execute(
-            "UPDATE asset_index SET embedding = ?, embed_source = 'metadata' WHERE id = ?",
-            [blob, id],
+            // [小葵 2026-12-11 blade7 狀態機修復] 嵌入成功 → 一併轉 indexed
+            //（定讞根因：只寫向量不轉態 →「有向量卡 pending」隱形病——
+            // 搜尋/歸屬/embed 佇列全過濾 ='indexed'）。indexed 列照舊無副作用。
+            "UPDATE asset_index SET embedding = ?, embed_source = 'metadata', "
+            "index_status = 'indexed', indexed_at = ? "
+            "WHERE id = ? AND COALESCE(embed_source, '') NOT IN "
+            "('content', 'identity')",
+            [
+              blob,
+              DateTime.now().millisecondsSinceEpoch,
+              id,
+            ],
           );
         }
         db.execute('COMMIT');
