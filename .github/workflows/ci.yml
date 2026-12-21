@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  analyze:
+    name: Flutter Analyze
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Pub get
+        run: flutter pub get
+
+      - name: Analyze
+        # errors block; warnings/infos shown (856 existing — track down over time)
+        run: flutter analyze --no-fatal-warnings --no-fatal-infos
+
+  test:
+    name: Flutter Test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Pub get
+        run: flutter pub get
+
+      - name: Test
+        # 漸進接線期：套件大、環境相依案在 CI 冷環境需時間穩——
+        # 先不擋門（失敗顯示不掛紅）；穩後收回 continue-on-error
+        continue-on-error: true
+        timeout-minutes: 45
+        run: flutter test
