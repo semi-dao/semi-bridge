@@ -6,7 +6,7 @@
 // 左側標籤面板 + 右側詳情面板
 // 三模式搜尋：全文 / 語意 / 標籤
 //
-// 設計文件：docs/design/vault-canvas-design.md
+// 設計文件：/data/橋樑計劃/02-架構設計/向量資料庫與畫布交互設計.md
 
 import 'dart:io';
 import 'package:bridge_app/services/material_pool_service.dart';
@@ -14,6 +14,8 @@ import 'dart:async';
 
 import 'package:bridge_app/services/vault/vault_service.dart';
 import 'package:bridge_app/services/vault/vault_search_facade.dart'; // [S4 統一令]
+import 'package:bridge_app/services/search/arithmetic_phrase_parser.dart'; // [向量庫補完計劃 C3] 人話算術解析
+import 'package:bridge_app/services/vector_db/semantic_arithmetic_service.dart'; // [向量庫補完計劃 C3] A2 語義算術
 import 'package:bridge_app/services/vector_db/asset_index_service.dart';
 import 'package:bridge_app/widgets/settings/master_folder_card.dart';
 import 'package:bridge_app/widgets/vault/thumb_image.dart';
@@ -29,6 +31,7 @@ import 'package:bridge_app/widgets/vault/vault_graph_view.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:collection/collection.dart';
 import 'package:bridge_app/services/vector_db/dedup_service.dart';
+import 'package:bridge_app/services/system_auth_service.dart'; // [A6 咽喉③] 打包存檔系統認證閘
 import 'package:flutter/material.dart';
 import 'package:flutter/painting.dart';
 
@@ -45,9 +48,33 @@ import 'vault/memory_layer_entries_view.dart'; // [H2/M5+] 層條目主區視圖
 import '../services/memory_layer_service.dart'; // [H2/M5+] MemoryLayer 定義
 import 'vault/vault_file_tree.dart';
 import '../services/vector_db/vector_sketch_service.dart'; // [小葵 2026-10-14] junk 過濾共用
+import '../services/now/wall_tag_retagger.dart'; // [Blue 令 2026-12-18] 標籤驅動此刻牆：一鍵重貼＋灰區歸屬
+import '../services/now/wall_tag_vocabulary.dart'; // [Blue 令 2026-12-18] 七詞表真相源
 
 /// 向量資料庫頁面檢視模式
 enum VaultViewMode { materialWall, list } // [小葵 2026-08-29] 圖譜/卡片牆退場——那是大腦頁的職責，向量庫專注挑選素材
+
+/// [Blue 令 2026-12-19 實機修正·點5] 搜尋種類篩選——全部/圖片/影像/文字
+/// （other＝不歸前三類的檔案，只在內部判定用，不出口成 chip）
+enum _VaultKind { all, image, video, text, other }
+
+/// [點5] 圖片副檔名（靜態圖，小寫無點）
+const Set<String> kVaultImageExts = {
+  'jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'heif', 'bmp', 'tif', 'tiff',
+  'avif', 'ico',
+};
+
+/// [點5] 影像副檔名（影片，小寫無點）
+const Set<String> kVaultVideoExts = {
+  'mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi', 'flv', 'wmv', 'mpg', 'mpeg',
+  '3gp', 'ts',
+};
+
+/// [點5] 文字副檔名（文件類，小寫無點）
+const Set<String> kVaultTextExts = {
+  'md', 'markdown', 'txt', 'pdf', 'docx', 'doc', 'rtf', 'csv', 'tsv',
+  'xlsx', 'xls', 'pptx', 'ppt', 'epub',
+};
 
 /// 向量資料庫大頁面
 ///
@@ -73,6 +100,13 @@ class VaultScreenState extends State<VaultScreen> {
   // [小葵 2026-09-09 Blue v2 檢索令] 分組檢視——搜尋結果按資料夾分組
   final Set<String> _expandedResultFolders = {};
   bool _isSearching = false;
+
+  // [向量庫補完計劃 C3 2026-12-21 Blue 拍板] 語義算術進搜尋框——
+  // 人話直連：「像A，不要B，偏向C」→ arithmeticSearch(A,B,C)。
+  // ∓ 開關預設開（解析成功才生效，預設開不擾人；關＝永不嘗試算術）。
+  bool _arithModeOn = true;
+  ArithmeticParse? _arithParse; // 最近一次輸入的解析結果（回顯條真相）
+  bool _arithActive = false; // 本輪結果是否來自算術路徑
 
   // --- 標籤 ---
   Map<String, int> _tagCounts = {};
@@ -112,6 +146,8 @@ class VaultScreenState extends State<VaultScreen> {
   VaultEntry? _selectedEntry;
   List<WikiLinkInfo> _outgoingLinks = [];
   List<WikiLinkInfo> _backlinks = [];
+  // [總體檢第三波 乙6 2026-11-25] wiki_links 圖邊漫遊端（相連資產清單）
+  List<ConnectedAsset> _connectedAssets = [];
   bool _isLoadingDetail = false;
 
   // --- 統計 ---
@@ -158,6 +194,33 @@ class VaultScreenState extends State<VaultScreen> {
 
   // [H2/M5+ 2026-10-07 Blue 令] 記憶十層——選中層（null = 全部）
   MemoryLayer? _selectedLayer;
+
+  // [Blue 令 2026-12-18 標籤驅動此刻牆·刀2] 灰區歸屬頁＋一鍵重貼狀態
+  bool _grayZoneMode = false; // 主區顯示「未分類區」清單
+  bool _isRetagging = false; // 一鍵重貼進行中（防重入）
+  final Map<String, TextEditingController> _grayTagInputs = {};
+  // [Blue 令 2026-12-19 實機修正·點2/3] 標籤樹父節點展開狀態＋未分類節點選中
+  final Set<String> _expandedTagNodes = {kTagTreeRootKey}; // 父節點「標籤」預設展開
+  static const String kTagTreeRootKey = '__tag_tree_root__';
+  // [Blue 令 2026-12-19 實機修正·點5] 搜尋種類篩選（全部/圖片/影像/文字）
+  _VaultKind _selectedKind = _VaultKind.all;
+
+  /// [點5] 種類判定——副檔名歸類（清單真相源，比照詞表檔 const Set 風格）
+  static _VaultKind _kindOf(ManifestFile mf) {
+    final name = mf.path.toLowerCase();
+    final dot = name.lastIndexOf('.');
+    final ext = dot <= 0 ? '' : name.substring(dot + 1);
+    if (kVaultImageExts.contains(ext)) return _VaultKind.image;
+    if (kVaultVideoExts.contains(ext)) return _VaultKind.video;
+    if (kVaultTextExts.contains(ext)) return _VaultKind.text;
+    return _VaultKind.other;
+  }
+
+  /// [點5] 種類篩選是否命中（「全部」恆命中；其餘不命中回 false）
+  bool _kindMatch(ManifestFile mf) {
+    if (_selectedKind == _VaultKind.all) return true;
+    return _kindOf(mf) == _selectedKind;
+  }
 
 // [小葵 2026-08-29] Finder 樹——選中資料夾路徑（null = 全部）
   String? _selectedFolderPath;
@@ -707,6 +770,23 @@ class VaultScreenState extends State<VaultScreen> {
       ),
     );
     if (name != null && name.isNotEmpty) {
+      // [A6 咽喉③] vault 敏感區打包存檔——sealDraft 落盤前先過系統認證閘。
+      // 未認證＝不執行（素材包不落盤）＋誠實提示（走卡片所在頁的 SnackBar——
+      // 對話框已關，紅字留在 vault 頁本體）。
+      final auth = await SystemAuthService.instance.authenticate(
+        reason: '打包素材包「$name」到 vault 敏感區',
+      );
+      if (auth != SystemAuthResult.authenticated) {
+        if (mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(
+              content: const Text('系統認證未完成——這次沒有存檔。'),
+              backgroundColor: BridgeDSColors.of(context).accentRed,
+            ),
+          );
+        }
+        return;
+      }
       final pack = pool.sealDraft(title: name);
     if (mounted) setState(() {}); // [Blue 令] 打包後側欄素材池列表刷新
       if (pack != null) {
@@ -799,6 +879,10 @@ class VaultScreenState extends State<VaultScreen> {
   void dispose() {
     _poolBubbleTimer?.cancel();
     _tagInputController.dispose();
+    for (final c in _grayTagInputs.values) {
+      c.dispose();
+    }
+    _grayTagInputs.clear();
     _visionPipelineSub?.cancel();
     _quickEmbedSub?.cancel();
     _embedStatsTimer?.cancel();
@@ -1116,6 +1200,78 @@ class VaultScreenState extends State<VaultScreen> {
     }
   }
 
+  /// [Blue 令 2026-12-18 標籤驅動此刻牆·刀1] 一鍵重貼全庫標籤。
+  /// 完成後刷新列表＋SnackBar 回報真實數字（例「已重貼 13735 筆：
+  /// 水流 82 · 門 6016 · … · 程式碼 509 · 未歸屬 12」）。
+  /// 引擎內部單交易寫 DB＋批次寫標籤檔，寫完自動廣播牆重掃。
+  Future<void> _retagAllTags() async {
+    if (_isRetagging) return;
+    setState(() => _isRetagging = true);
+    try {
+      final report = await WallTagRetagger.retagAllDatabase();
+      _loadAssetRecords(); // 刷新快取＋_dbTags（灰區清單即時重算）
+      if (mounted) {
+        final tags = await FileTagStore().loadAll();
+        if (mounted) setState(() => _allTags = tags);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(report.toUserText()),
+            backgroundColor: BridgeDSColors.of(context).accentGreen,
+            duration: const Duration(seconds: 5),
+          ));
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('重新整理標籤失敗：$e'),
+          backgroundColor: BridgeDSColors.of(context).accentYellow,
+        ));
+      }
+    } finally {
+      if (mounted) setState(() => _isRetagging = false);
+    }
+  }
+
+  /// [Blue 令 2026-12-18 標籤驅動此刻牆·刀2] 灰區清單＝副檔名在灰區表、
+  /// 不屬第7類、且尚未被歸屬（現有標籤無任何系統詞/自訂詞）的檔案。
+  /// 歸屬＝走 _applyTag 雙寫路徑貼標→自動從清單消失（下一輪 build 重算）。
+  List<ManifestFile> get _grayZoneFiles => _libraryFiles
+      .where((mf) => WallTagRetagger.isGrayZoneItem(
+            path: mf.path,
+            tags: _assetRecordsMap[mf.path]?.tags ?? const [],
+          ))
+      .toList();
+
+  /// 灰區歸屬：為選取檔案貼一個標籤（比照 _applyTag 雙寫路徑：
+  /// FileTagStore ＋ asset_index.tags 聯集）。貼完即歸屬完成。
+  Future<void> _applyGrayZoneTag(String label) async {
+    final trimmed = label.trim();
+    if (trimmed.isEmpty || _selectedFileIds.isEmpty) return;
+    final count = _selectedFileIds.length; // clear 前先存（SnackBar 要報數字）
+    for (final path in _selectedFileIds) {
+      await FileTagStore().tagFile(path, trimmed);
+    }
+    final recordIds = _selectedFileIds
+        .map((p) => _assetRecordsMap[p]?.id)
+        .whereType<String>()
+        .toList();
+    if (recordIds.isNotEmpty) {
+      AssetIndexService().batchAddTags(recordIds, trimmed);
+    }
+    _loadAssetRecords(); // 刷新快取→灰區清單即時重算（已歸屬者消失）
+    final tags = await FileTagStore().loadAll();
+    if (mounted) {
+      setState(() {
+        _allTags = tags;
+        _selectedFileIds.clear();
+      });
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('已把 $count 個檔案歸到「$trimmed」'),
+      ));
+    }
+  }
+
   /// [教練 Agent 2026-07-28] 決策 2：切換選取檔案
   void _toggleSelectFile(String filePath) {
     setState(() {
@@ -1202,6 +1358,47 @@ class VaultScreenState extends State<VaultScreen> {
   Future<void> _performSearch() async {
     setState(() => _isSearching = true);
 
+    // [向量庫補完計劃 C3 2026-12-21 Blue 拍板] 人話直連算術：∓ 開著且
+    // 輸入能拆出 A/B/C 三段 → 走 arithmeticSearch（候選集換成算術命中，
+    // 渲染層零改動——算術命中包成 asset_index 型 VaultEntry 同列表）。
+    // 解析不出三段／算術失敗＝無聲降級走現行搜尋（零錯誤訊息零彈窗）。
+    final ArithmeticParse? parse =
+        _arithModeOn ? parseArithmeticPhrase(_searchController.text) : null;
+    setState(() => _arithParse = parse);
+    if (parse != null) {
+      final r = await SemanticArithmeticService.instance
+          .arithmeticSearch(parse.a, parse.b, parse.c, limit: 100);
+      if (r.ok && mounted) {
+        final now = DateTime.now();
+        _results = r.hits
+            .map((h) => VaultEntry(
+                  id: h.id,
+                  content: h.name,
+                  room: 'bridges',
+                  subCategory: h.name, // 現行慣例：subCategory 承載檔案路徑
+                  agent: 'asset_index', // 同列表渲染；算術標記走頂部 _arithActive
+                  source: '',
+                  project: '',
+                  tags: const ['檔案'],
+                  importance: 0,
+                  createdAt: now,
+                  updatedAt: now,
+                  accessCount: 0,
+                  archived: false,
+                ))
+            .toList();
+        setState(() {
+          _arithActive = true;
+          _isSearching = false;
+        });
+        return;
+      }
+      if (mounted) setState(() => _arithActive = false);
+      // 算術失敗（嵌入端不可用等）→ 無聲降級，繼續走現行路徑
+    } else if (mounted) {
+      setState(() => _arithActive = false);
+    }
+
     // [教練 Agent 2026-07-25] hybrid 模式用 HybridSearchService（同時搜大腦 + 檔案）
     if (_searchMode == VaultSearchMode.hybrid) {
       // [S4 統一令] hybrid 走 VaultSearchFacade——與全域搜尋同一套程式碼
@@ -1273,11 +1470,15 @@ class VaultScreenState extends State<VaultScreen> {
 
     final outgoing = await VaultService.instance.getOutgoingLinks(entry.id);
     final backlinks = await VaultService.instance.getBacklinks(entry.id);
+    // [乙6] 沿 wiki_links 圖邊走一跳→相連資產
+    final connected =
+        await VaultService.instance.getConnectedAssets(entry.id);
 
     if (mounted) {
       setState(() {
         _outgoingLinks = outgoing;
         _backlinks = backlinks;
+        _connectedAssets = connected;
         _isLoadingDetail = false;
       });
     }
@@ -1301,6 +1502,9 @@ class VaultScreenState extends State<VaultScreen> {
                     // [教練 Agent 2026-07-25] 資料夾管理頭部
                     _buildFolderHeader(),
                     // 頂部：搜尋列 + 檢視切換
+                    // [Blue 令 2026-12-19 點5·12-19 收刀] 搜尋種類收進智慧搜尋
+                    // 左側下拉（見 _buildTopBar 搜尋列內 _buildKindDropdown），
+                    // 獨立 chips 列下架——不再佔一橫排。
                     _buildTopBar(),
 
                     // 主內容
@@ -1350,6 +1554,7 @@ class VaultScreenState extends State<VaultScreen> {
             _selectedRoom != null ||
             _selectedTag != null ||
             _selectedLayer != null ||
+            _grayZoneMode ||
             _searchController.text.isNotEmpty) {
           setState(() {
             _selectedFolderPath = null;
@@ -1357,6 +1562,9 @@ class VaultScreenState extends State<VaultScreen> {
             _selectedRoom = null;
             _selectedTag = null;
             _selectedLayer = null;
+            // [點3d] 一鍵清篩＝連未分類清單一起退出（列表來源复位）
+            _grayZoneMode = false;
+            _selectedFileIds.clear();
             _searchController.clear();
           });
         }
@@ -1415,14 +1623,23 @@ class VaultScreenState extends State<VaultScreen> {
           // ── 樹狀資料夾 ──
           Expanded(
             child: tree == null
-                ? Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Text(
-                      '尚無資料\n點右上「加入資料夾」開始',
-                      style: TierStyle.of(context, Tier.cardBody)
-                          .toTextStyle()
-                          .copyWith(color: colors.textMuted, height: 1.6),
-                    ),
+                // [Blue 令 2026-12-19 實機修正·點2/3] 樹讀不到時標籤區照樣
+                // 渲染（標籤真相源＝FileTagStore/DB tags，不吃檔案樹）——
+                // 否則整區標籤＋未分類入口跟著「尚無資料」一起消失
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          '尚無資料\n點右上「加入資料夾」開始',
+                          style: TierStyle.of(context, Tier.cardBody)
+                              .toTextStyle()
+                              .copyWith(color: colors.textMuted, height: 1.6),
+                        ),
+                      ),
+                      _buildTagSidebarSection(),
+                    ],
                   )
                 : SingleChildScrollView(
                     child: Column(
@@ -1442,6 +1659,7 @@ class VaultScreenState extends State<VaultScreen> {
           MemoryLayerSidebarSection(
             selectedLayer: _selectedLayer,
             onLayerTap: (layer) => setState(() {
+              _exitGrayZoneIfActive(); // [點3d] 點十層＝自動退出未分類清單
               _selectedLayer = layer;
               _selectedFolderPath = null; // 層過濾與資料夾過濾互斥
               _selectedRoom = null;
@@ -1481,103 +1699,594 @@ class VaultScreenState extends State<VaultScreen> {
     final colors = BridgeDSColors.of(context);
     // 聯集：FileTagStore（用戶貼的）＋ asset_index tags（向量庫已有）
     final userTags = _allTags.map((t) => t.label).toSet();
-    final allTags = {...userTags, ..._dbTags}.toList()..sort();
-    final isSelected = _selectedTag != null;
+    // [Blue 令 2026-12-19] 排序＝系統詞在前（六欄詞照 kWallRoomTagWords 房序
+    // →「程式碼」紧跟靈魂之後）、自訂標籤其後（預設排序）、未分類區壓底
+    // （節點在本列表之後另行掛上）。
+    final _sysWordOrder = [...kWallRoomTagWords.values, kCodeTagWord];
+    final allTags = {...userTags, ..._dbTags}.where((t) => t.trim().isNotEmpty).toList()
+      ..sort((a, b) {
+        final ia = _sysWordOrder.indexOf(a);
+        final ib = _sysWordOrder.indexOf(b);
+        if (ia >= 0 && ib >= 0) return ia.compareTo(ib); // 系統詞間：詞表房序
+        if (ia >= 0) return -1; // 系統詞先於自訂標籤
+        if (ib >= 0) return 1;
+        return a.compareTo(b); // 自訂標籤間：預設排序
+      });
+    final rootExpanded = _expandedTagNodes.contains(kTagTreeRootKey);
 
+    // [Blue 令 2026-12-19 實機修正·點2] 平鋪 chips → 樹狀：父節點「標籤」
+    // （▸/▾ 可展開收合，比照素材池區/資料夾樹同款視覺）＋子節點＝標籤名
+    // Expanded＋右側件數。點標籤＝主區過濾（沿用 _selectedTag 邏輯）。
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
         const Divider(height: 1),
+        // ── 父節點「標籤」──（icon＋▸/▾＋名稱＋總標籤數）
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => setState(() {
+            rootExpanded
+                ? _expandedTagNodes.remove(kTagTreeRootKey)
+                : _expandedTagNodes.add(kTagTreeRootKey);
+          }),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            child: Row(
+              children: [
+                Icon(
+                  rootExpanded
+                      ? Icons.keyboard_arrow_down
+                      : Icons.keyboard_arrow_right,
+                  size: 14,
+                  color: colors.textMuted,
+                ),
+                const SizedBox(width: 4),
+                // [Blue 令 2026-10-17] 標籤 icon 橘黃色（Tier token：accentYellow）
+                Icon(Icons.label_outline, size: 14, color: colors.accentYellow),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text('標籤',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TierStyle.of(context, Tier.cardHeroTitle)
+                          .toTextStyle()),
+                ),
+                // [點1 溢出鐵則] 件數永不壓縮——標籤名走 Expanded，
+                // Spacer 吸收剩餘，徽章定寬不爆條
+                Text('${allTags.length}',
+                    style: TierStyle.of(context, Tier.cardCaption)
+                        .toTextStyle()
+                        .copyWith(color: colors.textMuted)),
+                if (_selectedTag != null || _grayZoneMode)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: GestureDetector(
+                      onTap: () => setState(() {
+                        _selectedTag = null;
+                        _grayZoneMode = false;
+                        _selectedFileIds.clear();
+                      }),
+                      child: Tooltip(
+                        message: '清除標籤篩選',
+                        child: Icon(Icons.filter_alt_off_outlined,
+                            size: 14, color: colors.textMuted),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        if (rootExpanded) ...[
+          if (allTags.isEmpty && _grayZoneFiles.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(30, 0, 12, 8),
+              child: Text(
+                '尚無標籤\n選取檔案後用「標籤系統」貼標籤',
+                style: TierStyle.of(context, Tier.cardCaption)
+                    .toTextStyle()
+                    .copyWith(color: colors.textMuted, height: 1.5),
+              ),
+            ),
+          // ── 子節點：每個標籤一行（icon＋標籤名 Expanded＋右側件數）──
+          for (final label in allTags) _buildTagTreeChild(label),
+          // ── 子節點：未分類區（原灰區獨立條目＋切換鈕整段下架，
+          //    Blue 令 2026-12-19 實機修正·點3）──
+          _buildUnclassifiedTreeChild(colors),
+        ],
+        // [Blue 令 2026-12-18 標籤驅動此刻牆·刀1] 一鍵重貼（按規則全庫
+        // 重新整理標籤，入口掛標籤區）
+        _buildRetagEntryRow(colors),
+      ],
+    );
+  }
+
+  /// [點2] 標籤樹子節點——與資料夾樹同款視覺：▸＋icon＋名稱 Expanded＋件數
+  Widget _buildTagTreeChild(String label) {
+    final colors = BridgeDSColors.of(context);
+    final selected = _selectedTag == label;
+    // 件數口徑：與主區過濾一致——DB record.tags 命中 ∪ FileTagStore 命中
+    final storePaths = _allTags
+        .where((t) => t.label == label)
+        .expand((t) => t.filePaths)
+        .toSet();
+    final count = _libraryFiles
+        .where((mf) =>
+            (_assetRecordsMap[mf.path]?.tags ?? const []).contains(label) ||
+            storePaths.contains(mf.path))
+        .length;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => setState(() {
+        _selectedTag = selected ? null : label;
+        _grayZoneMode = false; // 與未分類清單互斥
+        _selectedFolderPath = null;
+        _selectedPackId = null;
+        _selectedRoom = null;
+      }),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        margin: const EdgeInsets.only(left: 14),
+        color: selected
+            ? colors.accentYellow.withValues(alpha: 0.12)
+            : null,
+        child: Row(
+          children: [
+            const SizedBox(width: 18), // ▸ 預留位（標籤為葉節點）
+            const SizedBox(width: 4),
+            Icon(Icons.label_outline,
+                size: 14,
+                color: selected ? colors.accentYellow : colors.accentBlue),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TierStyle.of(context, Tier.cardBody)
+                    .toTextStyle()
+                    .copyWith(
+                      color: selected ? colors.accentYellow : colors.textPrimary,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    ),
+              ),
+            ),
+            Text('$count',
+                style: TierStyle.of(context, Tier.cardCaption)
+                    .toTextStyle()
+                    .copyWith(color: colors.textMuted)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// [點3] 未分類區樹節點——「標籤」父節點下的子節點（help_outline＋
+  /// 名稱＋筆數）。點選＝主區切未分類清單；再點＝返回（清單只是列表來源
+  /// 切換，不劫持大預覽——預覽綁定病根在 _exitGrayZoneIfActive 收口）。
+  Widget _buildUnclassifiedTreeChild(BridgeDSColors colors) {
+    final grayCount = _grayZoneFiles.length;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => setState(() {
+        if (_grayZoneMode) {
+          // 再點一次＝退出（比照節點選中 toggle 先例）
+          _grayZoneMode = false;
+          _selectedFileIds.clear();
+        } else {
+          _grayZoneMode = true;
+          _selectedTag = null;
+          _selectedFolderPath = null;
+          _selectedPackId = null;
+          _selectedRoom = null;
+          _selectedLayer = null;
+          // [Blue 令 2026-12-19 實機修正·點3d] 不再全域開批次模式——
+          // 複選由未分類清單自己的 checkbox 處理；之前 _batchMode=true
+          // 留殭屍：退出清單後點資料夾，素材卡點擊仍被「選取」吃掉、
+          // 大預覽永不更新（Blue 報案的預覽綁定病根因）。
+          _batchMode = false;
+          _selectedFileIds.clear();
+        }
+      }),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        margin: const EdgeInsets.only(left: 14),
+        color: _grayZoneMode
+            ? colors.accentYellow.withValues(alpha: 0.12)
+            : null,
+        child: Row(
+          children: [
+            const SizedBox(width: 18), // ▸ 預留位（葉節點同款缩進）
+            const SizedBox(width: 4),
+            Icon(Icons.help_outline_rounded,
+                size: 14,
+                color: _grayZoneMode ? colors.accentYellow : colors.textMuted),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                '未分類區', // 標題白話定案（原「還不確定放哪」，Blue 12-19 令）
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TierStyle.of(context, Tier.cardBody)
+                    .toTextStyle()
+                    .copyWith(
+                      color: _grayZoneMode ? colors.accentYellow : colors.textPrimary,
+                      fontWeight:
+                          _grayZoneMode ? FontWeight.w700 : FontWeight.w500,
+                    ),
+              ),
+            ),
+            Text('$grayCount',
+                style: TierStyle.of(context, Tier.cardCaption)
+                    .toTextStyle()
+                    .copyWith(color: colors.textMuted)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// [Blue 令 2026-12-19 實機修正·點3d] 退出未分類清單的統一收口——
+  /// 點資料夾／素材包／標籤／十層／一鍵清篩時都呼叫：清單只是列表來源
+  /// 切換，切去別處就自動關掉，大預覽永不該被綁死。
+  void _exitGrayZoneIfActive() {
+    if (!_grayZoneMode) return;
+    _grayZoneMode = false;
+    _selectedFileIds.clear();
+  }
+
+  /// [點1 溢出鐵則保留] chip 定寬（未分類清單七詞 chips 用）
+  static const double _grayChipW = 118; // chip 定寬防爆條（鐵則）
+
+  // [Blue 令 2026-12-19 實機修正·點3] 原「還不確定放哪」獨立側欄條目＋
+  // 「來看清單/顯示中」切換鈕整段下架——未分類區已是「標籤」樹下子節點
+  // （見 _buildUnclassifiedTreeChild）。
+
+  /// [刀1] 一鍵重貼按鈕列——「重新整理標籤」按規則全庫重貼，
+  /// 完成 SnackBar 回報真實數字（引擎 retagAllDatabase）。
+  Widget _buildRetagEntryRow(BridgeDSColors colors) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 10),
+      child: SizedBox(
+        width: double.infinity,
+        child: OutlinedButton.icon(
+          onPressed: _isRetagging ? null : _retagAllTags,
+          icon: _isRetagging
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Icon(Icons.autorenew_rounded,
+                  size: 15, color: colors.accentBlue),
+          label: Text(
+            _isRetagging ? '整理中…' : '重新整理標籤',
+            style: TierStyle.of(context, Tier.cardCaption)
+                .toTextStyle()
+                .copyWith(color: colors.textSecondary),
+          ),
+          style: OutlinedButton.styleFrom(
+            side: BorderSide(color: colors.borderSubtle),
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8)),
+            padding: const EdgeInsets.symmetric(vertical: 7),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 入庫時間（新→舊排序用）：DB asset_index.created_at（入庫時間，Blue 令
+  /// 「按建立日期排序」真相源）；DB 查不到此檔退回檔修改時間。
+  /// 誠實標注：manifest 沒有建立日期欄（ManifestFile 只有 modified），
+  /// 建立日期一律由 _createdAtlas（getAllRecords 輕量 SELECT）join 取得。
+  int _createdAtOf(ManifestFile mf) =>
+      _createdAtlas[mf.path] ?? mf.modified;
+
+  /// file_path → created_at（入庫時間）對應表——只撈兩欄，不碰 embedding
+  /// 大欄位（getAllRecords 全欄 SELECT 在萬檔庫太重，屢犯 main-thread 脈衝）。
+  Map<String, int> _createdAtlas = {};
+  int _createdAtlasCount = -1;
+
+  /// 重建對應表（_libraryFiles 變動時重撈；冪等、fail-open 回空表）
+  void _rebuildCreatedAtlas() {
+    try {
+      final db = BrainDatabase.instance.tryDb;
+      if (db == null) return;
+      final rows = db.select('SELECT file_path, created_at FROM asset_index');
+      _createdAtlas = {
+        for (final r in rows)
+          if ((r['file_path'] as String? ?? '').isNotEmpty && r['created_at'] is int)
+            r['file_path'] as String: r['created_at'] as int,
+      };
+      _createdAtlasCount = _libraryFiles.length;
+    } catch (e) {
+      debugPrint('[VaultScreen] created_at 對應表重建失敗: $e');
+    }
+  }
+
+  /// 最新在前穩定排序（新→舊）——并列者保持 manifest 原序（確定性）
+  List<ManifestFile> _sortByNewestFirst(List<ManifestFile> files) {
+    // 對應表過期（檔案增刪）→ 先補齊再排序
+    if (_createdAtlasCount != _libraryFiles.length) _rebuildCreatedAtlas();
+    final indexed = files.asMap().entries.toList()
+      ..sort((a, b) {
+        final ca = _createdAtOf(a.value);
+        final cb = _createdAtOf(b.value);
+        if (ca != cb) return cb.compareTo(ca); // 新→舊
+        return a.key.compareTo(b.key); // 穩定：原序
+      });
+    return indexed.map((e) => e.value).toList();
+  }
+
+  /// [Blue 令 2026-12-19 實機修正·點4] 預設首頁＝最新資料清單——
+  /// 素材牆預設態（未選資料夾／標籤／包、未搜尋）按建立日期新→舊排；
+  /// 一旦有任何過濾條件，退回原規則（資料夾分組/搜尋分組）不硬套。
+  List<ManifestFile> get _displayFiles {
+    final files = _filteredLibraryFiles;
+    final isDefaultHome = _selectedFolderPath == null &&
+        _selectedTag == null &&
+        _selectedPackId == null &&
+        _selectedRoom == null &&
+        _searchController.text.isEmpty;
+    return isDefaultHome ? _sortByNewestFirst(files) : files;
+  }
+
+  /// [刀2] 灰區歸屬主區清單——可見檔名＋副檔名＋大小，複選後下方出現
+  /// 七系統詞 chips＋新增標籤輸入框；存檔→雙寫貼標→即時從清單消失。
+  /// [點4] 排序比照「最新資料」口徑——建立日期新→舊（與預設首頁一致）。
+  Widget _buildGrayZoneMainView() {
+    final colors = BridgeDSColors.of(context);
+    final gray = _sortByNewestFirst(_grayZoneFiles);
+    if (gray.isEmpty) {
+      // 空態白話文案（禁內部術語）
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.check_circle_outline,
+                size: 40, color: colors.accentGreen),
+            const SizedBox(height: 12),
+            Text(
+              '全部檔案都有了歸屬，這裡空空的。',
+              style: TierStyle.of(context, Tier.cardBody)
+                  .toTextStyle()
+                  .copyWith(color: colors.textSecondary),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '之後遇到不確定的檔案，會自動出現在這裡。',
+              style: TierStyle.of(context, Tier.cardCaption)
+                  .toTextStyle()
+                  .copyWith(color: colors.textMuted),
+            ),
+          ],
+        ),
+      );
+    }
+    return Column(
+      children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
           child: Row(
             children: [
-              // [Blue 令 2026-10-17] 標籤 icon 橘黃色（Tier token：accentYellow）
-              Icon(Icons.label_outline, size: 18, color: colors.accentYellow),
+              Icon(Icons.help_outline_rounded,
+                  size: 16, color: colors.textMuted),
               const SizedBox(width: 8),
-              Text('標籤',
-                  style: TierStyle.of(context, Tier.cardHeroTitle)
-                      .toTextStyle()),
-              const Spacer(),
-              if (isSelected)
-                GestureDetector(
-                  onTap: () => setState(() => _selectedTag = null),
-                  child: Tooltip(
-                    message: '清除標籤篩選',
-                    child: Icon(Icons.filter_alt_off_outlined,
-                        size: 14, color: colors.textMuted),
-                  ),
+              Expanded(
+                child: Text(
+                  // [點3] 白話文案（禁內部術語，「灰區」不上屏）
+                  '這些檔案還沒有歸屬——點檔案看內容，勾選起來幫牠找到家（已選 ${_selectedFileIds.length} 件）',
+                  style: TierStyle.of(context, Tier.cardBody)
+                      .toTextStyle()
+                      .copyWith(color: colors.textSecondary),
                 ),
+              ),
             ],
           ),
         ),
-        if (allTags.isEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-            child: Text(
-              '尚無標籤\n選取檔案後用「標籤系統」貼標籤',
-              style: TierStyle.of(context, Tier.cardCaption)
-                  .toTextStyle()
-                  .copyWith(color: colors.textMuted, height: 1.5),
-            ),
-          )
-        else
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 8, 8),
-            child: Wrap(
-              spacing: 5,
-              runSpacing: 5,
-              children: allTags.take(30).map((label) {
-                final selected = _selectedTag == label;
-                final count = _libraryFiles
-                    .where((mf) =>
-                        (_assetRecordsMap[mf.path]?.tags ?? const [])
-                            .map((t) => t)
-                            .contains(label) ||
-                        _allTags
-                            .where((t) => t.label == label)
-                            .expand((t) => t.filePaths)
-                            .contains(mf.path))
-                    .length;
-                return GestureDetector(
-                  onTap: () => setState(() {
-                    _selectedTag = selected ? null : label;
-                    _selectedFolderPath = null;
-                    _selectedPackId = null;
-                    _selectedRoom = null;
-                  }),
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? colors.accentYellow.withValues(alpha: 0.18)
-                          : colors.surfaceHover.withValues(alpha: 0.5),
-                      borderRadius: BorderRadius.circular(9),
-                      border: Border.all(
-                        color: selected
-                            ? colors.accentYellow
-                            : colors.borderSubtle,
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            itemCount: gray.length,
+            itemBuilder: (context, i) {
+              final mf = gray[i];
+              final selected = _selectedFileIds.contains(mf.path);
+              final fileName = mf.path.split('/').last;
+              final dot = fileName.lastIndexOf('.');
+              final name = dot <= 0 ? fileName : fileName.substring(0, dot);
+              final extTag = dot <= 0 ? '' : fileName.substring(dot);
+              return Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: selected
+                      ? colors.accentYellow.withValues(alpha: 0.10)
+                      : null,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: selected
+                        ? colors.accentYellow
+                        : colors.borderSubtle.withValues(alpha: 0.5),
+                  ),
+                ),
+                margin: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  children: [
+                    // [Blue 令 2026-12-19 實機修正·點3d] 整列點擊＝大預覽
+                    // （跟一般清單一致，不再被「選取」綁死）；複選改走
+                    // 最左側 checkbox 明確目標，勾選與看內容互不搶點擊。
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => _toggleSelectFile(mf.path),
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 8, top: 2, bottom: 2),
+                        child: Icon(
+                          selected
+                              ? Icons.check_circle
+                              : Icons.radio_button_unchecked,
+                          size: 16,
+                          color: selected
+                              ? colors.accentYellow
+                              : colors.textMuted,
+                        ),
                       ),
                     ),
-                    child: Text(
-                      '#$label $count',
-                      style: TierStyle.of(context, Tier.cardCaption)
-                          .toTextStyle()
-                          .copyWith(
-                            color: selected
-                                ? colors.accentYellow
-                                : colors.textSecondary,
-                          ),
+                    Expanded(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => _previewFile(mf),
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TierStyle.of(context, Tier.listItemTitle)
+                                    .toTextStyle(),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            if (extTag.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: colors.surfaceHover,
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: Text(
+                                  extTag,
+                                  style: TierStyle.of(context, Tier.cardCaption)
+                                      .toTextStyle()
+                                      .copyWith(color: colors.textTertiary),
+                                ),
+                              ),
+                            const SizedBox(width: 8),
+                            Text(_fmtGraySize(mf.size),
+                                style: TierStyle.of(context, Tier.cardCaption)
+                                    .toTextStyle()
+                                    .copyWith(color: colors.textMuted)),
+                          ],
+                        ),
+                      ),
                     ),
-                  ),
-                );
-              }).toList(),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+        // 歸屬列：點選檔案後出現——七系統詞 chips＋新增標籤輸入框
+        if (_selectedFileIds.isNotEmpty)
+          Container(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+            decoration: BoxDecoration(
+              color: colors.surfaceElevated,
+              border: Border(
+                top: BorderSide(
+                  color: colors.accentYellow.withValues(alpha: 0.3),
+                  width: 1,
+                ),
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final w in [
+                      ...kWallRoomTagWords.values,
+                      kCodeTagWord,
+                    ])
+                      GestureDetector(
+                        onTap: () => _applyGrayZoneTag(w),
+                        child: Container(
+                          width: _grayChipW,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: colors.surfaceHover
+                                .withValues(alpha: 0.6),
+                            borderRadius: BorderRadius.circular(8),
+                            border:
+                                Border.all(color: colors.borderSubtle),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.label_outline,
+                                  size: 13, color: colors.accentPurple),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  w,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TierStyle.of(context,
+                                          Tier.cardCaption)
+                                      .toTextStyle()
+                                      .copyWith(
+                                          color: colors.accentPurple),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 32,
+                        child: TextField(
+                          controller:
+                              _grayTagInputs.putIfAbsent('_new',
+                                  () => TextEditingController()),
+                          style: TierStyle.of(context, Tier.cardBody)
+                              .toTextStyle(),
+                          decoration: InputDecoration(
+                            hintText: '新增標籤，Enter 歸屬',
+                            hintStyle: TierStyle.of(context,
+                                    Tier.cardCaption)
+                                .toTextStyle()
+                                .copyWith(color: colors.textMuted),
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 7),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(8),
+                              borderSide:
+                                  BorderSide(color: colors.borderSubtle),
+                            ),
+                          ),
+                          onSubmitted: (v) {
+                            _applyGrayZoneTag(v);
+                            _grayTagInputs['_new']?.clear();
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
       ],
     );
+  }
+
+  static String _fmtGraySize(int b) {
+    if (b < 1024) return '$b B';
+    if (b < 1024 * 1024) return '${(b / 1024).toStringAsFixed(1)} KB';
+    return '${(b / 1024 / 1024).toStringAsFixed(1)} MB';
   }
 
   /// [Blue 令 2026-10-17] 側欄「素材池」區——與「資料夾」同層級同規格：
@@ -1648,6 +2357,7 @@ class VaultScreenState extends State<VaultScreen> {
             return GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: () => setState(() {
+                _exitGrayZoneIfActive(); // [點3d] 點素材包＝自動退出未分類清單
                 _selectedPackId = isSelected ? null : pack.id;
                 _selectedFolderPath = null; // 包過濾與資料夾過濾互斥
                 _selectedRoom = null;
@@ -1956,6 +2666,9 @@ class VaultScreenState extends State<VaultScreen> {
           onTap: showRemoveX
               ? () => _removeRootFromVault(child.path)
               : () => setState(() {
+            // [Blue 令 2026-12-19 實機修正·點3d] 點任何資料夾＝自動退出
+            // 未分類清單——大預覽永不該被清單綁死
+            _exitGrayZoneIfActive();
             _selectedFolderPath = child.path;
             if (isExpanded) {
               _expandedTreeFolders.remove(child.path);
@@ -2126,6 +2839,34 @@ class VaultScreenState extends State<VaultScreen> {
                 .toTextStyle()
                 .copyWith(color: colors.textMuted),
           ),
+          // [Blue 令 2026-12-19 實機修正·點4] 預設首頁＝最新資料清單
+          // （按建立日期新→舊）——白話標示讓使用者知道現在看的是什麼
+          if (_selectedFolderPath == null && _selectedPackId == null &&
+              _selectedTag == null && _selectedRoom == null &&
+              _searchController.text.isEmpty) ...[
+            const SizedBox(width: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: colors.accentBlue.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.schedule_outlined,
+                      size: 12, color: colors.accentBlue),
+                  const SizedBox(width: 4),
+                  Text('最新資料・新→舊',
+                      style: TierStyle.of(context, Tier.cardCaption)
+                          .toTextStyle()
+                          .copyWith(
+                              color: colors.accentBlue,
+                              fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ),
+          ],
           // [小葵 2026-09-12] 離線根目錄誠實顯示——外接碟未掛載時 DB 紀錄仍在
           // 但檔案樹看不到。顯示真實離線數＋提示，絕不默默縮水。
           if (_offlineRoots.isNotEmpty) ...[
@@ -2172,7 +2913,172 @@ class VaultScreenState extends State<VaultScreen> {
     );
   }
 
+  /// [點5] 搜尋命中是否通過種類篩選——subCategory 路徑副檔名比對；
+  /// 路徑解析不出副檔名（純文字記憶條目）→ 只有「全部」看得見
+  bool _kindMatchPath(String path) {
+    if (_selectedKind == _VaultKind.all) return true;
+    final lower = path.toLowerCase();
+    final dot = lower.lastIndexOf('.');
+    if (dot <= 0 || dot < lower.lastIndexOf('/')) return false;
+    final ext = lower.substring(dot + 1);
+    return switch (_selectedKind) {
+      _VaultKind.image => kVaultImageExts.contains(ext),
+      _VaultKind.video => kVaultVideoExts.contains(ext),
+      _VaultKind.text => kVaultTextExts.contains(ext),
+      _ => true,
+    };
+  }
+
+  /// [Blue 令 2026-12-19 點5·12-19 收刀] 搜尋種類下拉——
+  /// 收在智慧搜尋框左側（原獨立 chips 橫排佔位太多，Blue 實機抓包）。
+  /// 選中非「全部」時按鈕顯示該種類圖示＋高亮，下拉選單四項。
+  Widget _buildKindDropdown() {
+    final colors = BridgeDSColors.of(context);
+    const entries = [
+      (_VaultKind.all, '全部', Icons.filter_alt_outlined),
+      (_VaultKind.image, '圖片', Icons.image_outlined),
+      (_VaultKind.video, '影像', Icons.movie_outlined),
+      (_VaultKind.text, '文字', Icons.description_outlined),
+    ];
+    final active = entries.firstWhere((e) => e.$1 == _selectedKind);
+    return PopupMenuButton<_VaultKind>(
+      tooltip: '搜尋種類',
+      onSelected: (k) {
+        setState(() => _selectedKind = k);
+        _performSearch();
+      },
+      itemBuilder: (context) => [
+        for (final e in entries)
+          PopupMenuItem(
+            value: e.$1,
+            child: Row(children: [
+              Icon(e.$3, size: 16),
+              const SizedBox(width: 8),
+              // Blue v2 抓包先例：M3 PopupMenuItem 內 Text 要吃顯式字級
+              Text(e.$2, style: const TextStyle(fontSize: 14)),
+              if (e.$1 == _selectedKind) ...[
+                const Spacer(),
+                Icon(Icons.check, size: 16, color: colors.accentPurple),
+              ],
+            ]),
+          ),
+      ],
+      child: Container(
+        height: 28,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: _selectedKind == _VaultKind.all
+              ? Colors.transparent
+              : colors.accentPurple.withValues(alpha: 0.15),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(
+            color: _selectedKind == _VaultKind.all
+                ? colors.borderSubtle
+                : colors.accentPurple,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(active.$3,
+                size: 14,
+                color: _selectedKind == _VaultKind.all
+                    ? colors.textMuted
+                    : colors.accentPurple),
+            const SizedBox(width: 4),
+            Text(
+              active.$2,
+              style: TierStyle.of(context, Tier.cardCaption)
+                  .toTextStyle()
+                  .copyWith(
+                    color: _selectedKind == _VaultKind.all
+                        ? colors.textSecondary
+                        : colors.accentPurple,
+                    fontWeight: _selectedKind == _VaultKind.all
+                        ? FontWeight.w500
+                        : FontWeight.w700,
+                  ),
+            ),
+            const SizedBox(width: 2),
+            Icon(Icons.arrow_drop_down,
+                size: 16, color: colors.textMuted),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildTopBar() {
+    // [C3] 回顯條＋原 64pt 列（Column 堆疊，主內容 Expanded 吸收高度）
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [_buildArithmeticEchoBar(), _buildTopBarRow()],
+    );
+  }
+
+  /// [C3] 算術回顯條——解析成功才出現（灰色膠囊「🧮 像《A》−《B》＋《C》」），
+  /// 改字重送即更新；解析不出＝整條消失（無聲降級，零教學文案）。
+  /// Tier＋BridgeDSColors 鐵則：零寫死顏色。
+  Widget _buildArithmeticEchoBar() {
+    final parse = _arithParse;
+    if (!_arithModeOn || parse == null) return const SizedBox(height: 4);
+    final colors = BridgeDSColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          BridgeDS.spaceMD, BridgeDS.spaceSM, BridgeDS.spaceMD, 0),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 560),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: colors.tagInfoBg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: colors.borderSubtle, width: 1),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  '🧮 像《${parse.a}》−《${parse.b}》＋《${parse.c}》',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TierStyle.of(context, Tier.cardCaption)
+                      .toTextStyle()
+                      .copyWith(color: colors.textSecondary),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// [C3] ∓ 算術 mode 開關——預設開（解析成功才生效，預設開不擾人）。
+  /// 「∓」字符在 App 字體無字形（實測 render 空白），改用加減運算圖標。
+  Widget _buildArithToggle() {
+    final colors = BridgeDSColors.of(context);
+    return Semantics(
+      label: _arithModeOn ? '關閉語義算術' : '開啟語義算術',
+      button: true,
+      child: IconButton(
+        tooltip: _arithModeOn
+            ? '語義算術：開（人話「像A不要B偏向C」自動拆三段）'
+            : '語義算術：關（永不嘗試算術）',
+        icon: Icon(_arithModeOn ? Icons.calculate : Icons.calculate_outlined,
+            size: 18),
+        color: _arithModeOn ? colors.accentPurple : colors.textMuted,
+        onPressed: () {
+          setState(() => _arithModeOn = !_arithModeOn);
+          _performSearch();
+        },
+      ),
+    );
+  }
+
+  Widget _buildTopBarRow() {
     return Container(
       height: 64,
       padding: const EdgeInsets.symmetric(horizontal: BridgeDS.spaceMD),
@@ -2197,7 +3103,10 @@ class VaultScreenState extends State<VaultScreen> {
               ),
               child: Row(
                 children: [
-                  const SizedBox(width: 12),
+                  // [Blue 令 2026-12-19 點5·12-19 收刀] 搜尋種類下拉——
+                  // 收在智慧搜尋框左側（全部/圖片/影像/文字），不再佔獨立橫排
+                  _buildKindDropdown(),
+                  const SizedBox(width: 4),
                   Icon(Icons.search,
                       size: 18, color: BridgeDSColors.of(context).textMuted),
                   const SizedBox(width: 8),
@@ -2220,6 +3129,9 @@ class VaultScreenState extends State<VaultScreen> {
                       ),
                     ),
                   ),
+                  // [向量庫補完計劃 C3] ∓ 語義算術開關（預設開）——
+                  // 緊貼搜尋模式鈕旁；左側種類下拉不動。
+                  _buildArithToggle(),
                   // 搜尋模式切換
                   PopupMenuButton<VaultSearchMode>(
                     icon: Icon(Icons.tune,
@@ -2400,6 +3312,9 @@ class VaultScreenState extends State<VaultScreen> {
   // ── 主內容區 ──────────────────────────────────────────────────
 
   Widget _buildMainContent() {
+    // [Blue 令 2026-12-18 標籤驅動此刻牆·刀2] 灰區歸屬頁（側欄第8頁
+    // 點選＝主區整頁切換；再點一次返回）。
+    if (_grayZoneMode) return _buildGrayZoneMainView();
     if (_isSearching && _results.isEmpty && _libraryFiles.isEmpty) {
       return Center(
         child: CircularProgressIndicator(
@@ -2561,11 +3476,16 @@ class VaultScreenState extends State<VaultScreen> {
     final colors = BridgeDSColors.of(context);
 
     // 記憶命中（agent=非 asset_index）獨立一組
-    final memoryEntries =
-        _results.where((e) => e.agent != 'asset_index').toList();
+    // [點5] 種類篩選套在搜尋結果：記憶條目無檔名副檔名→僅「全部」可見
+    final memoryEntries = _results
+        .where((e) =>
+            e.agent != 'asset_index' && _kindMatchPath(e.subCategory))
+        .toList();
     // 資產命中按資料夾分組（subCategory 承載相對路徑）
-    final assetEntries =
-        _results.where((e) => e.agent == 'asset_index').toList();
+    final assetEntries = _results
+        .where((e) =>
+            e.agent == 'asset_index' && _kindMatchPath(e.subCategory))
+        .toList();
     final groups = <String, List<VaultEntry>>{};
     for (final e in assetEntries) {
       final path = e.subCategory;
@@ -2879,7 +3799,9 @@ class VaultScreenState extends State<VaultScreen> {
 
   /// 展開組的 sibling 檔案（供 Sliver 縮圖牆用）
   List<ManifestFile> _siblingFilesOf(String key) {
+    // [點5] 同組兄弟檔也過種類篩選（比照 siblings 口徑）
     return _libraryFiles.where((f) {
+      if (!_kindMatch(f)) return false;
       final fFolder = f.path.contains('/')
           ? f.path.substring(0, f.path.lastIndexOf('/'))
           : '';
@@ -3019,7 +3941,7 @@ class VaultScreenState extends State<VaultScreen> {
       if (mf != null) hitFiles.add(mf);
     }
     final rest =
-        siblings.where((f) => !hitPaths.contains(f.path)).toList();
+        siblings.where((f) => !hitPaths.contains(f.path) && _kindMatch(f)).toList();
     final all = [...hitFiles, ...rest];
 
     if (all.isEmpty) {
@@ -3157,7 +4079,9 @@ class VaultScreenState extends State<VaultScreen> {
 
   // ═══ [小葵 2026-08-29] 素材牆——挑選/預覽/打包核心體驗 ═══
   Widget _buildMaterialWall() {
-    final files = _filteredLibraryFiles;
+    // [Blue 令 2026-12-19 實機修正·點4] 走 _displayFiles——預設首頁
+    // （無任何過濾）＝最新資料按建立日期新→舊；有過濾維持原規則
+    final files = _displayFiles;
     final colors = BridgeDSColors.of(context);
 
     // [小葵 2026-09-09 Blue v2 檢索令] 搜尋分組呈現——結果按資料夾分組，
@@ -3560,7 +4484,7 @@ class VaultScreenState extends State<VaultScreen> {
             child: showFlatList
                 ? Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
-                    children: _filteredLibraryFiles.take(50).map((mf) => buildLibraryTile(
+                    children: _displayFiles.take(50).map((mf) => buildLibraryTile(
                           context,
                           mf,
                           batchMode: _batchMode,
@@ -3678,6 +4602,13 @@ class VaultScreenState extends State<VaultScreen> {
         final record = _assetRecordsMap[mf.path];
         return record?.room == _selectedRoom!.name;
       }).toList();
+    }
+
+    // [Blue 令 2026-12-19 實機修正·點5] 種類篩選（全部/圖片/影像/文字）——
+    // 掛在共濾管線咽喉：列表與搜尋命中（_buildGroupedSearchResults 的
+    // siblings/命中檔都從 _libraryFiles/_filteredLibraryFiles 取）一起生效
+    if (_selectedKind != _VaultKind.all) {
+      files = files.where(_kindMatch).toList();
     }
 
     if (_searchController.text.isEmpty) return files;
@@ -4031,6 +4962,56 @@ class VaultScreenState extends State<VaultScreen> {
                                 child: Text(
                                   '← ${link.linkText}',
                                   style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: BridgeDSColors.of(context).accentBlue,),
+                                ),
+                              )),
+                        ],
+
+                        // [總體檢第三波 乙6 2026-11-25] 相連資產——
+                        // wiki_links 圖邊漫遊端：走一跳列出對端資產摘要
+                        // （連結/被引用只顯示 linkText 原文，這裡顯示
+                        //  對端內容標籤＋房間，圖邊從「只數 count」變可漫遊）
+                        if (_connectedAssets.isNotEmpty) ...[
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              Icon(Icons.hub_outlined,
+                                  size: 14,
+                                  color: BridgeDSColors.of(context).textMuted),
+                              const SizedBox(width: 6),
+                              Text('相連資產 (${_connectedAssets.length})',
+                                  style: TierStyle.of(context, Tier.cardCaptionBold).toTextStyle().copyWith(fontWeight: FontWeight.bold,
+                                    color: BridgeDSColors.of(context).textSecondary,)),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          ..._connectedAssets.map((asset) => Padding(
+                                padding: const EdgeInsets.only(bottom: 4),
+                                child: Row(
+                                  children: [
+                                    Text(
+                                      asset.isOutgoing ? '→' : '←',
+                                      style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(
+                                        color: asset.isOutgoing
+                                            ? BridgeDSColors.of(context).accentPurple
+                                            : BridgeDSColors.of(context).accentBlue,),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        asset.label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(
+                                          color: BridgeDSColors.of(context).textSecondary,),
+                                      ),
+                                    ),
+                                    if (asset.room.isNotEmpty)
+                                      Text(
+                                        asset.room,
+                                        style: TierStyle.of(context, Tier.cardCaption).toTextStyle().copyWith(
+                                          color: BridgeDSColors.of(context).textMuted,),
+                                      ),
+                                  ],
                                 ),
                               )),
                         ],

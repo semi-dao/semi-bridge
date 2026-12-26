@@ -114,6 +114,8 @@ import '../services/agent_loop/agent_tool_registry.dart';
 import '../services/agent_loop/mcp_canvas_tools.dart'; // [Phase 0 Track A 2026-07-17]
 import '../widgets/canvas/v2/canvas_mcp_registry.dart'; // [教練 Agent 2026-07-20] 渲染感應器
 import '../services/agent_loop/agent_tool_call_parser.dart';
+import '../services/agent_loop/watchdog_retreat_cross_check.dart'; // [E6 2026-12-26] 看門狗退哨交叉裁判（純函數）
+import '../services/agent_loop/system_speaker.dart'; // [刀S 2026-12-26] 系統訊息身分（指紋定律：署名「系統」不署「AI」）
 import '../services/agent_loop/agent_loop_tools/delegate_subagent_tool.dart' as delegate_subagent_tool;
 import '../services/agent_loop/agent_loop_tools/entity_graph_canvas_place_executor.dart';
 import '../services/agent_loop/agent_loop_tools/open_setting_field_tool.dart';
@@ -215,6 +217,8 @@ class ChatController extends ChangeNotifier {
   void _initStoreSync() {
     if (_storeSyncSub != null) return;
     ConversationStore.registeredWriters.add(identityHashCode(this));
+    // [D21 刀3] save(writerId:) 指紋 API 已在 store 端就緒；本檔 50 個 save
+    // 呼叫點接線（傳 identityHashCode(this)）屬凍結區工程，另行立案。
     _storeSyncSub = ConversationStore.onSaved.listen((event) {
       final (convId, writer) = (event.key, event.value);
       // 只排除「本實例剛寫的」——其他 controller 寫的要對帳。
@@ -271,6 +275,12 @@ class ChatController extends ChangeNotifier {
   Timer? _turnStartWatchdog;
   DateTime? _turnStartAt;
   int _turnStartRetryCount = 0;
+  // [hotfix-chat_controller] 刀0 雙發閘（D21 重複入列根治）：同 controller
+  // 2 秒內「同文字重入 sendMessage」＝幽靈雙發（外部 8420 端點射後不理重試
+  // ／自動重發的呼叫棧近接殘影）——第二輪吸收：不重複入列、不重啟 loop。
+  // 正常對話回合間隔必 >2 秒（打字＋回覆時間），零回歸。
+  String? _lastSendText;
+  DateTime? _lastSendAt;
   String? _watchdogConversationId;
   String? _turnStartMessageId; // [缺陷#14b] 本輪使用者訊息 id——靜默死亡判準錨點
 
@@ -301,6 +311,34 @@ class ChatController extends ChangeNotifier {
 
   Future<void> _checkTurnStartWatchdog() async {
     if (_turnStartWatchdog == null || _turnStartAt == null) return;
+    // [E6 2026-12-26 案卷] 退哨前交叉裁判——病例：幽靈迴路每 30 秒記一筆
+    // ledger（LLM 全 ok）但對話零產出，舊條件「有帳即退哨」被繞過 78 分鐘。
+    // 新語意：有帳且對話有「真產出」才退哨；有帳零產出≥窗口→不退哨留守。
+    // 判決本體在 watchdog_retreat_cross_check.dart（純函數可測）。
+    Future<bool> retreatAllowed() async {
+      try {
+        final entries = await BudgetLedger.instance.snapshot();
+        final hasNewLlm = entries.any((e) =>
+            e.at.isAfter(_turnStartAt!) && e.kind == PaidActionKind.llm);
+        if (!hasNewLlm) return false; // 沒帳＝既有咬路徑，輪不到交叉裁判
+        final lastReal = lastRealAssistantOutput(
+          (_currentConversation?.messages ?? const <Message>[])
+              .where((m) => m.role == 'assistant')
+              .map((m) => (m.timestamp, m.metadata?['kind'] as String?)),
+        );
+        final verdict = watchdogRetreatVerdict(
+          crossCheckEnabled: kWatchdogLedgerCrossCheck,
+          hasNewLlmEntry: hasNewLlm,
+          lastRealAssistantAt: lastReal,
+          turnStartAt: _turnStartAt!,
+          now: DateTime.now(),
+        );
+        return verdict != WatchdogRetreatVerdict.hold;
+      } catch (_) {
+        return true; // ledger 讀不到——fail-open 照舊退哨（既有語意）
+      }
+    }
+
     // [缺陷#14b 2026-11-30 三度實錾] 靜默回合死亡：17:10 案例＝訊息落檔後
     // 回合在中途死掉（_isLoading 已被某條 catch 清掉），既無回覆也無錯誤
     // 訊息——「沒回應＋沒紅字＋loading 熄」三無。舊狗只看 _isLoading 會被
@@ -321,10 +359,7 @@ class ChatController extends ChangeNotifier {
           // 咬前對帳 ledger：本輪開始後有無新 LLM 條目——有＝合法長輪
           // （LLM 在跑只是還沒产出訊息），退哨不誤殺。
           try {
-            final entries = await BudgetLedger.instance.snapshot();
-            final hasNewLlm = entries.any((e) =>
-                e.at.isAfter(_turnStartAt!) && e.kind == PaidActionKind.llm);
-            if (hasNewLlm) {
+            if (await retreatAllowed()) {
               _cancelTurnStartWatchdog();
               return;
             }
@@ -349,10 +384,7 @@ class ChatController extends ChangeNotifier {
     if (elapsed < const Duration(minutes: 3)) return;
     // 狗咬前先對帳 ledger：本輪開始後有沒有任何新條目（LLM 發起過＝不是啟動掛死）
     try {
-      final entries = await BudgetLedger.instance.snapshot();
-      final hasNewLlm = entries.any((e) =>
-          e.at.isAfter(_turnStartAt!) && e.kind == PaidActionKind.llm);
-      if (hasNewLlm) {
+      if (await retreatAllowed()) {
         // LLM 已在跑（可能是長輪中段）——不是啟動掛死，退哨。
         _cancelTurnStartWatchdog();
         return;
@@ -369,6 +401,7 @@ class ChatController extends ChangeNotifier {
   /// [缺陷#14b] 狗咬統一出口——掛死與靜默死亡兩路共用。
   Future<void> _watchdogBite(Duration elapsed) async {
     _cancelTurnStartWatchdog();
+    final biteAt = DateTime.now();
     debugPrint('[TurnStartWatchdog] ⚠️ 回合無回應 ${elapsed.inMinutes} 分'
         '（掛死或靜默死亡），重發 conv=$_watchdogConversationId');
     final conv = _currentConversation;
@@ -381,23 +414,99 @@ class ChatController extends ChangeNotifier {
         }
       }
     }
-    _appendSystemError('這輪卡住了：${elapsed.inMinutes} 分鐘內沒有任何回應'
-        '（回合掛死或靜默死亡）。我自動重發一次。');
+    // [刀S 2026-12-26 缺陷(3) 文案如實] 咬合當下只宣稱「已發生的事」：
+    // 已中止舊輪。**不說「自動重發」**——重發是否成局取決於下方條件
+    // （冪等鎖／重發是否真入列），宣稱在前＝假成功風險。
+    // 重發入列的證據＝重發的 user 訊息本身（帶時間戳落在對話裡）；
+    // 沒入列才落紅字（下方對賬），寧紅字不假成功。
+    _appendSystemNotice('這輪卡住了：${elapsed.inMinutes} 分鐘內沒有任何回應'
+        '（回合掛死或靜默死亡）。我已中止這一輪。');
     // [強制結束刀 2026-12-03 Blue 令] 解掛先掐斷殭屍輪的 LLM 連線——
     // 只清 loading 態會留一條幽靈 stream 在背後燒錢跟新輪搶資源。
     ApiService.abortActiveTurn();
     if (_turnStartRetryCount < 1 && retry.isNotEmpty) {
+      // [hotfix-chat_controller] 刀1 幽靈重發冪等鎖：本對話近 10 分鐘已存在
+      // 同文本 user 訊息＝本重發是幽靈重發（原始訊息還在對話中），降級只報
+      // 紅字不重發，避免重複入列。
+      final recentDup = conv != null &&
+          conv.messages.any((m) =>
+              m.role == 'user' &&
+              m.content == retry &&
+              m.timestamp
+                  .isAfter(DateTime.now().subtract(const Duration(minutes: 10))) &&
+              m.id != _turnStartMessageId);
+      if (recentDup) {
+        debugPrint('[TurnStartWatchdog] 刀1 冪等鎖：同文本已在對話中，不重發');
+        _isLoading = false;
+        _activityFinish();
+        _appendSystemNotice('這輪已中止，但同一段訊息已在對話中——'
+            '不再自動重發，避免重複入列。請再送一次訊息。');
+        return;
+      }
       _turnStartRetryCount++;
       // 解掛：結束殭屍輪的 loading 態，讓重發走完整新輪。
       _isLoading = false;
       _activityFinish();
+      // [刀S 2026-12-26 缺陷(2) 根因修復] **等舊輪收屍再重發**。
+      // 病例（12-26 10:51:55 帳本實錘）：_isLoading=false 後立刻
+      // sendDirectMessage → 舊輪的 AgentLoop 此刻才在 background future
+      // 裡讀到 isCancelled()==true，走取消收場（:9246 再寫一次
+      // _isLoading=false、落取消泡泡）→ 新輪剛起跑就被這道殘渣判成
+      // 「已取消」（AgentLoop 入口 isCancelled 立真＝「已取消——任務
+      // 尚未開始」）→ 重發等於沒發、對話一片寂靜。
+      // 取消判準 `isCancelled: () => _isLoading == false` 是跨輪共享
+      // 的全域旗標——舊輪殘渣的收尾寫入會殺新輪。等 1 秒讓舊輪先收尾
+      // 完畢再起新輪（舊輪被掐後 ≤ 數百 ms 必收尾；1 秒後仍未收尾＝
+      // 極端情況照發，不無限等）。
+      await Future<void>.delayed(const Duration(seconds: 1));
+      _isLoading = false;
       await sendDirectMessage(retry);
+      // [刀S 2026-12-26 缺陷(3) 對賬] 重發有沒有真的入列——看對話裡有無
+      // 咬合之後落地的同文本 user 訊息。入列＝靜默（訊息本身是證據）；
+      // 沒入列＝紅字如實，絕不宣稱成功。
+      final landed = _currentConversation?.messages.any((m) =>
+              m.role == 'user' &&
+              m.content == retry &&
+              m.timestamp.isAfter(biteAt)) ??
+          false;
+      if (!landed) {
+        _appendSystemNotice('自動重發沒能入列（訊息未送出）。請再送一次訊息。');
+      }
     } else {
       _isLoading = false;
       _activityFinish();
-      _appendSystemError('重發也沒能叫醒本輪。請再送一次訊息，或重啟 App。');
+      _appendSystemNotice('這輪已中止，且不再自動重發（已重發過一次）。'
+          '請再送一次訊息，或重啟 App。');
     }
     _turnStartRetryCount = 0;
+  }
+
+  /// [刀S 2026-12-26 指紋定律] 看門狗系統訊息出口——署名「系統」。
+  /// 與 _appendSystemError 同形（role=assistant、kind=squad_error 讓
+  /// E6 交叉裁判的 kWatchdogNonOutputKinds 繼續排除它），差別：帶
+  /// speakerId=kSystemSpeakerId（這是 App 自體說的，不是夥伴、不是
+  /// 原生 Agent、更不是無身分的「AI」）。記憶體落檔＋通知 UI；
+  /// 落盤由後續 sendMessage 的 save 帶走（與 _appendSystemError 同軌）。
+  void _appendSystemNotice(String msg) {
+    final conv = _currentConversation;
+    if (conv == null) return;
+    final now = DateTime.now();
+    _currentConversation = conv.copyWith(
+      messages: [
+        ...conv.messages,
+        Message(
+          id: 'sys-err-${now.millisecondsSinceEpoch}',
+          role: 'assistant',
+          content: '⚠️ $msg',
+          timestamp: now,
+          speakerId: kSystemSpeakerId, // [指紋定律] 系統身分——UI 顯示「系統」
+          metadata: const {'kind': 'squad_error'},
+        ),
+      ],
+      updatedAt: now,
+    );
+    notifyListeners();
+    onScrollToBottom?.call();
   }
 
   /// [教練 Agent 2026-08-03] 公開 getter — UI 讀取目前回覆目標用於 banner
@@ -2385,6 +2494,11 @@ class ChatController extends ChangeNotifier {
     final result = await _agentLoop!.run(
       systemPrompt: systemPrompt,
       userMessage: fullUserMessage,
+      // [刀A 2026-12-26 K1 吃原始訊息] 歷史包裝串（fullUserMessage）頭 150 字
+      // 必含「歷史」→ K1 _needRule 恆命中 → 第二輪起恆判 need_memory_lookup
+      // （event_ledger 401 輪：372 need_lookup／0 general_chat）。守門員/
+      // 精靈配備改吃 sanitizedMessage（本輪使用者原文，無包裝）。
+      latestUserMessage: sanitizedMessage,
       conversationId: _currentConversation?.id, // [T12-④] 對話歸屬落輪
       // [語言跟隨引擎 2026-11-28] 直通道/輕裝等替換式 prompt 路徑的語言事實
       replyLanguage: replyLanguage,
@@ -8197,6 +8311,24 @@ $base
       }
     }
     final normalizedText = text.toLowerCase();
+
+    // [hotfix-chat_controller] 刀0 毫秒雙發閘（D21）：同 controller 2 秒內同
+    // 文字重入＝幽靈雙發，第二輪吸收（見 _lastSendText 宣告處註解）。
+    {
+      final gateNow = DateTime.now();
+      if (imagePath == null &&
+          text.isNotEmpty &&
+          _lastSendText == text &&
+          _lastSendAt != null &&
+          gateNow.difference(_lastSendAt!) < const Duration(seconds: 2)) {
+        _lastSendText = text;
+        _lastSendAt = gateNow;
+        onClearMessageInput?.call(); // 吸收：不重複入列、不重啟 loop
+        return;
+      }
+      _lastSendText = text;
+      _lastSendAt = gateNow;
+    }
 
     // [2026-07-20] #5 修復：提前顯示用戶訊息 + 清空輸入框 + loading
     // 原本用戶訊息要到下方 L5585 才建立，中間卡了 classifyRoutingIntent +

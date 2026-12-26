@@ -421,8 +421,10 @@ class _MobileBridgePairingScreenState extends State<MobileBridgePairingScreen> {
             if (_client.lastError != null &&
                 state == BridgeConnectionState.error) ...[
               const SizedBox(height: 4),
+              // [2026-12-26 斷線刀④] 顯示人話分類（網路不通／電腦沒回應／
+              // 配對憑證失效），不顯示裸 exception；原始訊息留在 lastError。
               Text(
-                _client.lastError!,
+                _client.lastErrorUserMessage ?? _client.lastError!,
                 style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: ds.accentRed),
                 textAlign: TextAlign.center,
               ),

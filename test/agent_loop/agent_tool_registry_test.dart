@@ -67,17 +67,26 @@ void main() {
       expect(registry.has('delegate_subagent'), isTrue);
     });
 
-    test('toPromptSection 是動態武器箱指引（compass_toolseek）', () {
+    test('toPromptSection 是誠實版配備指引（幽靈收編 2026-12-26）', () {
       final registry = AgentToolRegistry.withDefaults(
         bridgeActionExecutor: BridgeActionExecutor(),
         brainContainerService: null,
       );
 
-      // [向量工作流] 不預載工具清單——prompt 只有一行通行證：
-      // compass_toolseek 帶意圖查工具。canvas_place 在常用快捷列。
+      // [幽靈收編第一步 2026-12-26] 舊文案叫 agent「先呼叫 compass_toolseek」
+      // ——帳本 0 次，agent 從不遵循；「常用快捷」列還列已拔除的 canvas_place。
+      // 誠實版：列活躍工具名＋tool_help 查參數＋〔需要工具〕重配；
+      // compass_toolseek 只以「不確定用哪把時」的選項出現，不是指令。
       final prompt = registry.toPromptSection();
-      expect(prompt, contains('compass_toolseek'));
-      expect(prompt, contains('canvas_place')); // 常用快捷（免查）列
+      expect(prompt, isNot(contains('先呼叫 compass_toolseek')));
+      expect(prompt, isNot(contains('你不預載工具清單')));
+      expect(prompt, isNot(contains('canvas_place'))); // 已拔除工具不再出現
+      expect(prompt, contains('tool_help'));
+      expect(prompt, contains('〔需要工具〕'));
+      expect(prompt, contains('web_search')); // 活躍工具列名
+      // 休眠群默認不進列舉
+      expect(prompt, isNot(contains('swarm_open')));
+      expect(prompt, isNot(contains('app_look')));
     });
 
     test('P0b: 包含 check_capability_status 和 open_setting 工具', () {

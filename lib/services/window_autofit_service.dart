@@ -35,9 +35,11 @@ class WindowAutoFitService {
   bool _userResized = false;
 
   /// 防抖：視窗操作節流（避免每幀都 setMinimumSize）
+  /// [小葵 2026-10-31 Blue 報案] 800ms → 200ms——內容變寬後視窗
+  /// 撐大前的空檔正是頂列爆版（黑黃條）的窗口；縮短延遲縮小窗口。
   Timer? _pending;
   DateTime _lastApply = DateTime.fromMillisecondsSinceEpoch(0);
-  static const _minApplyInterval = Duration(milliseconds: 800);
+  static const _minApplyInterval = Duration(milliseconds: 200);
 
   /// 視窗寬度緩衝（左右 padding + 一點呼吸空間）
   static const double _widthBuffer = 24.0;

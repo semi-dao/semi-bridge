@@ -1,8 +1,7 @@
 // H4：排程卡——cron 中文化＋溫度分類＋下次觸發估算
-import 'dart:convert';
 import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
+import 'package:bridge_app/services/app_schedule_store.dart';
 import 'package:bridge_app/services/schedule_registry.dart';
 import 'package:bridge_app/models/schedule_card.dart';
 
@@ -27,26 +26,28 @@ void main() {
     expect('${n.hour}:${n.minute}', '7:30');
   });
 
-
-
   test('真實 jobs.json 載入：28 張卡、生活卡有溫度文案', () async {
-    // [開源整備] 此測試依賴本機排程資料（~/.hermes/cron/jobs.json）——
-    // 排程內容因人而異，只在本機資料在且明確 opt-in（BRIDGE_SCHED_TEST=1）
-    // 時執行；fresh clone / CI 一律 skip（不炸 cloner）。
-    if (Platform.environment['BRIDGE_SCHED_TEST'] != '1') {
-      print('SKIP：排程資料因人而異——要跑請設 BRIDGE_SCHED_TEST=1 且本機存在 ~/.hermes/cron/jobs.json');
-      return;
-    }
+    // [J1 2026-11-27] 真相源已搬 App store——fixture：store 指暫存檔、
+    // Hermes 來源指真 jobs.json（bootstrap 會搬入），絕不寫真檔。
+    final tmp = Directory.systemTemp.createTempSync('j1_reg');
+    AppScheduleStore.storePathOverride = '${tmp.path}/store.json';
+    AppScheduleStore.hermesPathOverride =
+        '${Platform.environment['HOME']}/.hermes/cron/jobs.json';
+    AppScheduleStore.instance.resetForTest();
+    addTearDown(() {
+      AppScheduleStore.storePathOverride = null;
+      AppScheduleStore.hermesPathOverride = null;
+      AppScheduleStore.instance.resetForTest();
+      tmp.deleteSync(recursive: true);
+    });
     final cards = await ScheduleRegistry.instance.loadAll(forceReload: true);
-    final jf = File(Platform.environment['HOME']! + '/.hermes/cron/jobs.json');
-    print('JOBS_DEBUG: exists=${jf.existsSync()} len=${jf.existsSync() ? jf.lengthSync() : 0}');
     expect(cards.length, greaterThanOrEqualTo(28));
     final life = cards.where((c) => c.warmth == ScheduleWarmth.life);
     expect(life, isNotEmpty);
     // 關鍵生活卡都在
     final names = cards.map((c) => c.name).join('|');
     expect(names, contains('小葵每日安靜時刻'));
-    expect(names, contains('夥伴的六個月之約'));
+    expect(names, contains('樂樂的六個月之約'));
     expect(names, contains('小葵生日約定'));
     // 生活卡排最前
     expect(cards.first.warmth, ScheduleWarmth.life);

@@ -1,0 +1,47 @@
+{
+  "observer": "chatgpt",
+  "target": "await prefs.setString(tokenKey, token);",
+  "pov_version": "0.1",
+
+  "shape": {
+    "nodes": [
+      {"id": "async_flow", "type": "context", "layer": 1},
+      {"id": "prefs", "type": "object", "layer": 1},
+      {"id": "setString", "type": "function", "layer": 1},
+      {"id": "tokenKey", "type": "key", "layer": 1},
+      {"id": "token", "type": "value", "layer": 1},
+      {"id": "storage_layer", "type": "container", "layer": 2},
+      {"id": "future_result", "type": "result", "layer": 1}
+    ],
+    "edges": [
+      {"from": "async_flow", "to": "setString", "type": "control"},
+      {"from": "prefs", "to": "setString", "type": "data"},
+      {"from": "tokenKey", "to": "setString", "type": "data"},
+      {"from": "token", "to": "setString", "type": "data"},
+      {"from": "setString", "to": "storage_layer", "type": "data"},
+      {"from": "setString", "to": "future_result", "type": "signal"}
+    ]
+  },
+
+  "flow": {
+    "carrier": "token (string)",
+    "direction": "left_to_right",
+    "path": ["token", "setString", "storage_layer"],
+    "return_signal": "Future result"
+  },
+
+  "mutation": {
+    "target": "storage[tokenKey]",
+    "before": "not_updated",
+    "after": "token",
+    "type": "overwrite"
+  },
+
+  "risk": [
+    {"layer": "api", "severity": "orange",
+     "point": "prefs unavailable, type mismatch, setString returns false",
+     "detail": "no defensive checks on write result"}
+  ],
+
+  "resolution_depth": 2
+}

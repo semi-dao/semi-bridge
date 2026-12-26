@@ -12,7 +12,6 @@
 
 import 'dart:io';
 
-import '../../core/dev_paths.dart';
 import 'compass_models.dart';
 import 'compass_store.dart';
 
@@ -58,7 +57,9 @@ const Map<String, List<String>> kOrganFileMap = {
   'project.kanban': ['lib/widgets/project/project_kanban_board.dart'],
   'project.relation': ['lib/widgets/vault/vault_graph_view.dart'],
   'companion.hall': ['lib/screens/companion_list_screen.dart'],
-  'companion.summon': ['lib/screens/summon_screen.dart'],
+  // [2026-12-09 封存] summon_screen.dart → _ARCHIVED_mobile_summon_20261209/
+  // （companion.summon 現行入口 = desktop_summon_screen.dart，Blue 11-26 拍板③）
+  'companion.summon': ['lib/screens/desktop_summon_screen.dart'],
   'companion.control': ['lib/services/companion_runtime_outlet.dart'],
   'companion.floating': ['lib/widgets/floating_companion.dart'],
   // [小葵 2026-09-10 深度審查] agent.loop 檔案群補齊
@@ -189,7 +190,7 @@ String? _findRoot() {
     dir = parent;
   }
   // fallback：已知本尊路徑
-  const fallback = '<HOME>/Developer/bridge_app';
+  const fallback = _repoRoot;
   if (File('$fallback/pubspec.yaml').existsSync()) return fallback;
   return null;
 }

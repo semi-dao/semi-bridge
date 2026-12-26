@@ -12,6 +12,8 @@ import 'mobile/mobile_task_whitelist.dart';
 // [手機發送喚醒agent 刀A 2026-11-22] 沿用 ChatRelayHandler 的 controller
 // 接線真相源（bridge_desktop_screen wireChatRelay 已接），零新接線。
 import 'mobile/chat_relay_handler.dart';
+// [刀① 推播合批 2026-12-24] taskProgress 出口合批器（純 Dart、fail-open）。
+import 'push_coalescer.dart';
 import 'vector_db/asset_index_service.dart';
 import 'vector_db/hybrid_search_service.dart';
 import 'conversation_store.dart';
@@ -98,6 +100,41 @@ class DesktopBridgeLocalGatewayHandle {
   /// 目前已連線的 client 數量
   int get clientCount => _clients.length;
 
+  /// [刀① 推播合批 2026-12-24] taskProgress 出口合批器（一 handle 一具，
+  /// 生命週期同 gateway）。delta 型 taskProgress 折成「首塊立即發＋100ms
+  /// 視窗尾值＋計數」；非 delta 事件（taskComplete/確認卡）送前 flush 保序。
+  /// fail-open：submit 回 false（關閉/異常）＝退回原逐條推，永不吞訊息。
+  /// 尾值語意＝覆蓋（非拼接）——與消費端 _taskLive[tid]=message 對齊。
+  late final PushCoalescer _taskProgressCoalescer = PushCoalescer(
+    deliver: (key, value, count) {
+      final base = (value as Map).cast<String, dynamic>();
+      pushToFirst(DesktopBridgeGatewayPush(
+        type: DesktopBridgeGatewayMessageType.taskProgress,
+        payload: {
+          ...base,
+          if (count > 1) 'coalescedCount': count,
+        },
+      ));
+    },
+  );
+
+  /// 送出一條 taskProgress（經合批器；fail-open 退回直推）。
+  /// [刀①] taskRun 出口的 onProgress 是唯一 delta 型推播源。
+  void submitTaskProgress(Map<String, dynamic> payload) {
+    final key = 'taskProgress:${payload['taskId']}';
+    if (!_taskProgressCoalescer.submit(key, payload)) {
+      pushToFirst(DesktopBridgeGatewayPush(
+        type: DesktopBridgeGatewayMessageType.taskProgress,
+        payload: payload,
+      ));
+    }
+  }
+
+  /// 非 delta 事件（taskComplete/確認卡）送出前，先把同 task 的 pending
+  /// 進度 flush（比照 OpenCode publishPendingDeltas 保序鐵則）。
+  void flushTaskProgressFor(String taskId) =>
+      _taskProgressCoalescer.flushKey('taskProgress:$taskId');
+
   /// 向所有已連線手機推播訊息。
   ///
   /// 用於 task 進度更新、任務完成通知等。
@@ -173,7 +210,11 @@ class DesktopBridgeLocalGatewayHandle {
     _clients.removeWhere((c) => c.socket == socket);
   }
 
-  Future<void> close() => _server.close(force: true);
+  Future<void> close() {
+    // [刀①] 收工前把剩餘 pending 進度全部 flush（永不吞訊息）。
+    _taskProgressCoalescer.dispose();
+    return _server.close(force: true);
+  }
 }
 
 /// 連線層配對閘門——WebSocket 升級後、驗碼前擋下一切請求。
@@ -304,6 +345,11 @@ class DesktopBridgeLocalGateway {
 
   /// [S1] 拍板喚醒登記簿——confirmationRespond 的落點。
   final ConfirmationRegistry confirmations = ConfirmationRegistry();
+
+  /// [刀① 推播合批 2026-12-24] taskRun 出口的 taskProgress 推播統一走
+  /// [DesktopBridgeLocalGatewayHandle._submitTaskProgress]（合批器掛在
+  /// handle 上，生命週期同 gateway 連線本體）。非 delta 事件（taskComplete/
+  /// 確認卡）送前經 handle._flushTaskProgressFor 保序 flush。
 
   /// [S1] 裝置 token 服務（可選注入）——配對成功發 token、重連驗 token。
   final DeviceTokenService? tokenService;
@@ -593,17 +639,19 @@ class DesktopBridgeLocalGateway {
         taskType: taskType,
         payload: payload,
         onProgress: (progress, message) {
-          handle.pushToFirst(DesktopBridgeGatewayPush(
-            type: DesktopBridgeGatewayMessageType.taskProgress,
-            payload: {
-              'taskId': taskId,
-              'progress': progress,
-              'message': message,
-              'timestamp': DateTime.now().toIso8601String(),
-            },
-          ));
+          // [刀① 推播合批 2026-12-24] 逐塊 taskProgress 進合批器：
+          // 首塊立即發、100ms 視窗內尾值＋計數、完成事件前 flush。
+          handle.submitTaskProgress({
+            'taskId': taskId,
+            'progress': progress,
+            'message': message,
+            'timestamp': DateTime.now().toIso8601String(),
+          });
         },
         onComplete: (success, result, error) {
+          // [刀①] 完成＝非 delta 事件：先把 pending 進度 flush 再發
+          // taskComplete（比照 OpenCode publishPendingDeltas 保序鐵則）。
+          handle.flushTaskProgressFor(taskId);
           handle.pushToFirst(DesktopBridgeGatewayPush(
             type: DesktopBridgeGatewayMessageType.taskComplete,
             payload: {
@@ -616,6 +664,8 @@ class DesktopBridgeLocalGateway {
           ));
         },
         onAwaitingConfirmation: (reason, context) {
+          // [刀①] 確認卡＝狀態翻轉（非 delta）：同 task 進度先 flush 保序。
+          handle.flushTaskProgressFor(taskId);
           handle.pushToFirst(DesktopBridgeGatewayPush(
             type: DesktopBridgeGatewayMessageType.taskAwaitingConfirmation,
             payload: {

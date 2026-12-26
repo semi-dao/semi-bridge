@@ -8,6 +8,28 @@ import WebKit
 // Flutter 的 FlutterViewController 攔截了事件但沒觸發 paste:
 // 自訂 FlutterViewController 子類，覆寫 keyDown 來手動處理
 class BridgeFlutterViewController: FlutterViewController {
+  // [Blue 12-13 拖曳令·五版] 頂部透明帶（fullSizeContentView 窗鈕帶，~28pt）
+  // 被 Flutter view 整片接收卻沒人處理拖曳（Flutter 手勢層在那條帶是星系
+  // webview 或透明空白），視窗釘死。原生補刀：點在視窗最頂帶的
+  // mouseDown 直接轉 performDrag(with:)＝系統級拖窗，整條頂部都能動。
+  // 排除三圓鈕帶（系統自己的 close/min/zoom 熱區，位置在左上角約
+  // 0..70pt，交回 super）。
+  override func mouseDown(with event: NSEvent) {
+    if let window = self.view.window, window.styleMask.contains(.titled) {
+      let locationInWindow = event.locationInWindow
+      let titlebarHeight: CGFloat = 28
+      let trafficLightWidth: CGFloat = 72
+      let inTopBand = locationInWindow.y >= window.frame.height - titlebarHeight
+      let inTrafficLights = locationInWindow.x <= trafficLightWidth
+        && locationInWindow.y >= window.frame.height - titlebarHeight
+      if inTopBand && !inTrafficLights {
+        window.performDrag(with: event)
+        return
+      }
+    }
+    super.mouseDown(with: event)
+  }
+
   // P2-r10: OpenWhisper 語音輸入修正
   // OpenWhisper 用 postEvent 模擬 Cmd+V，FlutterTextInputPlugin.paste: 雖然回應
   // responds(to:) 但沒有正確讀取 pasteboard 插入文字。
@@ -38,6 +60,73 @@ class BridgeFlutterViewController: FlutterViewController {
 }
 
 class MainFlutterWindow: NSWindow {
+  // [Blue 12-13 拖曳令·六版] 原生拖曳帶 NSView——星系 WKWebView 是真
+  // NSView，原生 mouseDown 直接被它吃掉（Flutter IgnorePointer 擋不住
+  // AppKit 事件路由），五版的 viewController 攔截永遠輪不到。六版改在
+  // Flutter view 之上直接疊一條 24pt 全寬透明 NSView 專職拖窗
+  // （performDrag），layout 時自動保持在最上層（壓過後插的 platform view）。
+  // 三圓鈕是 window 自己的標準按鈕（在 contentView 之上），不受影響。
+  fileprivate var topDragBand: TopDragBandView?
+
+
+  // [12-18 白閃刀·Blue 令] 星系 WKWebView 離屏（非首頁被 Flutter 頁蓋住）後
+  // macOS WebKit 恢復顯示時先畫原生白底（drawsBackground=true 預設）≈100ms，
+  // 頂欄玻璃 chip 與首頁深玻璃卡半透明疊上白＝切回首頁白閃（60fps 錄影實錘：
+  // 幀亮度 131 持續 6 幀，白像素 21%，DOM 早已深色＝view 層不是頁面層）。
+  // 對策：巡檢 contentView 內所有 WKWebView——drawsBackground=false（view 層
+  // 不畫白）+ underPageBackground 深色保險。DOM 自己的 #060a10 body 照常畫。
+  func killWebViewWhiteBackground() {
+    guard let cv = self.contentView else { return }
+    var stack: [NSView] = [cv]
+    var wkCount = 0
+    while let v = stack.popLast() {
+      if v is WKWebView {
+        wkCount += 1
+        let wk = v as! WKWebView
+        wk.underPageBackgroundColor = NSColor(
+          red: 6/255, green: 10/255, blue: 16/255, alpha: 1)
+        wk.setValue(false, forKey: "drawsBackground")
+        debugPrint("[白閃刀] 撲滅 WKWebView @\(v.frame)")
+      }
+      // [12-18 白閃第六刀·Blue 令：啟動閃白] 第四刀只釘了 viewController.view
+      // （容器）的 layer，真正的 FlutterView 子視圖（Metal 渲染）layer 是
+      // CAMetalLayer、無 backgroundColor——冷啟動首幀前 AppKit 对它照樣填
+      // 「白」預備層（60fps 重啟錄影實錘：1143 幀單幀白峰 175.8，右 2/3 全白、
+      // 左下原生 overlay 維持深色＝layer 級白化指紋）。巡迴一併釘深色。
+      if String(describing: type(of: v)).contains("FlutterView") {
+        v.wantsLayer = true
+        v.layer?.backgroundColor = NSColor(
+          red: 0.02, green: 0.03, blue: 0.05, alpha: 1.0).cgColor
+      }
+      stack.append(contentsOf: v.subviews)
+    }
+  }
+
+  // [Blue 12-13 拖曳令·七版] band 安裝/保頂：idempotent——不在現行
+  // contentView 上就（重）掛，沒在最新位就壓到最上層。任何插件重建
+  // contentView 或 webview 插層都會在 0.6s 巡檢內被壓回。
+  func installTopDragBandIfNeeded() {
+    guard let cv = self.contentView else { return }
+    if let band = self.topDragBand {
+      if band.superview !== cv {
+        cv.addSubview(band, positioned: .above, relativeTo: nil)
+      } else if cv.subviews.last !== band {
+        cv.addSubview(band, positioned: .above, relativeTo: nil)
+      }
+      band.frame = NSRect(x: 0, y: cv.bounds.height - 24, width: cv.bounds.width, height: 24)
+    } else {
+      let band = TopDragBandView(frame: NSRect(x: 0, y: cv.bounds.height - 24, width: cv.bounds.width, height: 24))
+      self.topDragBand = band
+      cv.addSubview(band, positioned: .above, relativeTo: nil)
+    }
+  }
+
+  func keepTopDragBandOnTop() {
+    if let band = topDragBand, let cv = contentView, band.superview === cv,
+       cv.subviews.last !== band {
+      cv.addSubview(band, positioned: .above, relativeTo: nil)
+    }
+  }
 
   override func awakeFromNib() {
     // [v219b 小葵 2026-09-02 Blue 抓包] 禁用 App Nap——
@@ -50,8 +139,47 @@ class MainFlutterWindow: NSWindow {
     let windowFrame = self.frame
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
+    // [12-18 白閃第四刀·Swift 端] FlutterView layer 底色釘深色：切頁整窗重畫時
+    // layer contents 重建，AppKit 對無 backgroundColor 的 layer 預設填「白」預備層
+    // （60fps 錄影實錘 33ms 純白 #FCFCFC chrome 白化）。layer 底釘深色＝重建瞬間
+    // 也是深色，白層絕源。applyBlackFrame 的 .clear window 底不影響——此層在
+    // window 之下永遠蓋住合成器視角。
+    do {
+      let v = flutterViewController.view
+      v.wantsLayer = true
+      v.layer?.backgroundColor = NSColor(red: 0.02, green: 0.03, blue: 0.05, alpha: 1.0).cgColor
+    }
+    // [12-18 第六刀配套] 啟動瞬間先掃一次＋快巡（0.1/0.3s）：冷啟動首幀前
+    // 的白預備層白閃不能等 0.6s 巡檢——越早釘越早絕源。
+    killWebViewWhiteBackground()
+    // [Blue 12-12 令] 視窗外框（標題欄）全黑——系統 titlebar 預設是桌面染色
+    // 材質（實測 RGB 43,41,41 灰）。三件套根治：transparent 標題欄讓它改隨
+    // window.backgroundColor 上色 + 純黑底 + 強制 DarkAqua 擋住桌布染色。
+    applyBlackFrame()
+    // window_manager 插件 waitUntilReadyToShow 會把 transparent 打回 false，
+    // 插件觸發時機不確定——雙發延後重申保險。
+    for delay in [0.6, 2.0] {
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        self?.applyBlackFrame()
+        // [Blue 12-13 拖曳令·七版] applyBlackFrame 重跑後 contentView 可能
+        // 被插件重建 → band 掉到舊 view。每次重申都把 band 重新掛到現行
+        // contentView 最上層，並持續保頂（0.6s 一次巡檢，壓過任何後插的
+        // platform view / overlay）。
+        self?.installTopDragBandIfNeeded()
+        self?.killWebViewWhiteBackground()
+      }
+    }
+    // [Blue 12-13 拖曳令·七版] 週期保頂：webview/overlay 任何時刻插入都
+    // 會被壓回 band 之下（band 永遠 contentView 最後一個 subview）。
+    // [12-18 白閃第六刀] 0.6→0.15s：啟動白閃＝platform view（WKWebView/
+    // FlutterView）掛上到下一次巡檢之間的空窗（錄影實測白窗 66-116ms 正好
+    // 落在 0.6s 巡檢週期內）。巡檢本身只是走 view 樹賦值，零 GPU 成本，
+    // 加密到 0.15s 把空窗壓到 1-2 幀內。
+    Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
+      self?.installTopDragBandIfNeeded()
+      self?.killWebViewWhiteBackground()
+    }
     // [小葵 2026-08-14] 最小寬度 1280
-    // 頂部：Logo + 6 tab + 深色/懸浮窗/API 按鈕，1080 仍不夠
     self.minSize = NSSize(width: 1280, height: 720)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
@@ -78,6 +206,30 @@ class MainFlutterWindow: NSWindow {
       }
     }
 
+    // [Blue 令 2026-12-04 遊標右側現身] 全域滑鼠座標查詢——
+    // 隨身小幫手對話窗開窗定位用。回傳「左上原點、邏輯座標」的
+    // {x, y}（window_manager setPosition 同座標系）。
+    let mouseChannel = FlutterMethodChannel(
+      name: "bridge/native.mouse",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    mouseChannel.setMethodCallHandler { call, result in
+      switch call.method {
+      case "getMouseScreenPosition":
+        let mouse = NSEvent.mouseLocation // 底左原點
+        if let screen = NSScreen.main {
+          let visible = screen.frame
+          // 換算成左上原點（window_manager setPosition 同座標系）：
+          let y = visible.maxY - mouse.y
+          result(["x": mouse.x, "y": y])
+        } else {
+          result(nil)
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+
     // [小葵 2026-09-05 橋樑 Computer Use Phase 0] 安全機制 + AX 樹 + CGEvent 注入
     // spec: docs/specs/2026-09-05-bridge-computer-use.md
     ComputerUseNative.register(with: flutterViewController)
@@ -87,9 +239,35 @@ class MainFlutterWindow: NSWindow {
     super.awakeFromNib()
   }
 
+  /// [Blue 12-12 令] 視窗外框全透明——透明標題欄＋純黑底＋DarkAqua 防桌布染色。
+  /// 可重複呼叫（idempotent），插件打回時重申用。
+  /// [12-12 二版] 全黑→全透明：backgroundColor 黑→clear＋isOpaque=false，
+  /// 標題欄區域直接透出桌面（三顆按鈕浮在桌面風景上）。
+  func applyBlackFrame() {
+    // [12-12 星系延伸令] fullSizeContentView＝Flutter 內容（含星系 webview
+    // platform view）直接鋪進標題欄帶——星系畫面延伸到視窗外框，三顆按鈕
+    // 浮在星系上。clear 底＝內容未畫處透出桌面。
+    self.styleMask.insert(.fullSizeContentView)
+    self.titlebarAppearsTransparent = true
+    self.titleVisibility = .hidden
+    self.isOpaque = false
+    self.backgroundColor = .clear
+    // [Blue 12-13 拖曳令·六版] 掛上原生拖曳帶（TopDragBandView 定義在檔尾）
+    self.installTopDragBandIfNeeded()
+    // [Blue 12-13 拖曳令·四版] macOS 原生整窗背景拖曳——點任何「不屬於
+    // 控件」的背景區（含整條頂部透明帶）都能移動視窗。Flutter 手勢層
+    // （星系轉動、卡片）會先吃事件；吃到空白/透明頂帶時落到原生層＝拖窗。
+    self.isMovableByWindowBackground = true
+  }
+
   private var lastDesktopShellCommandResults: [[String: Any]] = []
   private let desktopCompanionPanel = DesktopCompanionPanelController()
   private var localRuntimeProcess: Process?
+  // [小葵 2026-10-30 main-thread 凍結案] 重活專用序列 queue——
+  // listInstalledModels 掃描與 startServer 引擎啟動鏈跑這裡，不塞 main thread。
+  private let localRuntimeWorkQueue = DispatchQueue(label: "farm.semiwasabi.bridgeApp.localRuntimeWork", qos: .userInitiated)
+  // localRuntimeState 的跨執行緒存取鎖（main 與 work queue 都會讀寫）
+  private let stateLock = NSLock()
   private var localRuntimeDownloadProcess: Process?
   private var localModelDownloadProcess: Process?
   // [小葵 2026-07-21] URLSession 下載取代 curl（沙盒內 curl 會寫入 orphan inode）
@@ -170,6 +348,22 @@ class MainFlutterWindow: NSWindow {
           GalaxyWindowController.shared.close()
           result(["ok": true])
         }
+      // [GaugePod 收編 Blue 令 2026-12-05] 儀表板懸浮艙搬進橋樑 App——
+      // 「API」按鈕改開獨立窗載 GaugePod 頁面（:8799，玻璃水晶球三球）。
+      // 跟星系窗同款「視窗主人」架構（獨立 NSWindow＋獨立 WKWebView，
+      // 避 WebKit 非主人節流）。launchd 的 -ui 艙體已拆，視窗歸 App。
+      case "openGaugeWindow":
+        DispatchQueue.main.async {
+          let url = (call.arguments as? [String: Any])?["url"] as? String
+            ?? "http://127.0.0.1:8799/index.html"
+          GaugeWindowController.shared.open(urlString: url)
+          result(["ok": true])
+        }
+      case "closeGaugeWindow":
+        DispatchQueue.main.async {
+          GaugeWindowController.shared.close()
+          result(["ok": true])
+        }
       case "inspect":
         result([
           "connected": true,
@@ -221,8 +415,28 @@ class MainFlutterWindow: NSWindow {
         self?.killLocalModelServer()
         result(true)
       case "localRuntime":
+        // [小葵 2026-10-30 main-thread 凍結案] 磁碟掃描移背景 queue——
+        // listInstalledLocalModels 的 contentsOfDirectory 在系統忙碌時
+        // （syspolicyd/provenance 評估中）open() 會被核心拖住秒級，
+        // 同步跑在 main thread = 導航 model 頁整個 UI + 8420 全凍（實錐）。
+        // 改背景掃描，完成後回 main 合併狀態再異步回覆 Flutter。
         let payload = call.arguments as? [String: Any] ?? [:]
-        result(self?.applyLocalRuntime(actionPayload: payload) ?? [:])
+        let action = payload["action"] as? String ?? "status"
+        let workQueue = self?.localRuntimeWorkQueue
+        if action == "listInstalledModels" || action == "startServer" {
+          workQueue?.async { [weak self] in
+            guard let self = self else { return }
+            let state = self.applyLocalRuntime(actionPayload: payload)
+            DispatchQueue.main.async {
+              self.stateLock.lock()
+              let snapshot = self.localRuntimeState
+              self.stateLock.unlock()
+              result(state.isEmpty ? state : snapshot)
+            }
+          }
+        } else {
+          result(self?.applyLocalRuntime(actionPayload: payload) ?? [:])
+        }
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -636,7 +850,7 @@ class MainFlutterWindow: NSWindow {
       // [小葵 2026-09-16 Blue 令] 啟動稽核——llama-server 兩次悄悄啟動找不到呼叫者，
       // 此後每次啟動都打 timestamp 到 stdout log，供孤兒獵人與偵錯對照
       print("[LocalRuntimeAudit] startServer requested at \(Date()) modelId=\(requestedModelId ?? "nil")")
-      startLocalRuntimeServer(modelId: requestedModelId)
+      startLocalRuntimeServer(modelId: requestedModelId, actionPayloadForStart: actionPayload)
       desktopShellState["lastAction"] = "startLocalRuntimeServer"
     case "stopServer":
       stopLocalRuntimeServer()
@@ -1502,7 +1716,7 @@ class MainFlutterWindow: NSWindow {
     return (ok, modelName)
   }
 
-  private func startLocalRuntimeServer(modelId: String? = nil) {
+  private func startLocalRuntimeServer(modelId: String? = nil, actionPayloadForStart: [String: Any]? = nil) {
     restoreLocalRuntimeState()
     // preflight 前先移除 quarantine
     if let root = localRuntimeRootDirectory() {
@@ -1513,6 +1727,16 @@ class MainFlutterWindow: NSWindow {
     // 如果指定了 modelId，先找到對應的 .gguf 檔案路徑
     var targetModelPath: String? = nil
     var targetModelName: String = ""
+    // [小葵 2026-12-21 復活失敗根治·刀2] 呼叫端帶回的正體路徑優先（復活鏈
+    // 「糾正路徑→重試」注入）。防呆：mmproj 副檔與不存在的檔案一律不采信。
+    if let givenPath = (actionPayloadForStart?["modelFilePath"] as? String),
+       !givenPath.isEmpty,
+       !Self.isMmprojAuxiliaryFile((givenPath as NSString).lastPathComponent),
+       FileManager.default.fileExists(atPath: givenPath) {
+      targetModelPath = givenPath
+      targetModelName = (givenPath as NSString).lastPathComponent
+      NSLog("[LocalRuntime] startServer 採用呼叫端正體路徑: \(givenPath)")
+    }
     if let requestedId = modelId {
       // [小葵 2026-08-25] 外部引擎已在服務且載的就是同一個模型 → 直接重用
       if localRuntimeProcess?.isRunning != true {
@@ -1566,10 +1790,16 @@ class MainFlutterWindow: NSWindow {
                           .appendingPathComponent(requestedId, isDirectory: true)
         if FileManager.default.fileExists(atPath: modelDir.path) {
           if let files = try? FileManager.default.contentsOfDirectory(atPath: modelDir.path) {
+            // [小葵 2026-12-21 復活失敗根治·刀1] 排除 mmproj 副檔＋size 最大者勝
+            // （first-wins 曾撿到 mmproj-f16.gguf 當主模型＝本次事故根因）
+            var candidates: [(name: String, size: Int64)] = []
             for f in files where f.hasSuffix(".gguf") {
-              targetModelPath = modelDir.appendingPathComponent(f).path
-              targetModelName = f
-              break
+              let attrs = try? FileManager.default.attributesOfItem(atPath: modelDir.appendingPathComponent(f).path)
+              candidates.append((f, (attrs?[.size] as? Int64) ?? 0))
+            }
+            if let picked = Self.pickPrimaryModelCandidate(candidates: candidates) {
+              targetModelPath = modelDir.appendingPathComponent(picked).path
+              targetModelName = picked
             }
           }
         }
@@ -2298,20 +2528,27 @@ class MainFlutterWindow: NSWindow {
 
     if let fn = fileName {
       let modelURL = modelDirectory.appendingPathComponent(fn)
-      if FileManager.default.fileExists(atPath: modelURL.path) {
+      // [小葵 2026-12-21 復活失敗根治·刀1] manifest 記錄本身被汙染成 mmproj 時
+      // 不采信，續走排除式掃描
+      if !Self.isMmprojAuxiliaryFile(fn), FileManager.default.fileExists(atPath: modelURL.path) {
         return modelURL
       }
     }
 
     // [小葵 2026-07-25] fallback：掃描目錄找 .gguf 檔案（>1MB 才算完整）
+    // [小葵 2026-12-21 復活失敗根治·刀1] 排除 mmproj 副檔＋size 最大者勝
     if let files = try? FileManager.default.contentsOfDirectory(atPath: modelDirectory.path) {
+      var candidates: [(name: String, size: Int64)] = []
       for f in files where f.hasSuffix(".gguf") {
         let candidate = modelDirectory.appendingPathComponent(f)
         let attrs = try? FileManager.default.attributesOfItem(atPath: candidate.path)
         let size = (attrs?[.size] as? Int64) ?? 0
         if size > 1024 * 1024 {
-          return candidate
+          candidates.append((f, size))
         }
+      }
+      if let picked = Self.pickPrimaryModelCandidate(candidates: candidates) {
+        return modelDirectory.appendingPathComponent(picked)
       }
     }
 
@@ -2351,12 +2588,16 @@ class MainFlutterWindow: NSWindow {
     else {
       return nil
     }
+    // [小葵 2026-12-21 復活失敗根治·刀1] 排除 mmproj 副檔＋size 最大者勝
+    var candidates: [(url: URL, size: Int64)] = []
     for case let url as URL in enumerator {
-      if url.pathExtension.lowercased() == "gguf" {
-        return url
+      if url.pathExtension.lowercased() == "gguf", !Self.isMmprojAuxiliaryFile(url.lastPathComponent) {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let size = (attrs?[.size] as? Int64) ?? 0
+        if size > 0 { candidates.append((url, size)) }
       }
     }
-    return nil
+    return candidates.max(by: { $0.size < $1.size })?.url
   }
 
   private func restoreLocalRuntimeState() {
@@ -2367,6 +2608,10 @@ class MainFlutterWindow: NSWindow {
     if let state = readJSONObject(from: stateURL) {
       localRuntimeState.merge(state) { _, new in new }
     }
+    // [小葵 2026-12-21 復活失敗根治·刀1] state 汙染自癒——modelFilePath/
+    // activeModelName 被目錄掃描誤指到 mmproj 副檔時，載入 state 後立即糾正
+    // 為該 modelId 的正體模型檔（啟動/復活都餵錯檔＝確定性失敗的根治點）。
+    healMmprojPollutedStateIfNeeded()
     // [小葵 2026-08-13] 驗證 running 狀態——如果 port 18789 沒有 server，
     // 降級為 installed，讓 APP 重新啟動 server
     if let phase = localRuntimeState["phase"] as? String, phase == "running" {
@@ -2400,6 +2645,111 @@ class MainFlutterWindow: NSWindow {
     }
     Darwin.close(socketFD)
     return result == 0
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // [小葵 2026-12-21 復活失敗根治·刀1] mmproj 副檔永不作為主模型候選
+  // + state 汙染自癒糾正。
+  // 根因實錄：models/gemma-4-e4b-q4/ 同目錄躺著 mmproj-f16.gguf（990MB
+  // 視覺投影副檔），目錄掃描 first-wins 撿到它當主模型 → llama-server
+  // 「model file appears to require a vision projector」秒死 →
+  // testResult「server 啟動後立即結束」＋復活失敗紅字（確定性失敗）。
+  // 純函數 public 供 RunnerTests 直接驗證（local-model-runtime-ops）。
+  // ═══════════════════════════════════════════════════════════════
+
+  /// mmproj 多模態投影副檔判定——檔名含 "mmproj"（大小寫任意）者永不作為主模型候選。
+  /// （imatrix 校準檔同理已被「含 mmproj」規則涵蓋。）
+  static func isMmprojAuxiliaryFile(_ fileName: String) -> Bool {
+    return fileName.lowercased().contains("mmproj")
+  }
+
+  /// 從候選檔名陣挑主模型：先過濾 mmproj 副檔，再依 size 最大者勝
+  /// （主模型量化檔必然遠大於任何投影/校準副檔）。回傳 nil＝無合格候選。
+  static func pickPrimaryModelCandidate(candidates: [(name: String, size: Int64)]) -> String? {
+    let eligible = candidates.filter { !isMmprojAuxiliaryFile($0.name) && $0.size > 0 }
+    guard let best = eligible.max(by: { $0.size < $1.size }) else { return nil }
+    return best.name
+  }
+
+  /// state 汙染自癒：若 modelFilePath / expectedModelFilePath / activeModelName
+  /// 指向 mmproj 副檔，而該 modelId 的正體模型檔（installedModels 記錄檔名 →
+  /// 目錄掃描排除 mmproj）存在 → 自動糾正為正體檔並回傳糾正後欄位（呼叫端
+  /// 負責 persist）。無汙染或有欄位指向不存在的正體檔 → 回傳 nil（不干預，
+  /// 由啟動鏈誠實報錯，不假 running）。
+  static func correctedStateFieldsForMmprojPollution(
+    state: [String: Any],
+    canonicalURLResolver: (String) -> URL?
+  ) -> [String: Any]? {
+    let modelName = (state["modelId"] as? String) ?? (state["title"] as? String) ?? ""
+    var corrected: [String: Any] = [:]
+    for key in ["modelFilePath", "expectedModelFilePath"] {
+      if let path = state[key] as? String,
+         isMmprojAuxiliaryFile((path as NSString).lastPathComponent),
+         let canonical = canonicalURLResolver(modelName),
+         !isMmprojAuxiliaryFile(canonical.lastPathComponent) {
+        corrected[key] = canonical.path
+      }
+    }
+    if let active = state["activeModelName"] as? String,
+       isMmprojAuxiliaryFile(active),
+       let canonical = canonicalURLResolver(modelName),
+       !isMmprojAuxiliaryFile(canonical.lastPathComponent) {
+      // activeModelName 與 activeLocalModelName() 同源：檔名去副檔
+      corrected["activeModelName"] = canonical.deletingPathExtension().lastPathComponent
+    }
+    return corrected.isEmpty ? nil : corrected
+  }
+
+  /// 正體模型檔解析器（閉包版，除錯/測試可注入）：models/<modelId>/ 目錄掃描，
+  /// 排除 mmproj 副檔，size 最大者勝。manifest.json source.fileName 命中且非
+  /// mmproj 時優先。回傳 nil＝該 modelId 查無正體檔（誠實報「模型檔遺失」，
+  /// 絕不回 mmproj 充數）。
+  func canonicalModelURL(modelId: String) -> URL? {
+    guard !modelId.isEmpty,
+          let root = localRuntimeRootDirectory() else { return nil }
+    let modelDir = root.appendingPathComponent("models", isDirectory: true)
+                       .appendingPathComponent(modelId, isDirectory: true)
+    let manifestURL = modelDir.appendingPathComponent("manifest.json")
+    let manifest = readJSONObject(from: manifestURL) ?? [:]
+    let source = manifest["source"] as? [String: Any] ?? [:]
+    var fileName = source["fileName"] as? String
+    if fileName == nil, let mfp = manifest["modelFilePath"] as? String {
+      fileName = (mfp as NSString).lastPathComponent
+    }
+    if let fn = fileName, !Self.isMmprojAuxiliaryFile(fn) {
+      let url = modelDir.appendingPathComponent(fn)
+      if FileManager.default.fileExists(atPath: url.path) { return url }
+    }
+    guard let files = try? FileManager.default.contentsOfDirectory(atPath: modelDir.path) else { return nil }
+    var best: (url: URL, size: Int64)? = nil
+    for f in files where f.hasSuffix(".gguf") && !Self.isMmprojAuxiliaryFile(f) {
+      let candidate = modelDir.appendingPathComponent(f)
+      let attrs = try? FileManager.default.attributesOfItem(atPath: candidate.path)
+      let size = (attrs?[.size] as? Int64) ?? 0
+      if size > 1024 * 1024, (best == nil || size > best!.size) {
+        best = (candidate, size)
+      }
+    }
+    return best?.url
+  }
+
+  /// 自癒執行點：檢查記憶體 state，汙染則糾正＋persist＋log。回傳是否糾正過。
+  @discardableResult
+  private func healMmprojPollutedStateIfNeeded() -> Bool {
+    guard let corrected = Self.correctedStateFieldsForMmprojPollution(
+      state: localRuntimeState,
+      canonicalURLResolver: { self.canonicalModelURL(modelId: $0) }
+    ) else {
+      // 欄位指向的檔案根本不存在（非 mmproj 類型的「模型檔遺失」）：
+      // 不在此處攔——啟動鏈 preflight 會誠實報 failed，不假 running。
+      return false
+    }
+    NSLog("[LocalRuntime] state 汙染自癒：\(corrected)（原 modelFilePath=\(localRuntimeState["modelFilePath"] as? String ?? "nil")）")
+    for (key, value) in corrected { localRuntimeState[key] = value }
+    localRuntimeState["detail"] = "偵測到模型檔指向 mmproj 視覺投影副檔，已自動糾正為正體模型檔。"
+    localRuntimeState["stateHealed"] = ISO8601DateFormatter().string(from: Date())
+    persistLocalRuntimeState()
+    return true
   }
 
   private func persistLocalRuntimeState() {
@@ -2525,6 +2875,9 @@ private final class DesktopCompanionPanelController {
     // 修：show 時把 app 帶到前台 context（不搶焦點——ignoresOtherWindows），
     // panel 才畫得出來。前景路徑行為不變。
     NSApp.activate(ignoringOtherApps: false)
+    // [Blue 令 2026-12-04 二次拍板] 夥伴狀態圖懸浮窗出現位置＝上次被關閉的地方
+    // （不做任何定位——NSPanel 預設就保持原位）。先前誤加的「遊標右側定位」
+    // 屬隨身小幫手對話窗的需求，已在 Dart 端 window_manager 實作。
     panel.orderFrontRegardless()
   }
 
@@ -2651,7 +3004,33 @@ private final class DesktopCompanionPanelView: NSView {
   private var playingVideoPath: String? = nil
   // [小葵 2026-09-24 出道令] 雙緩衝換片：新片疊在舊片下，首幀渲染好才退役舊片——零黑幀
   private var retiringVideoViews: [ChromaKeyPlayerView] = []
+  // [小葵 2026-12-15 APNG] alpha 預焼動畫狀態
+  private var apngAnimating = false
+  private func playAPNG(path: String) {
+    stopVideoPlayback() // 清舊影片鏈（注意：本函數會被 stopVideoPlayback 進入，需防遞迴——apngAnimating 檢查保護）
+    _clearStaticAvatar() // 需要再清靜態層（呼吸帶/立繪）
+    // companionImageView 可能被 rig 卸載——確保掛回 avatarView
+    if companionImageView.superview == nil { avatarView.addSubview(companionImageView) }
+    guard let img = NSImage(contentsOfFile: path) else { return }
+    // 同片已在播 → 不重啟
+    if playingVideoPath == path, apngAnimating { return }
+    companionImageView.image = img
+    companionImageView.imageScaling = .scaleProportionallyUpOrDown
+    companionImageView.imageAlignment = .alignCenter
+    // NSImage 播 APNG：讓 layer 開 animates
+    if let rep = img.representations.first as? NSBitmapImageRep {
+      rep.setProperty(.loopCount, withValue: 0) // 無限循環
+    }
+    companionImageView.animates = true // NSImageView 原生 APNG 動畫開關
+    apngAnimating = true
+    playingVideoPath = path
+  }
   private func playVideo(path: String) {
+    // [小葵 2026-12-15 APNG] alpha 預焼片：NSImageView 原生播動畫（alpha 已在檔裡，零 keying）
+    if path.hasSuffix(".apng") {
+      playAPNG(path: path)
+      return
+    }
     // [小葵 2026-10-02 根修] 播影片前先清空靜態頭像層——
     // 症狀：切到別的夥伴（載入其靜態圖+呼吸帶）再切回有動圖的夥伴時，
     // 舊夥伴的立繪/呼吸帶 z-order 在影片之上，把動圖蓋住。
@@ -2696,6 +3075,13 @@ private final class DesktopCompanionPanelView: NSView {
 
   private func stopVideoPlayback() {
     ChromaKeyPlayerView.stopAllDisplayLinks() // [小葵 2026-09-30 根修] 先砍所有殘留 link
+    // [小葵 2026-12-15 APNG] 停 APNG 動畫＋清圖
+    if apngAnimating {
+      companionImageView.layer?.removeAnimation(forKey: "contents") // NSImageView 播 APNG 用的隱式 animation
+      companionImageView.image = nil
+      apngAnimating = false
+      playingVideoPath = nil
+    }
     chromaVideoView?.stop()
     chromaVideoView?.removeFromSuperview()
     chromaVideoView = nil
@@ -2880,6 +3266,12 @@ private final class DesktopCompanionPanelView: NSView {
     modeLabel.stringValue = paused ? "paused" : "running"
   }
 
+  // [小葵 2026-12-15 Blue 報案根修] 立繪非同步載入競態：
+  // setRuntime 的名字同步換、圖卻走背景佇列解碼——連續切夥伴時舊夥伴的解碼
+  // 較慢後到，蓋掉新夥伴的圖（症狀：懸浮窗顯示小橋、立繪卻是前一個夥伴）。
+  // 修：每次 setRuntime 遞增代次，貼圖前驗代次——舊請求一律作廢。
+  private var _imageLoadGeneration = 0
+
   func setRuntime(name: String, role: String, statusText: String, imagePath: String?, companionName: String = "", stateId: String = "idle", videoPath: String? = nil) {
     statusLabel.stringValue = name
     modeLabel.stringValue = "\(role) · \(statusText)"
@@ -2929,6 +3321,10 @@ private final class DesktopCompanionPanelView: NSView {
       let expandedPath = path.hasPrefix("~")
         ? (path as NSString).expandingTildeInPath
         : path
+      // [小葵 2026-12-15 代次保護] 本輪載圖請求登記代次；舊代次解碼完成一律作廢，
+      // 杜絕「切到小橋、圖卻是前一個夥伴」的競態蓋圖。
+      _imageLoadGeneration += 1
+      let generation = _imageLoadGeneration
       // [小葵 2026-08-31 v181 主執行緒解凍] 原同步 NSImage(contentsOfFile:)
       // 在 main thread 讀檔——sample 鐵證：懸浮面板 setRuntime 卡在
       // readBytesFromFile/_fcntl_overlay_open 數分鐘=AppleEvent/MCP 全堵死。
@@ -2938,6 +3334,8 @@ private final class DesktopCompanionPanelView: NSView {
           ? NSImage(contentsOfFile: expandedPath) : nil
         DispatchQueue.main.async {
           guard let self = self else { return }
+          // 代次不符＝這是舊夥伴的殘留請求，直接作廢不貼圖
+          guard self._imageLoadGeneration == generation else { return }
           if let nsImage = loaded {
             self.companionImageView.image = nsImage
             self.avatarView.layer?.backgroundColor = NSColor.clear.cgColor
@@ -3472,6 +3870,52 @@ final class GalaxyWindowController: NSObject, NSWindowDelegate {
 // [小葵 2026-09-01 v183] 星系螢幕保護程式——閒置觸發全螢幕即時星系
 // 即時性：頁面 ?saver=1 每 30 秒重抓 galaxy_data（新星淡入誕生）
 // ============================================================
+// [GaugePod 收編 Blue 令 2026-12-05] 儀表板窗控制器——同款「視窗主人」架構
+// （獨立 NSWindow＋WKWebView）。防崩潰三寶沿星系窗 v182 鐵則：
+// isReleasedWhenClosed=false＋關窗只清 delegate（多 release 會 SIGSEGV）。
+final class GaugeWindowController: NSObject, NSWindowDelegate {
+  static let shared = GaugeWindowController()
+  private var window: NSWindow?
+  private var webView: WKWebView?
+
+  func open(urlString: String?) {
+    guard let urlString = urlString, let url = URL(string: urlString) else { return }
+    if let w = window, let wv = webView {
+      wv.load(URLRequest(url: url))
+      NSApp.activate(ignoringOtherApps: true)
+      w.makeKeyAndOrderFront(nil)
+      return
+    }
+    let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 980, height: 660))
+    wv.load(URLRequest(url: url))
+    let w = NSWindow(contentRect: wv.frame,
+                     styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                     backing: .buffered, defer: false)
+    w.title = "儀表板 · Bridge"
+    // [Blue 令 2026-12-05] 整窗統一底色＝頁面底色 #151b26（titlebar 會隨
+    // window.backgroundColor 上色→標題欄與內容區一個色，不露白三角/白角）。
+    w.backgroundColor = NSColor(srgbRed: 21.0/255.0, green: 27.0/255.0, blue: 38.0/255.0, alpha: 1)
+    w.contentView = wv
+    w.setFrameAutosaveName("GaugeWindow") // 記住使用者調的位置大小
+    w.isReleasedWhenClosed = false
+    w.delegate = self
+    NSApp.activate(ignoringOtherApps: true)
+    w.makeKeyAndOrderFront(nil)
+    self.window = w
+    self.webView = wv
+  }
+
+  func close() {
+    window?.close()
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    window?.delegate = nil
+    window = nil
+    webView = nil
+  }
+}
+
 final class GalaxySaverController: NSObject, NSWindowDelegate {
   static let shared = GalaxySaverController()
   private var checkTimer: Timer?
@@ -3576,6 +4020,107 @@ final class ChromaKeyPlayerView: NSView {
       return vec4(vec3(s.r, g, s.b), s.a * alpha);
     }
     """
+  // [小葵 2026-12-15 黑底片 v7 配方] 黑底動圖（H3 黑底生成線）用亮度 keying：
+  // 距離改為「與純黑的亮度距離」，黑→透明、人物實心。與 cyan 版共存（照檔名分流）。
+  private static let blackKeyKernelSource = """
+    kernel vec4 blackKey(__sample s, float low, float high) {
+      float lum = dot(s.rgb, vec3(0.299, 0.587, 0.114));
+      float alpha = smoothstep(low, high, lum);
+      return vec4(s.rgb, s.a * alpha);
+    }
+    """
+  // [小葵 2026-12-15] 黑底亮度 keying 閥值——與本地驗證管線同參數
+  private static let blackKeyKernel: CIColorKernel? = {
+    return try? CIColorKernel(source: ChromaKeyPlayerView.blackKeyKernelSource)
+  }()
+  // [小葵 2026-12-15 v8] mask kernel：mask 白(1)=背景→alpha 0；mask 黑(0)=人物→alpha 1
+  private static let maskKernelSource = """
+    kernel vec4 maskKey(__sample s, __sample m) {
+      return vec4(s.rgb, s.a * (1.0 - m.r));
+    }
+    """
+  private static let maskKernel: CIColorKernel? = {
+    return try? CIColorKernel(source: ChromaKeyPlayerView.maskKernelSource)
+  }()
+
+  /// [小葵 2026-12-15 v8 連通性 keying] 從 pixel buffer 算背景 mask：
+  /// 「與畫面邊框連通的暗區」＝背景（alpha 0）；其餘全保留（alpha 1）。
+  /// CPU 逐幀，320x520 約 2-5ms。回傳 CIImage mask（白=背景）。
+  private static func buildBackgroundMask(_ pb: CVPixelBuffer) -> CIImage? {
+    CVPixelBufferLockBaseAddress(pb, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+    guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
+    let w = CVPixelBufferGetWidth(pb)
+    let h = CVPixelBufferGetHeight(pb)
+    let bpr = CVPixelBufferGetBytesPerRow(pb)
+    let ptr = base.assumingMemoryBound(to: UInt8.self)
+    // 亮度 < 46 判暗（與離線驗證同參數）
+    var dark = [Bool](repeating: false, count: w * h)
+    for y in 0..<h {
+      let row = ptr + y * bpr
+      for x in 0..<w {
+        let i = x * 4
+        let lum = 0.299 * Double(row[i]) + 0.587 * Double(row[i+1]) + 0.114 * Double(row[i+2])
+        if lum < 46 { dark[y * w + x] = true }
+      }
+    }
+    // BFS flood fill 從邊框
+    var bg = [Bool](repeating: false, count: w * h)
+    var queue = [Int]()
+    for x in 0..<w {
+      for y in [0, h - 1] where dark[y * w + x] && !bg[y * w + x] {
+        bg[y * w + x] = true; queue.append(y * w + x)
+      }
+    }
+    for y in 0..<h {
+      for x in [0, w - 1] where dark[y * w + x] && !bg[y * w + x] {
+        bg[y * w + x] = true; queue.append(y * w + x)
+      }
+    }
+    var head = 0
+    while head < queue.count {
+      let idx = queue[head]; head += 1
+      let y = idx / w, x = idx % w
+      if y > 0, dark[idx - w], !bg[idx - w] { bg[idx - w] = true; queue.append(idx - w) }
+      if y < h - 1, dark[idx + w], !bg[idx + w] { bg[idx + w] = true; queue.append(idx + w) }
+      if x > 0, dark[idx - 1], !bg[idx - 1] { bg[idx - 1] = true; queue.append(idx - 1) }
+      if x < w - 1, dark[idx + 1], !bg[idx + 1] { bg[idx + 1] = true; queue.append(idx + 1) }
+    }
+    // 輸出灰階 mask（白=背景），1px 軟化邊緣防鋸齒
+    var out = [UInt8](repeating: 0, count: w * h)
+    for y in 0..<h {
+      for x in 0..<w {
+        out[y * w + x] = bg[y * w + x] ? 255 : 0
+      }
+    }
+    // 簡易軟化：3x9 鄰域平均（背景側半透明過渡）
+    var soft = [UInt8](repeating: 0, count: w * h)
+    for y in 0..<h {
+      for x in 0..<w {
+        var acc = 0, n = 0
+        for dy in -1...1 {
+          for dx in -1...1 {
+            let ny = y + dy, nx = x + dx
+            if ny >= 0, ny < h, nx >= 0, nx < w {
+              acc += Int(out[ny * w + nx]); n += 1
+            }
+          }
+        }
+        soft[y * w + x] = UInt8(acc / n)
+      }
+    }
+    let ctx = CIContext()
+    // 灰階 mask → CIImage
+    let cgCtx = CGContext(
+      data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+    )
+    guard let cgCtx = cgCtx else { return nil }
+    cgCtx.data?.copyMemory(from: soft, byteCount: w * h)
+    guard let cgImage = cgCtx.makeImage() else { return nil }
+    _ = ctx
+    return CIImage(cgImage: cgImage)
+  }
 
   override init(frame frameRect: NSRect) {
     kernel = try? CIColorKernel(source: Self.kernelSource)
@@ -3595,9 +4140,13 @@ final class ChromaKeyPlayerView: NSView {
     stop()
   }
 
+    // 播放中檔名標記（_bk 黑底片 renderFrame 分流用——AVPlayer 拿不到 asset url 的保險）
+    private var playingVideoPathBk = false
+
   func playLoop(path: String) {
     stop()
     firstFrameFired = false
+    playingVideoPathBk = path.contains("_bk")
     // [小葵 2026-10-05 去背版直通] .mov（ProRes 4444 自帶 alpha）走 AVPlayerLayer
     // 硬體解碼——零 CIContext 去背、零 displayLink 輪詢。CPU 從 200% 級降到近 0。
     // .mp4（cyan 底舊素材）保留原 chroma-key 軟體路徑向後相容。
@@ -3723,8 +4272,24 @@ final class ChromaKeyPlayerView: NSView {
     else { return }
     let base = CIImage(cvPixelBuffer: pb, options: [:])
     var ci = base
-    // cyan #00FFFF = (0,1,1) in linear RGB（影片即此底色）
-    if let k = kernel, let keyed = k.apply(
+    // [小葵 2026-12-15 v8 連通性 keying] Blue 拍板「角色周圍去黑、角色內部不去黑」：
+    // 背景＝從畫面邊框 flood-fill 走得到的黑；人物內部封閉黑保留。GPU kernel 做不了
+    // flood fill → Swift 端 CPU 逐幀算背景 mask（320x520 小畫面 <5ms），結果餵進
+    // mask kernel：mask=1 處 alpha=0，其餘 alpha=1（人物實心，黑髮深褲不破）。
+    // 邊緣軟化 1px 防鋸齒；黑影/色塊隨人物動作 mask 逐幀更新，不殘留。
+    let isBlackKey = playingVideoPathBk
+    if isBlackKey, let maskCI = Self.buildBackgroundMask(pb),
+       let k = Self.maskKernel, let masked = k.apply(
+      extent: base.extent,
+      arguments: [base, maskCI]
+    ) {
+      ci = masked
+    } else if isBlackKey, let k = Self.blackKeyKernel, let keyed = k.apply(
+      extent: base.extent,
+      arguments: [base, NSNumber(value: 0.09), NSNumber(value: 0.18)]
+    ) {
+      ci = keyed
+    } else if let k = kernel, let keyed = k.apply(
       extent: base.extent,
       arguments: [base, CIVector(x: 0.0, y: 1.0, z: 1.0), NSNumber(value: 0.32)]
     ) {
@@ -3742,5 +4307,58 @@ final class ChromaKeyPlayerView: NSView {
         }
       }
     }
+  }
+}
+
+// [Blue 12-13 拖曳令·六版] 原生頂部拖曳帶——全寬 24pt 透明 NSView，
+// 壓在 Flutter view 與一切 platform view（含星系 WKWebView）之上，
+// 專職 performDrag。contentView 座標系 y=0 在底，此帶需貼視窗頂部。
+class TopDragBandView: NSView {
+  // [Blue 12-13 拖曳令·九版] 鐵證修復：contentView 是非翻轉座標系
+  // （y=0 在底）——八版把 band 放在 y=height-24 卻假設翻轉座標，實際
+  // 貼到視窗底部、永遠 miss（日誌：hitTest y=881 → bounds(0,0,1620,24)
+  // 在底 → miss）。修法：band 自己 isFlipped=true，frame 直接從 y=0 起
+  // 佔滿「superview 座標系的頂部」由安裝處用非翻轉數學算好（y=sv.height-24），
+  // 內部 bounds(0..24) 對應頂部 24pt。hitTest 收到的 point 已是本 view
+  // 座標系（bounds 0..24），contains 直接判。
+  override var isFlipped: Bool { true }
+  override func layout() {
+    super.layout()
+    // frame 由安裝處（installTopDragBandIfNeeded）以非翻轉數學維護：
+    // y = sv.bounds.height - 24（貼視窗頂）。此處不重算，避免翻轉/非翻轉
+    // 座標系再打架。
+  }
+  // [Blue 12-13 拖曳令·八版·診斷→正式] 命中打日誌；acceptsFirstMouse 開。
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+  override func mouseDown(with event: NSEvent) {
+    // [九版·鐵證三] performDrag 被 hit 10 次視窗紋絲不動（懸疑：視窗樣式
+    // 讓系統拖曳失效）。改手動拖曳迴圈：local event loop 收 drag/moved，
+    // window.setFrame 位移——不依賴系統。
+    guard let window = self.window else { return }
+    let startWindowPos = NSEvent.mouseLocation
+    let startOrigin = window.frame.origin
+    while true {
+      guard let ev = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) else { break }
+      if ev.type == .leftMouseUp { break }
+      let now = NSEvent.mouseLocation
+      let dx = now.x - startWindowPos.x
+      let dy = now.y - startWindowPos.y
+      if abs(dx) < 0.1 && abs(dy) < 0.1 { continue }
+      var f = window.frame
+      f.origin.x = startOrigin.x + dx
+      f.origin.y = startOrigin.y + dy
+      window.setFrame(f, display: true)
+    }
+  }
+  // [九版] 命中判定：point 是 superview 座標（見下方註解）。
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    // [九版·鐵證二] Flutter view 鏈呼叫 hitTest 時 point 是 superview 座標
+    // （日誌：frame=(0,883,1620,24)、point=(900,897)——897 在 frame 帶內
+    // 但 bounds 判定 miss）。改用 frame（superview 座標）判定。
+    return self.frame.contains(point) ? self : nil
+  }
+  override var acceptsFirstResponder: Bool { false }
+  override func draw(_ dirtyRect: NSRect) {
+    // 完全透明——只攔拖曳，不畫任何東西
   }
 }

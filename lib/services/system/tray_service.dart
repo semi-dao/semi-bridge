@@ -11,7 +11,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
-import '../../core/dev_paths.dart';
 import 'package:bridge_app/services/tasks/task_dispatcher.dart'; // [隊友訊息流 C7]
 import 'package:bridge_app/widgets/trust/trust_meter_card.dart'; // [刀 6 K6.3]
 import 'package:bridge_app/widgets/routines/system_routine_overlay.dart'; // [刀 5 延伸 SR.3]
@@ -170,14 +169,14 @@ class TrayService with TrayListener {
 
   /// 設定開機自動啟動
   ///
-  /// macOS: 建立 ~/Library/LaunchAgents/farm.semiwasabi.bridgeApp.autostart.plist
+  /// macOS: 建立 ~/Library/LaunchAgents/<APP_SUPPORT_DIR>.autostart.plist
   /// 使用 launchd 的 RunAtLoad 實現開機啟動
   Future<bool> setAutoStart(bool enabled) async {
     _autoStartEnabled = enabled;
     try {
       final home = Platform.environment['HOME'] ?? '/tmp';
       final plistPath =
-          '$home/Library/LaunchAgents/farm.semiwasabi.bridgeApp.autostart.plist';
+          '$home/Library/LaunchAgents/<APP_SUPPORT_DIR>.autostart.plist';
 
       if (enabled) {
         // 取得 App 路徑
@@ -192,7 +191,7 @@ class TrayService with TrayListener {
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>farm.semiwasabi.bridgeApp.autostart</string>
+    <string><APP_SUPPORT_DIR>.autostart</string>
     <key>ProgramArguments</key>
     <array>
         <string>open</string>
@@ -222,7 +221,7 @@ class TrayService with TrayListener {
         // 移除
         await Process.run('launchctl', [
           'bootout',
-          'gui/${_getUid()}/farm.semiwasabi.bridgeApp.autostart',
+          'gui/${_getUid()}/<APP_SUPPORT_DIR>.autostart',
         ]);
         final file = File(plistPath);
         if (await file.exists()) {
@@ -252,7 +251,7 @@ class TrayService with TrayListener {
       }
       // 開發中的路徑
       final devPath =
-          '<HOME>/Developer/bridge_app/build/macos/Build/Products/Debug/bridge_app.app';
+          '${Platform.environment['HOME']}/Developer/bridge_app/build/macos/Build/Products/Debug/bridge_app.app';
       if (await File(devPath).exists()) {
         return devPath;
       }

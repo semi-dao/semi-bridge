@@ -1,0 +1,56 @@
+name: Memory Benchmark & Regression
+
+# [小葵 2026-09-23] 記憶系統評測 CI
+# - FTS 基準（bigram 中文路徑）recall@k/MRR 數字對比
+# - 記憶回歸測試套件（矛盾消解/temporal/向量 JOIN 炸彈防復發）
+# - 向量基準在 CI 自動 SKIP（無模型檔）——本地跑：
+#   flutter test tool/memory_benchmark/vector_benchmark_test.dart
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'lib/services/brain_container/**'
+      - 'lib/services/vector_db/**'
+      - 'lib/services/memory_store.dart'
+      - 'tool/memory_benchmark/**'
+      - 'test/brain_container/**'
+  push:
+    branches: [main]
+    paths:
+      - 'lib/services/brain_container/**'
+      - 'lib/services/vector_db/**'
+      - 'lib/services/memory_store.dart'
+      - 'tool/memory_benchmark/**'
+      - 'test/brain_container/**'
+
+jobs:
+  memory-benchmark:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.0'
+          channel: stable
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: 記憶回歸測試套件
+        run: flutter test test/brain_container/
+
+      - name: FTS 基準（中文 bigram 路徑）
+        run: dart run tool/memory_benchmark/run_benchmark.dart
+
+      - name: 向量基準（CI 無模型檔自動 SKIP；本地可跑）
+        run: flutter test tool/memory_benchmark/vector_benchmark_test.dart
+
+      - name: 基準數字劣化檢查（FTS recall@5 < 0.4 即擋）
+        run: |
+          R5=$(python3 -c "import json;print(json.load(open('tool/memory_benchmark/results.json'))['metrics']['hybrid_fts']['recall@5'])")
+          echo "hybrid_fts recall@5 = $R5"
+          python3 -c "import sys; sys.exit(0 if float('$R5') >= 0.4 else 1)" \
+            || (echo "::error::FTS recall@5 劣化至 $R5（基準 0.520，門檻 0.400）——檢查 bigram/FTS 路徑改動" && exit 1)

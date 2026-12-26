@@ -27,7 +27,9 @@ void main() {
       expect(prompt, contains('工程開發'));
       expect(prompt, contains('動任何程式碼前先讀現況'));
       // 注入位置必須在最後一段（離 user 訊息最近＝模型必讀）
-      expect(prompt.endsWith('禁止只描述要做什麼而不動手。'), isTrue);
+      // [2026-10-29 泡泡自包含補強] engineering prompt 尾端新增「回覆泡泡自包含鐵則」段，
+      // endsWith 錨點同步換成新尾字串（測試意圖不變：紀律段仍是 system prompt 最後一段）。
+      expect(prompt.endsWith('三要素缺一不可；只吐一句「已修好」＝不合規。'), isTrue);
     });
 
     test('自由對話（預設）：完全不注入，零回歸', () async {

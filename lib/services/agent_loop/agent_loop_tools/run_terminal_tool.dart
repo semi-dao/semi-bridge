@@ -12,7 +12,7 @@ import 'dart:async';
 import 'dart:io';
 import '../agent_tool.dart';
 
-const _projectRoot = '<BRIDGE_APP_ROOT>';
+const _projectRoot = _repoRoot;
 
 /// 允許的指令前綴白名單
 const _allowedCommands = [

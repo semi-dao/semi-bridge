@@ -122,7 +122,7 @@ class MeaningGaugeService {
   static String get brainStateDir {
     final override = testDirOverride ??
         Platform.environment['BRIDGE_BRAIN_STATE'] ??
-        '${Platform.environment['HOME']}/Library/Application Support/bridge_app/brain_state';
+        '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/brain_state';
     return override;
   }
 

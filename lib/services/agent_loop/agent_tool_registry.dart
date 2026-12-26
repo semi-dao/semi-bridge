@@ -82,8 +82,71 @@ class AgentToolRegistryShared {
   static dynamic browserAutomationService;
 }
 
+/// [幽靈收編第一步 2026-12-26 工具面止血] 休眠群（dormant groups）。
+///
+/// 病根：95 個註冊工具中 66 個在 causal_ledger 零流量（12-10→12-26
+/// 973 筆帳），但它們照樣進每輪配備候選（topToolsFor 迭代 registry.all）
+/// ＝每輪都在跟活工具搶名額、稀釋精靈匹配。處置＝清單制標記：默認不進
+/// 配備清單與「可用工具」列舉；handler 原封不動（get() 仍拿得到），
+/// 顯式喚醒路徑＝tool_help(tool_name) 查到完整用法後即可呼叫、
+/// 〔需要工具〕重配備帶 includeDormant。
+///
+/// ⚠️ 只標「整組零流量」的工具群；同檔案內有流量的兄弟不標
+/// （ui_get_state/ui_navigate 各 1 筆不在列；read_source_file/run_terminal/
+/// read_app_log 有流量，自修補系只標 patch_source_file/restart_app）。
+/// 新工具預設活躍——要進這張表得有帳本零流量證據。
+class DormantToolGroups {
+  DormantToolGroups._();
+
+  /// 群名 → 工具名清單（單一真相源；測試鎖「六組都在、活工具不在」）。
+  static const Map<String, List<String>> groups = {
+    '開光系': ['app_look', 'app_tap', 'app_scroll'],
+    '蜂群系': [
+      'swarm_muster',
+      'swarm_open',
+      'swarm_gate_pass',
+      'swarm_commit',
+      'swarm_abort',
+      'swarm_close',
+      'swarm_status',
+    ],
+    '決策卡': ['decision_cards', 'decision_propose', 'decision_resolve'],
+    '瀏覽器系': ['browser_navigate', 'browser_screenshot', 'browser_click'],
+    '多媒體系': [
+      'audio_transcribe',
+      'frame_extract',
+      'video_download',
+      'local_vision_analyze',
+      'local_code_generate',
+    ],
+    '自修補系': ['patch_source_file', 'restart_app'],
+  };
+
+  /// 休眠工具名集合（群表攤平，查詢用）。
+  static final Set<String> names = {
+    for (final list in groups.values) ...list,
+  };
+
+  /// 依群名標記（registry 建構時用；未註冊的名字安靜跳過——
+  /// browser_* 沒接線時本來就不在 registry）。
+  static void markDormantByGroups(
+    AgentToolRegistry registry, [
+    Iterable<String>? onlyGroups,
+  ]) {
+    for (final entry in groups.entries) {
+      if (onlyGroups != null && !onlyGroups.contains(entry.key)) continue;
+      for (final n in entry.value) {
+        registry.markDormant(n);
+      }
+    }
+  }
+}
+
 class AgentToolRegistry {
   final Map<String, AgentTool> _tools = {};
+
+  /// [幽靈收編 2026-12-26] 休眠名單——默認不進配備/列舉，handler 保留。
+  final Set<String> _dormant = {};
 
   AgentToolRegistry({List<AgentTool>? tools}) {
     if (tools != null) {
@@ -92,6 +155,29 @@ class AgentToolRegistry {
       }
     }
   }
+
+  /// 標記工具為休眠（名字不存在＝不做事，動態增減安全）。
+  void markDormant(String toolName) {
+    if (_tools.containsKey(toolName)) _dormant.add(toolName);
+  }
+
+  /// 解除休眠（顯式喚醒後要讓它常駐時用）。
+  void wakeDormant(String toolName) => _dormant.remove(toolName);
+
+  bool isDormant(String toolName) => _dormant.contains(toolName);
+
+  /// 全部註冊工具（含休眠——handler 面，get/all 语义不變）。
+  List<AgentTool> get all => _tools.values.toList();
+
+  /// [幽靈收編 2026-12-26] 活躍工具＝配備候選與「可用工具」列舉的唯一來源。
+  /// 休眠工具不在此列（默認不出現在每輪 prompt 工具清單），但可經
+  /// tool_help／includeDormant 重配備喚醒。
+  List<AgentTool> get active =>
+      _tools.values.where((t) => !_dormant.contains(t.name)).toList();
+
+  /// 休眠工具清單（觀測／測試用；按註冊順序）。
+  List<AgentTool> get dormantTools =>
+      _tools.values.where((t) => _dormant.contains(t.name)).toList();
 
   /// 預設工具集——使用所有已實作的工具
   ///
@@ -426,6 +512,10 @@ class AgentToolRegistry {
     // 從 8.5K 型錄縮成一行指引）
     final toolSeek = CompassToolSeekTool(registry);
     registry.register(toolSeek);
+    // [幽靈收編第一步 2026-12-26] 六組零流量工具降休眠——不進配備清單、
+    // handler 保留（tool_help／includeDormant 可喚醒）。必須在 tool_help /
+    // toolseek 註冊之後標：兩個櫃檯工具本身活躍，且它們的 warmup 只吃活躍面。
+    DormantToolGroups.markDormantByGroups(registry);
     unawaited(_warmToolSeek(toolSeek));
     return registry;
   }
@@ -452,24 +542,25 @@ class AgentToolRegistry {
 
   bool has(String name) => _tools.containsKey(name);
 
-  List<AgentTool> get all => _tools.values.toList();
-
   /// 產生給 system prompt 的工具描述列表
   ///
   /// [教練 Agent 2026-08-17 Token 樹精簡] 分層說明書——常駐 prompt 只放
   /// 工具名＋一句話用途＋參數名（* = 必填）。參數細節呼叫 tool_help 查。
+  ///
+  /// [幽靈收編 2026-12-26 櫃檯指引誠實版] 舊文案叫 agent「先呼叫
+  /// compass_toolseek」——帳本 0 次，agent 從不遵循；「常用快捷」列還列
+  /// 已拔除的 canvas_place（誤導循環）。誠實版只講事實：全裝路徑下工具
+  /// 不預載清單，agent 直接以 tool_call 呼叫，不知道名稱就 tool_help 查；
+  /// 不夠用說〔需要工具〕。lite 路徑另有「本次任務配備」區（agent_loop）。
   String toPromptSection() {
-    // [小葵 2026-09-22 Blue 設計] 工具區從型錄變櫃檯——
-    // 舊：36 工具一句話簡介全塞（8.5K chars/輪）。
-    // 新：一行指引，Agent 帶意圖問 compass_toolseek（本地向量，零 token），
-    // 精靈遞完整用法。tool_help 保留為 fallback（embedding 不可用時）。
+    final names = active.map((t) => t.name).join('、');
     return '''
 ## 工具
 格式：<<<tool_call>>>{"name":"工具名","args":{...}}<<<tool_call_end>>>。可文字+工具呼叫並行；看結果後可繼續呼叫；任務完成直接回覆（不嵌 tool_call）。
 
-你不預載工具清單。要做事時：先呼叫 compass_toolseek 帶上你想做的事（intent），精靈會遞給你最相關的工具與完整用法（含參數）。遞的不合用就換個說法再問——每次遞送都有記錄，拿錯的經驗會變成精靈調校的養分。embedding 不可用時改用 tool_help 查清單。
-
-常用快捷（免查）：canvas_place（放節點）／canvas_look（看畫布）／compass_read（讀羅盤器官）／generate_image（畫圖）／web_search（搜尋）。
+本輪可用工具（${active.length} 把，已按任務配備）：$names
+參數格式不確定就先呼叫 tool_help（tool_name 填工具名）查完整用法；不確定該用哪把就描述你想做的事呼叫 compass_toolseek。
+配備不夠用就在回覆開頭說「〔需要工具〕」加一句需要什麼，系統會為你重配。
 ''';
   }
 }
@@ -486,29 +577,53 @@ class ToolHelpTool extends AgentTool {
   String get name => 'tool_help';
 
   @override
-  String get description => '查詢某工具的完整參數說明。呼叫任何工具前如果不確定參數格式，先用這個查。';
+  String get description =>
+      '查詢某工具的完整參數說明。呼叫任何工具前如果不確定參數格式，先用這個查。'
+      '休眠工具（不在可用清單）也查得到——查到即可呼叫。';
 
   @override
   List<AgentToolParamSpec> get paramSpecs => [
-        AgentToolParamSpec(
+        const AgentToolParamSpec(
           name: 'tool_name',
-          description: '工具名稱，例如 canvas_place',
+          description: '工具名稱，例如 canvas_look',
           required: true,
         ),
       ];
+
+  /// [幽靈收編 2026-12-26] 清單文案——活躍工具全列，休眠工具另列一行
+  /// （讓 agent 知道它們存在、可經本工具喚醒，而不是幽靈般消失）。
+  String _catalog() {
+    final buf = StringBuffer()
+      ..write(registry.active.map((t) => t.name).join(', '));
+    final dormant = registry.dormantTools;
+    if (dormant.isNotEmpty) {
+      buf.write('｜休眠（tool_help 查後可用）：'
+          '${dormant.map((t) => t.name).join(', ')}');
+    }
+    return buf.toString();
+  }
 
   @override
   Future<AgentToolResult> execute(Map<String, dynamic> args) async {
     final toolName = args['tool_name'] as String?;
     if (toolName == null || toolName.trim().isEmpty) {
       return AgentToolResult.failure(
-        '請提供 tool_name 參數。可用工具：${registry.all.map((t) => t.name).join(", ")}',
+        '請提供 tool_name 參數。可用工具：${_catalog()}',
       );
     }
     final tool = registry.get(toolName.trim());
     if (tool == null) {
       return AgentToolResult.failure(
-        '找不到工具「$toolName」。可用工具：${registry.all.map((t) => t.name).join(", ")}',
+        '找不到工具「$toolName」。可用工具：${_catalog()}',
+      );
+    }
+    // [幽靈收編 2026-12-26] 顯式喚醒——agent 點名查休眠工具＝它這輪要用，
+    // 解除休眠讓它進後續配備（否則 agent 查到了卻呼叫不到＝新誤導循環）。
+    if (registry.isDormant(tool.name)) {
+      registry.wakeDormant(tool.name);
+      return AgentToolResult.success(
+        '${tool.toFullDescription()}\n\n'
+        '（「${tool.name}」原本休眠，已為你喚醒——現在可以直接呼叫。）',
       );
     }
     return AgentToolResult.success(tool.toFullDescription());

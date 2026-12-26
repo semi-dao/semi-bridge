@@ -24,6 +24,11 @@ class VoiceSpeechHandler {
   });
 
   final SpeechToText _speechToText = SpeechToText();
+
+  /// [12-22 放開出「測」字根治] stop 之後的辨識結果丟棄閘門。
+  /// 放開快速鍵的機械 click 常被 Apple dictation 幻聽成單字追加進結果；
+  /// stop 後到引擎真正關機前的 late 結果全數丟棄，start 時重開。
+  bool _discardResultsAfterStop = false;
   final VoiceEngine voiceEngine;
   final void Function(String)? onError;
 
@@ -112,6 +117,7 @@ class VoiceSpeechHandler {
   /// 會透過 onError 回報權限錯誤訊息。
   Future<void> start() async {
     if (_listening) return;
+    _discardResultsAfterStop = false; // 新一輪聽寫重開閘門
 
     try {
       // 首次使用需要 initialize
@@ -192,6 +198,11 @@ class VoiceSpeechHandler {
 
   /// 停止語音監聽
   Future<void> stop() async {
+    // [12-22 「放開出測字」根治] 放開按鍵的機械 click 會被麥克風收到，
+    // Apple dictation 把它幻聽成「測」這類單字垃圾追加進結果。
+    // stop 之後的辨識結果（late partial/final）全數丟棄——框裡已是
+    // 最後一個正常 partial，語意＝「放開＝定稿」。下一次 start 重開閘門。
+    _discardResultsAfterStop = true;
     await _speechToText.stop();
     _listening = false;
     // [教練 Agent 2026-08-03] 拿掉 voiceEngine.onUserStoppedSpeaking()（避免雙重送出）
@@ -207,6 +218,9 @@ class VoiceSpeechHandler {
   // ─── Internal ───
 
   void _handleResult(SpeechRecognitionResult result) {
+    // [12-22 「放開出測字」根治] stop 之後的 late 結果（含放開鍵 click
+    // 被幻聽的單字）不進任何下游——放開＝定稿。
+    if (_discardResultsAfterStop) return;
     final recognizedWords = result.recognizedWords.trim();
 
     // [教練 Agent 2026-08-03] 推 partial 文字到 stream（給 UI overlay 顯示）

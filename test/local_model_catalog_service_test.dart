@@ -7,13 +7,15 @@ void main() {
   // [2026-09-22] catalog 已改版：3 個模型
   // （Qwen3.5-4B / Gemma 4 E4B / Llama 3.2 3B），size class 4B/4B/3B。
   // 舊測試斷言 0.5B/3B/7B/14B 四級距已過期。
+  // [2026-11-25 測試清雷隊] d5988b64「12B 登基」加入 Gemma 4 12B →
+  // catalog 現為 4 模型（size class 4B/12B/4B/3B），斷言同步。
 
   test('local model plan waits for desktop hardware profile', () {
     final plan = service.buildPlan();
 
     expect(plan.hardware.desktopConnected, isFalse);
     expect(plan.summary, contains('尚未連接 Bridge Desktop'));
-    expect(plan.recommendations, hasLength(4)); // [2026-10-13] 12B 登基後 catalog=4（Qwen3.5-4B/Gemma-4-E4B/Llama-3.2-3B/Gemma4-12B）
+    expect(plan.recommendations, hasLength(4));
     expect(
       plan.recommendations.map((item) => item.model.sizeClass),
       containsAll(['4B', '3B']),

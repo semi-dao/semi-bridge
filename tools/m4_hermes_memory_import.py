@@ -9,7 +9,7 @@
 """
 import sqlite3, sys, datetime
 
-DB = '<HOME>/Library/Application Support/farm.semiwasabi.bridgeApp/brain_container.db'
+DB = '<HOME>/Library/Application Support/<APP_SUPPORT_DIR>/brain_container.db'
 OWNER = 'cmp_1789262474022_ext'  # 小葵私有（人格是私有的）
 
 # 路由規則（先具體後一般；★開頭=高重要性，鐵則優先）

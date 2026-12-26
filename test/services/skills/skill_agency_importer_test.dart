@@ -68,9 +68,9 @@ void main() {
   });
 
   group('安檢（HermesSkillsGate 同款規則）', () {
-    test('含內部路徑 /Users/alice → RED 拒絕', () async {
+    test('含內部路徑 ${Platform.environment['HOME']} → RED 拒絕', () async {
       await writeFixture([
-        makeAgent('leaky-agent', leak: 'Read files from /Users/alice/dev'),
+        makeAgent('leaky-agent', leak: 'Read files from ${Platform.environment['HOME']}/dev'),
       ]);
       final importer = SkillAgencyImporter(
         skillsDir: skillsDir,
@@ -232,7 +232,7 @@ void main() {
     test('dryRun 只安檢不寫檔不建卡', () async {
       await writeFixture([
         makeAgent('agent-a'),
-        makeAgent('leaky', leak: '/Users/alice/secret'),
+        makeAgent('leaky', leak: '${Platform.environment['HOME']}/secret'),
       ]);
       final importer = SkillAgencyImporter(
         skillsDir: skillsDir,

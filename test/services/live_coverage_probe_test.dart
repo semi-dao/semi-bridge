@@ -20,7 +20,7 @@ void main() {
       return;
     }
     final dbPath =
-        '${Platform.environment['HOME']}/Library/Application Support/bridge_app/brain_container.db';
+        '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/brain_container.db';
     // 只讀取——絕不寫真庫（probe 是取證不是污染）
     final db = sqlite3ReadOnly(dbPath);
 

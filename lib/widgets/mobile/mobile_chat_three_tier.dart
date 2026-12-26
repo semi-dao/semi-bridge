@@ -29,6 +29,7 @@ import '../../theme/tier.dart';
 import '../../theme/tier_style.dart';
 import '../../utils/conversation_tree_map.dart';
 import '../trust/agent_glyph.dart';
+import '../../services/agent_loop/system_speaker.dart'; // [刀S 2026-12-26] 署名查名（永不「AI」）
 
 /// [2026-11-21 Blue B案拍板] 取代 §8.2 三類型桶枚舉——原 ChatRailTab
 /// （general/scheduled/project）退役，L1 改工作區（大廳＋各 ProjectDoor）。
@@ -227,13 +228,15 @@ class _MobileChatThreeTierPageState extends State<MobileChatThreeTierPage> {
   }
 
   /// [SPEC §9.5 移植事實·name 三規則] native-agent→原生 Agent、
-  /// companionList（或本地 CompanionStore）查名、null→AI（不冒名）。
+  /// companionList（或本地 CompanionStore）查名、null→系統（不冒名）。
+  /// [刀S 2026-12-26] 查名走 system_speaker.resolveSpeakerName（與桌面
+  /// 面板同一真相源）——無身分的「AI」退役；未知來源顯示「系統」。
   String _companionDisplayName(String? companionId) {
-    if (companionId == null || companionId.isEmpty) return 'AI';
-    if (companionId == 'native-agent') return '原生 Agent';
-    return _companionNames[companionId] ??
-        CompanionStore().getById(companionId)?.name ??
-        companionId;
+    return resolveSpeakerName(
+      companionId,
+      companionNameOf: (id) =>
+          _companionNames[id] ?? CompanionStore().getById(id)?.name ?? id,
+    );
   }
 
   void _onClientChanged() {

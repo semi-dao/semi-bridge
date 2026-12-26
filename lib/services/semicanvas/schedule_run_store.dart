@@ -90,7 +90,7 @@ class ScheduleRunRecord {
 
 /// 排程執行紀錄 store — jsonl append-only。
 ///
-/// 檔案位置：Application Support/farm.semiwasabi.bridgeApp/schedule_runs.jsonl
+/// 檔案位置：Application Support/<APP_SUPPORT_DIR>/schedule_runs.jsonl
 /// （與 schedule_triggers.jsonl 同目錄——App 沙箱根）
 class ScheduleRunStore {
   ScheduleRunStore._();

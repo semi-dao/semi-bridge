@@ -27,7 +27,7 @@ void main(List<String> args) {
   final dryRun = !args.contains('--apply');
   final dbPath =
       '${Platform.environment['HOME']}/Library/Application Support/'
-      'bridge_app/brain_container.db';
+      '<APP_SUPPORT_DIR>/brain_container.db';
 
   if (dryRun) {
     print('=== DRY RUN（不寫入）。加 --apply 真正執行。 ===');

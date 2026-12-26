@@ -54,7 +54,7 @@
 | 元素 | 資料流 | 判分 | 證據 |
 |---|---|---|---|
 | 狀態 chip（已安裝/未安裝/下載中） | `FlutterGemma.hasActiveEmbedder()`；進度聽全域 `EmbeddingProgressTracker.downloadStream`（頁面切換不丟） | **活** | L51-79、L94；embedding_model_manager.dart L102 |
-| HF Token 欄＋「下載並安裝模型」 | `installModel()` → flutter_gemma installEmbedder().modelFromNetwork(tflite) → 存檔＋熱載入 EmbeddingService | **活** | L108-154；embedding_model_manager.dart L115-154；tflite 實測存在於 ~/Library/Application Support/farm.semiwasabi.bridgeApp/flutter_gemma/ |
+| HF Token 欄＋「下載並安裝模型」 | `installModel()` → flutter_gemma installEmbedder().modelFromNetwork(tflite) → 存檔＋熱載入 EmbeddingService | **活** | L108-154；embedding_model_manager.dart L115-154；tflite 實測存在於 ~/Library/Application Support/<APP_SUPPORT_DIR>/flutter_gemma/ |
 | 進度條兩條（模型/分詞器）＋% | onModelProgress/onTokenizerProgress 即時回呼 + tracker stream | **活** | L323-407；tracker L120-132 |
 | 「模型版本: gemma-300m-v1」 | `EmbeddingService.currentModelVersion` 寫死常數——但系統實際雙 backend，**EG2 上線時真版本是 `eg2-300m-v1`** | **半活→偏假** | L314；embedding_service.dart L33（300m 常數）、L38（eg2 版本）、L220-221（activeModelVersion 才是真話） |
 | 「向量維度: 768 維」 | 常數，與 flutter_gemma/EG2 實際輸出一致 | **活**（巧合地正確） | L315；embedding_service.dart L43 |
@@ -66,7 +66,7 @@
 
 | 元素 | 資料流 | 判分 | 證據 |
 |---|---|---|---|
-| 「現役：xxx.gguf」標籤 | 讀 launchd plist `farm.semiwasabi.bridgeApp.eg2` 的 -m gguf 路徑（真檔案真 regex），10s setState 刷新 | **活** | card L54-57、L147-159；service L196-207；plist 實測存在且 regex 命中 |
+| 「現役：xxx.gguf」標籤 | 讀 launchd plist `<APP_SUPPORT_DIR>.eg2` 的 -m gguf 路徑（真檔案真 regex），10s setState 刷新 | **活** | card L54-57、L147-159；service L196-207；plist 實測存在且 regex 命中 |
 | 目錄五檔 | catalog 常數列表，下載 URL 已逐一 curl 驗證全部 206 可下載 | **活** | service L54-125 |
 | 「已下載」判定 | `File(modelsDir/fileName).existsSync()` 檢查**主檔＋mmproj 兩個都在** | **活** | service L132-134 |
 | 下載按鈕＋進度條 | `curl -L --fail --retry 3 -C -`（真續傳）寫 models/ | **活** | service L161-193 |
@@ -74,9 +74,9 @@
 | 測試按鈕（未下載→測現役 18890） | 直打 18890 `/embeddings`（實測應答正常） | **活** | service L267、L298-312 |
 | ⚠️ quickTest 18899 啟動失敗路徑 | `for i in 0..29`：health 失敗會在最後一圈 `i==29` 回傳失敗——但**臨時 server 沒人在迴圈外 kill**（只有 `finally { p?.kill() }` 救得回來；若卡在 health 迴圈 return，`p` 非 null，finally 會 kill——此路 OK）。**真問題**：`llama-server` binary 不存在時 `Process.start` 拋例外 → catch 回「測試失敗」，OK；但 **18899 埠被佔**時 health 會通過（別人的 server），測的是未知引擎 | **半活** | service L257-265（迴圈）、L293-295（finally kill） |
 | ⚠️ mmproj 選擇邏輯 | `modelPath.contains('Q8_0') ? mmproj-Q8_0 : mmproj-F16`——**Q6/Q5/Q4_K_XL 檔名字串不含 "Q8_0"**，走 F16，OK；但若未來有 "Q8" 以外變體會誤配。且 F16 測試條目要求下載 955MB mmproj 才算「已下載」（mmproj 實測 980,895,232 bytes ≈ 935MB） | **半活** | service L247-250 |
-| ⚠️ switchPrimary plist regex | `RegExp(r'(<string>)([^<]*embeddinggemma[^<]*\.gguf)(</string>)')` 只換**第一個** embeddinggemma 字串——實測 plist 第一個 embeddinggemma 字串確實是 -m 路徑（Label 是 farm.semiwasabi.bridgeApp.eg2 不含 embeddinggemma）→ 目前 plist 結構下正確；但 `[^<]*` 遇到含空格路徑沒問題、遇 plist 重排（Label 改名）即靜默失敗回 false（有 SnackBar 提示，非靜默） | **活（脆弱）** | service L219-227；plist 實測 |
+| ⚠️ switchPrimary plist regex | `RegExp(r'(<string>)([^<]*embeddinggemma[^<]*\.gguf)(</string>)')` 只換**第一個** embeddinggemma 字串——實測 plist 第一個 embeddinggemma 字串確實是 -m 路徑（Label 是 <APP_SUPPORT_DIR>.eg2 不含 embeddinggemma）→ 目前 plist 結構下正確；但 `[^<]*` 遇到含空格路徑沒問題、遇 plist 重排（Label 改名）即靜默失敗回 false（有 SnackBar 提示，非靜默） | **活（脆弱）** | service L219-227；plist 實測 |
 | ⚠️ switchPrimary 後 UI | 只 SnackBar；無全庫重嵌自動觸發（dialog 有誠實告知要手動去向量頁觸發） | **半活** | card L118-128、L94-99 |
-| 「設為主力」按鈕 | `launchctl kickstart -k gui/$(id -u)/farm.semiwasabi.bridgeApp.eg2`（實測 launchctl list 有此服務，PID 15521） | **活** | service L229-233；launchctl list 實測 |
+| 「設為主力」按鈕 | `launchctl kickstart -k gui/$(id -u)/<APP_SUPPORT_DIR>.eg2`（實測 launchctl list 有此服務，PID 15521） | **活** | service L229-233；launchctl list 實測 |
 | 「現役主力 ✓」標籤 | `activeFile == e.fileName` 比對 plist 真路徑 | **活** | card L179、L276-280 |
 | 下載中 % | curl stderr regex `(\d+)%`——curl 非互動模式下**不輸出 % 進度**（無 `-#`），stderr 進度表預設關閉 → **進度條實際上幾乎不動，直接 0% 跳 100%** | **半活（接近死）** | service L178-186（無 `--progress-bar` 旗標） |
 | `_testResults` 測試結果文字 | `r.detail` 真實數值（cosine 平均） | **活** | card L228-237；service L284-290 |

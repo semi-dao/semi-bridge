@@ -59,3 +59,15 @@ cad / cad-viewer / dxf / urdf / srdf / sdf / step-parts / gcode / bambu-labs / d
 - 現在不手動安裝、不走臨時路徑
 - 等 SemiBridge 完成度更高後，用正式插槽安裝流程安裝
 - 插槽精靈「入口分流」（剩餘①）優先度應拉高——真實世界會持續丟非網頁 repo 進來
+
+## 5. ★2026-10-17 晚間補充：SMLib 開源改寫 §3 前提（0xca0a X 貼文＋NVIDIA USD BRep）
+
+**事件**：NVIDIA 於 2026-10-08 將 SMLib NURBS B-rep 核心（2022 購自 Solid Modeling Solutions）以 **Apache 2.0** 開源（`NVIDIA-Omniverse/usd-brep`，v1.0.0；不收外部 PR 只收 bug report）。同週 pmndrs 創辦人 0xca0a 團隊（awv-informatik，用 SMLib 20+ 年）發布 **classcad.ai**：headless CAD 引擎（native/WASM 雙形態，264 API 方法，約束草圖＋LGS 求解器＋表達式參數化＋裝配約束）＋MCP（`npx @classcad/mcp`）。
+
+**對 §3 的修正**：
+- 「OpenCascade 編譯級核心 → C7 Tier 2 WASM 承載不了」對 OpenCascade 仍成立，但 **SMLib 系證明 WASM CAD 引擎可行**（ClassCAD WASM 可整嵌瀏覽器；另有 Rust 移植 solidcore 明示 wasm-compatible）——**Tier 2 承載 CAD 的大門已開**，Tier 3 需求的迫切度因此下修（未來 CAD 能力可能走 WASM 而非 Python venv）
+- ClassCAD 多客戶端 session（人與 agent 並坐、互見指向）＝**共視宣言的 CAD 域外部驗證**——CAD 共視是潛在 killer app 場景
+
+**主權分帳**：ClassCAD 引擎＝閉源商業 binary（帳號制，Solo 免費兩週）→可插拔層非地基；**SMLib（Apache 2.0）＋smlibpy（MIT，awv 出品，Python+MCP，API 學 cadquery/build123d）＝主權線**，但 6⭐ 剛出生，成熟度未驗。
+
+**製圖能力淨新增**（相對 text-to-cad/build123d）：約束草圖＋表達式參數化、裝配約束（mate/gear）、WASM 內嵌、技術圖紙輸出（第一/三角投影）。舊限制不變：商業私有格式（.dwg/.rvt/.sldprt）兩條路線都讀不了——代操線（cad-1000-hours §2）仍是唯一解。

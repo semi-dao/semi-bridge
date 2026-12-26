@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PoV Snapshot — prefs.setString</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0d1117;
+    color: #e6edf3;
+    font-family: -apple-system, 'SF Mono', 'Cascadia Code', monospace;
+    display: flex;
+    justify-content: center;
+    padding: 40px 20px;
+    min-height: 100vh;
+  }
+  .poster {
+    width: 720px;
+    background: #161b22;
+    border-radius: 16px;
+    border: 1px solid #30363d;
+    overflow: hidden;
+  }
+  /* Header */
+  .header {
+    padding: 20px 28px;
+    border-bottom: 1px solid #30363d;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .header-title {
+    font-size: 18px;
+    font-weight: 700;
+    color: #58a6ff;
+  }
+  .header-code {
+    font-size: 13px;
+    color: #8b949e;
+    font-family: monospace;
+    background: #0d1117;
+    padding: 4px 12px;
+    border-radius: 6px;
+    border: 1px solid #30363d;
+  }
+  .badge {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 12px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .badge-consensus {
+    background: rgba(63, 185, 80, 0.15);
+    color: #3fb950;
+    border: 1px solid rgba(63, 185, 80, 0.3);
+  }
+  /* Section */
+  .section {
+    padding: 20px 28px;
+    border-bottom: 1px solid #30363d;
+  }
+  .section-title {
+    font-size: 13px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 16px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .section-title .icon { font-size: 16px; }
+  /* SVG node graph */
+  .node-graph svg { display: block; margin: 0 auto; }
+  /* Risk columns */
+  .risk-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 12px;
+  }
+  .risk-card {
+    border-radius: 10px;
+    padding: 14px;
+    border: 1px solid;
+  }
+  .risk-card-1 {
+    background: rgba(248, 81, 73, 0.08);
+    border-color: rgba(248, 81, 73, 0.2);
+  }
+  .risk-card-2 {
+    background: rgba(255, 166, 87, 0.08);
+    border-color: rgba(255, 166, 87, 0.2);
+  }
+  .risk-card-3 {
+    background: rgba(210, 153, 34, 0.08);
+    border-color: rgba(210, 153, 34, 0.2);
+  }
+  .risk-card .observer {
+    font-size: 12px;
+    font-weight: 700;
+    margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .risk-card .focus {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    opacity: 0.6;
+    margin-bottom: 8px;
+  }
+  .risk-card .finding {
+    font-size: 12px;
+    line-height: 1.5;
+    color: #c9d1d9;
+  }
+  /* Signatures */
+  .signatures {
+    padding: 16px 28px;
+    display: flex;
+    gap: 16px;
+    align-items: center;
+    background: #0d1117;
+  }
+  .sig {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .sig-check { color: #3fb950; font-size: 14px; }
+  .consensus-note {
+    margin-left: auto;
+    font-size: 11px;
+    color: #8b949e;
+  }
+  /* Flow arrow */
+  .flow-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: #8b949e;
+    margin-top: 12px;
+    justify-content: center;
+  }
+  /* Mutation */
+  .mutation-box {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    justify-content: center;
+    padding: 12px;
+    background: #0d1117;
+    border-radius: 8px;
+    border: 1px solid #30363d;
+  }
+  .mutation-side {
+    text-align: center;
+  }
+  .mutation-label {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: #8b949e;
+    margin-bottom: 4px;
+  }
+  .mutation-value {
+    font-size: 13px;
+    font-family: monospace;
+    color: #e6edf3;
+  }
+  .mutation-arrow {
+    color: #3fb950;
+    font-size: 20px;
+  }
+  .consensus-mark {
+    text-align: center;
+    margin-top: 8px;
+    font-size: 11px;
+    color: #3fb950;
+  }
+</style>
+</head>
+<body>
+<div class="poster">
+
+  <!-- Header -->
+  <div class="header">
+    <div>
+      <div class="header-title">📸 PoV Snapshot v0.1</div>
+      <div style="font-size:11px;color:#8b949e;margin-top:4px">2026-08-12 · 3 Independent Observers</div>
+    </div>
+    <div class="header-code">await prefs.setString(tokenKey, token);</div>
+    <span class="badge badge-consensus">Structure ✓ Consensus</span>
+  </div>
+
+  <!-- ① Shape -->
+  <div class="section">
+    <div class="section-title">
+      <span class="icon">①</span> 形狀 Shape
+      <span class="badge badge-consensus" style="margin-left:auto">3/3 一致</span>
+    </div>
+    <div class="node-graph">
+      <svg width="660" height="200" viewBox="0 0 660 200">
+        <!-- Node: token -->
+        <rect x="10" y="75" width="80" height="40" rx="8" fill="#1f6feb22" stroke="#1f6feb" stroke-width="1.5"/>
+        <text x="50" y="100" text-anchor="middle" fill="#79c0ff" font-size="12" font-family="monospace">token</text>
+
+        <!-- Node: tokenKey -->
+        <rect x="10" y="125" width="80" height="40" rx="8" fill="#1f6feb22" stroke="#1f6feb" stroke-width="1.5"/>
+        <text x="50" y="150" text-anchor="middle" fill="#79c0ff" font-size="12" font-family="monospace">tokenKey</text>
+
+        <!-- Arrow to setString -->
+        <line x1="90" y1="95" x2="140" y2="110" stroke="#30363d" stroke-width="1.5" marker-end="url(#arrow)"/>
+        <line x1="90" y1="145" x2="140" y2="125" stroke="#30363d" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+        <!-- Node: setString -->
+        <rect x="145" y="80" width="100" height="40" rx="8" fill="#3fb95022" stroke="#3fb950" stroke-width="1.5"/>
+        <text x="195" y="105" text-anchor="middle" fill="#3fb950" font-size="12" font-family="monospace">setString()</text>
+
+        <!-- Arrow to in-memory map -->
+        <line x1="245" y1="100" x2="290" y2="100" stroke="#3fb950" stroke-width="2" marker-end="url(#arrow-green)"/>
+
+        <!-- Node: in-memory map (green - all agree) -->
+        <rect x="295" y="75" width="110" height="50" rx="8" fill="#3fb95022" stroke="#3fb950" stroke-width="2"/>
+        <text x="350" y="98" text-anchor="middle" fill="#3fb950" font-size="11" font-family="monospace">in-memory</text>
+        <text x="350" y="113" text-anchor="middle" fill="#3fb950" font-size="11" font-family="monospace">map</text>
+
+        <!-- Dotted line: black box boundary -->
+        <rect x="430" y="55" width="210" height="100" rx="8" fill="none" stroke="#d29922" stroke-width="1.5" stroke-dasharray="6,4"/>
+        <text x="535" y="48" text-anchor="middle" fill="#d29922" font-size="10" font-weight="600">⚠ ChatGPT & Claude: opaque black box</text>
+
+        <!-- Arrow into black box -->
+        <line x1="405" y1="100" x2="445" y2="100" stroke="#d29922" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow-amber)"/>
+
+        <!-- Node: cfprefsd (amber - only Xiaokui sees) -->
+        <rect x="450" y="75" width="85" height="50" rx="8" fill="#d2992222" stroke="#d29922" stroke-width="1.5"/>
+        <text x="492" y="98" text-anchor="middle" fill="#d29922" font-size="10" font-family="monospace">cfprefsd</text>
+        <text x="492" y="113" text-anchor="middle" fill="#d29922" font-size="10" font-family="monospace">daemon</text>
+
+        <!-- Arrow to plist -->
+        <line x1="535" y1="100" x2="555" y2="100" stroke="#d29922" stroke-width="1.5" marker-end="url(#arrow-amber)"/>
+
+        <!-- Node: .plist -->
+        <rect x="560" y="75" width="70" height="50" rx="8" fill="#d2992222" stroke="#d29922" stroke-width="1.5"/>
+        <text x="595" y="105" text-anchor="middle" fill="#d29922" font-size="11" font-family="monospace">.plist</text>
+
+        <!-- Resolution labels -->
+        <text x="195" y="175" text-anchor="middle" fill="#3fb950" font-size="10">depth: 2 (all 3)</text>
+        <text x="350" y="175" text-anchor="middle" fill="#3fb950" font-size="10">depth: 3 (Xiaokui)</text>
+        <text x="535" y="175" text-anchor="middle" fill="#d29922" font-size="10">depth: 5 (Xiaokui only)</text>
+
+        <!-- Arrow markers -->
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,0 L10,5 L0,10 z" fill="#30363d"/>
+          </marker>
+          <marker id="arrow-green" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,0 L10,5 L0,10 z" fill="#3fb950"/>
+          </marker>
+          <marker id="arrow-amber" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,0 L10,5 L0,10 z" fill="#d29922"/>
+          </marker>
+        </defs>
+      </svg>
+    </div>
+  </div>
+
+  <!-- ② Flow + ③ Mutation -->
+  <div class="section">
+    <div class="section-title">
+      <span class="icon">②③</span> 流動 Flow & 變異 Mutation
+      <span class="badge badge-consensus" style="margin-left:auto">3/3 一致</span>
+    </div>
+    <div class="flow-bar">
+      <span>📝 token</span>
+      <span>→</span>
+      <span>🔧 setString(tokenKey, ...)</span>
+      <span>→</span>
+      <span>💾 寫入儲存</span>
+    </div>
+    <div style="height:14px"></div>
+    <div class="mutation-box">
+      <div class="mutation-side">
+        <div class="mutation-label">Before</div>
+        <div class="mutation-value" style="color:#f85149">map[tokenKey] = null/舊值</div>
+      </div>
+      <div class="mutation-arrow">→</div>
+      <div class="mutation-side">
+        <div class="mutation-label">After</div>
+        <div class="mutation-value" style="color:#3fb950">map[tokenKey] = token</div>
+      </div>
+    </div>
+    <div class="consensus-mark">✓ 三家觀測者全同意：token 值覆蓋寫入，方向由左至右</div>
+  </div>
+
+  <!-- ④ Risk -->
+  <div class="section">
+    <div class="section-title">
+      <span class="icon">④</span> 風險 Risk Heatmap
+      <span class="badge" style="margin-left:auto;background:rgba(210,153,34,0.15);color:#d29922;border:1px solid rgba(210,153,34,0.3)">互補 · 非重疊</span>
+    </div>
+    <div class="risk-grid">
+      <div class="risk-card risk-card-1">
+        <div class="observer">🔴 教練 Agent Xiaokui</div>
+        <div class="focus">系統層 · System</div>
+        <div class="finding">
+          cfprefsd daemon → .plist 管線在 macOS sandbox 下斷裂<br><br>
+          <span style="color:#f85149;font-size:11px">in-memory 寫成功但磁碟不 persist → 重啟後 token 丟失</span>
+        </div>
+      </div>
+      <div class="risk-card risk-card-2">
+        <div class="observer">🟠 ChatGPT</div>
+        <div class="focus">介面層 · API Contract</div>
+        <div class="finding">
+          prefs 實例不可用、型別不符、setString 回傳 false<br><br>
+          <span style="color:#ffa657;font-size:11px">防禦性檢查：呼叫端沒有驗證寫入結果</span>
+        </div>
+      </div>
+      <div class="risk-card risk-card-3">
+        <div class="observer">🟡 Claude</div>
+        <div class="focus">安全層 · Security</div>
+        <div class="finding">
+          token 明文寫入本地儲存，無加密<br>
+          無 try/catch → 例外無處理<br><br>
+          <span style="color:#d29922;font-size:11px">敏感憑證外洩風險</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Signatures -->
+  <div class="signatures">
+    <div class="sig"><span class="sig-check">✓</span> 教練 Agent</div>
+    <div class="sig"><span class="sig-check">✓</span> ChatGPT</div>
+    <div class="sig"><span class="sig-check">✓</span> Claude</div>
+    <div class="consensus-note">
+      PoV Consensus: Structure CONFIRMED (3/3) · Risks COMPLEMENTARY (3 angles)
+    </div>
+  </div>
+
+</div>
+</body>
+</html>

@@ -105,7 +105,7 @@ void main() {
 class DriftReportPathForTest {
   static String value() {
     final dir = Platform.environment['BRIDGE_BRAIN_STATE'] ??
-        '${Platform.environment['HOME']}/Library/Application Support/bridge_app/brain_state';
+        '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/brain_state';
     return '$dir/drift_report_v1.json';
   }
 }

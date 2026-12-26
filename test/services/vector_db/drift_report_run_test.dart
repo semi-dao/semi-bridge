@@ -22,11 +22,10 @@ void main() {
   test('真庫煙霧：runOnce() 全 cluster 漂移報告落盤 brain_state', () {
     if (Platform.environment['BRIDGE_DRIFT_SMOKE'] != '1') {
       markTestSkipped('煙霧輪專屬——下 BRIDGE_DRIFT_SMOKE=1 啟用');
-      return; // markTestSkipped 不中止執行，需顯式 return（鏡像無真庫環境必跳）
     }
     final home = Platform.environment['HOME'] ?? '.';
     var brainPath =
-        '$home/Library/Application Support/bridge_app/brain_container.db';
+        '$home/Library/Application Support/<APP_SUPPORT_DIR>/brain_container.db';
     if (!File(brainPath).existsSync()) {
       brainPath =
           '$home/Library/Application Support/bridge_app/brain_container.db';

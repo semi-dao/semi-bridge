@@ -21,11 +21,13 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show Random;
+import '../confirm_countdown_service.dart'; // [confirm 倒數膠囊 2026-12-22] 對話歸屬接縫
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:dio/dio.dart' show DioException, DioExceptionType; // [強制結束刀 2026-12-03] 識別主動掐斷
 import 'package:flutter/foundation.dart';
 import '../life_tree/life_tree_store.dart'; // [OPTIMIZE 乙3] 遺憾支幹
 import 'package:flutter/services.dart' show rootBundle; // [刀B] few-shot 池 asset 讀取
+import 'package:shared_preferences/shared_preferences.dart'; // [急救刀 E2 2026-12-25] 牆鐘閘 config 覆寫讀取
 import 'package:image/image.dart' as image;
 import '../local_model_scheduler.dart'; // [小葵 2026-10-01] 離合器活躍訊號
 import '../storage_service.dart';
@@ -48,6 +50,7 @@ import 'eval/behavior_trace.dart' show kHandoffToolNames;
 import 'eval/behavior_trace_hook.dart';
 import 'agent_tool_call_parser.dart';
 import 'intent_ack_gate.dart'; // [intent-ack 2026-12-05] 意圖句續跑閘門（純函數偵測器）
+import 'repeat_prompt_guard.dart'; // [急救刀 E1/E2 2026-12-25] 同 prompt 空轉計數器＋單 run 牆鐘保險絲（純邏輯類）
 import 'monologue_guard.dart'; // [獨白洩漏根治 2026-11-28] 內部思考不出站
 import 'agent_tool_registry.dart';
 import '../compass/decision_card_store.dart'; // [小葵 2026-11-03] 待決策卡三振落卡
@@ -77,12 +80,18 @@ class AgentLoopResult {
   /// [刀A 2026-10-17] 是否走了對話直通道（無工具、單次 completion）
   final bool usedChatBypass;
 
+  /// [急救刀 E1/E2 2026-12-25] 誠實收場的原因標記——UI/日誌可知這張收場
+  /// 是哪道閘收的（repeat_prompt=同 prompt 重複閘 / wall_clock_fuse=牆鐘
+  /// 保險絲）。null＝正常收尾或其他既有路徑（零回歸：既有欄位語意不動）。
+  final String? stopReason;
+
   const AgentLoopResult({
     required this.reply,
     required this.turns,
     required this.hitTurnLimit,
     required this.cancelled,
     this.usedChatBypass = false,
+    this.stopReason,
     required this.elapsed,
   });
 
@@ -175,16 +184,74 @@ class AgentLoop {
   /// 三級收口：150 收斂 / 180 續接工單），不靠硬閥。
   static const int hardMaxTurns = 100000;
 
+  /// [急救刀 E2 2026-12-25] 單 run 牆鐘保險絲預設閘——15 分鐘。
+  /// 病例：send_chat 無主迴路空轉 78 分鐘，hardMaxTurns 防得住輪數防不住
+  /// 牆鐘（每輪都不長但輪輪點火）。可被 prefs `agent_loop_wall_clock_minutes`
+  /// 覆寫（比照 intent_ack mode 的讀取模式，讀不到/非法值走此預設）。
+  static const Duration defaultWallClockBudget = Duration(minutes: 15);
+
+  /// [補刀 K1 2026-12-26] 測試用預算覆寫——非 null 時 `_wallClockBudget` 直接
+  /// 採用（跳過 prefs），讓秒級牆鐘保險絲可在測試裡真跑而非 source-level 鎖。
+  /// 產品路徑永遠 null（config 分鐘整數最小 1 分，測不齊「工具中途到期」）。
+  @visibleForTesting
+  static Duration? wallClockBudgetOverrideForTest;
+
+  /// [急救刀 E2] 牆鐘閘實際值讀取——具名常數預設＋config 覆寫。fail-open：
+  /// prefs 異常一律回預設值，絕不擋任務。
+  static Future<Duration> _wallClockBudget() async {
+    final override = wallClockBudgetOverrideForTest; // [K1] 測試覆寫優先
+    if (override != null) return override;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final mins = prefs.getString('agent_loop_wall_clock_minutes');
+      final parsed = mins == null ? null : int.tryParse(mins.trim());
+      if (parsed != null && parsed > 0) {
+        return Duration(minutes: parsed);
+      }
+    } catch (e) {
+      debugPrint('[AgentLoop] 牆鐘閘 config 讀取失敗（用預設 ${defaultWallClockBudget.inMinutes} 分鐘）: $e');
+    }
+    return defaultWallClockBudget;
+  }
+
   final AgentToolRegistry toolRegistry;
   final AgentLoopLLMClient llmClient;
 
   /// [D002 2026-08-10] 安全確認 callback——實例欄位，所有 run() 自動生效
   /// 設定方式：UI 層在初始化時 agentLoop.onToolConfirmation = ...
   /// 回傳 true = 確認執行；false = 拒絕
+  /// [confirm 倒數膠囊 2026-12-22] 型別刻意維持原樣（toolName/args 兩參）：
+  /// chat_controller 凍結區的 setter 以原簽名直接賦值進本欄，擴參會造成
+  /// 凍結區 invalid_assignment。對話歸屬改走下方 _invokeToolConfirmation
+  /// 的 Function.apply 能力探測（掛點若宣告 conversationId 可選參才餵）。
   Future<bool> Function({
     required String toolName,
     required Map<String, dynamic> args,
   })? onToolConfirmation;
+
+  /// [confirm 倒數膠囊 2026-12-22] 呼叫掛點的能力探測包裝：掛點宣告了
+  /// conversationId 可選參就帶上（waiting 態歸屬），否則維持兩參呼叫——
+  /// 舊掛點零改動照常編譯與執行。
+  Future<bool> _invokeToolConfirmation(
+    String toolName,
+    Map<String, dynamic> args,
+    String? conversationId,
+  ) {
+    final cb = onToolConfirmation!;
+    final named = <Symbol, dynamic>{
+      #toolName: toolName,
+      #args: args,
+    };
+    try {
+      // 探測掛點是否吃得下 conversationId（Function.apply 對不支援的
+      // 具名參會丟 NoSuchMethodError → fallback 兩參呼叫）
+      if (conversationId != null) named[#conversationId] = conversationId;
+      return Function.apply(cb, const [], named) as Future<bool>;
+    } on NoSuchMethodError {
+      if (named.remove(#conversationId) == null) rethrow;
+      return Function.apply(cb, const [], named) as Future<bool>;
+    }
+  }
 
   /// 使用者插嘴 message queue
   /// loop 運行中使用者發送訊息時，注入這裡，每輪 LLM 呼叫前會 drain
@@ -267,6 +334,20 @@ class AgentLoop {
     return _looksLikeLeakedReasoning(s, userLanguageHint: userLanguageHint);
   }
 
+  /// [刀A 2026-12-26] 測試專用公開門——本輪 K1 判定（驗證 run() 的
+  /// latestUserMessage 真的接線到守門員，非只加參數）。
+  @visibleForTesting
+  K1Decision? get lastK1DecisionForTest => _lastK1Decision;
+
+  /// [刀B 2026-12-26] 測試專用公開門——lite prompt 全文（驗證去「記憶題」
+  /// 框架的文案契約：不含「不需要工具，直接回覆」、含「參考」語義）。
+  /// 私有方法無法外部測，比照 looksLikeLeakedReasoningForTest 先例。
+  @visibleForTesting
+  String buildLiteSystemPromptForTest(String toolKit,
+          {String? companionPersona, String modeDiscipline = ''}) =>
+      _buildLiteSystemPrompt(toolKit,
+          companionPersona: companionPersona, modeDiscipline: modeDiscipline);
+
   /// 語言事實的單行版——給「替換式 prompt」路徑（lite/直通道）尾部補注入用。
   /// 完整事實段（# 標題版）由 AgentLoopPromptBuilder 動態區負責。
   String get _languageFactLine => switch (_replyLanguage) {
@@ -298,6 +379,55 @@ class AgentLoop {
   /// [教練 Agent 2026-08-08] 教練模式——當前 run 的 turn 列表快照
   List<AgentLoopTurn> _currentTurns = [];
   List<AgentLoopTurn> get turnsForDebug => _currentTurns;
+
+  // ── [Esc 安全機制 2026-12-22 Blue 拍板] 全域暫停閘門 ──
+  // Esc 暫停/繼續的實作點。刻意做成 static：暫停是「整台 App 的 agent
+  // 一起暫停」的語意（Esc 全停同款心智模型），一個閘門蓋住所有 AgentLoop
+  // 實例（chat_controller 的、NativeAgentLoop 的），零動凍結區。
+  // 暫停點＝下一輪 loop 邊界（for(turn) 開頭 await _pauseGate()）；
+  // in-flight LLM call 不殺——該輪跑完不再續。
+  static bool _paused = false;
+  static Completer<void>? _pauseGateCompleter;
+
+  /// 全域暫停是否生效中（UI/服務查詢真相）。
+  static bool get pauseGatePaused => _paused;
+
+  /// 暫停所有 loop（下一輪邊界等候；不影響進行中的單次請求）。
+  static void pauseAllLoops() {
+    if (_paused) return;
+    _paused = true;
+    _pauseGateCompleter = Completer<void>();
+    debugPrint('[AgentLoop] ⏸ 全域暫停生效——各 loop 將於下一輪邊界暫停');
+  }
+
+  /// 繼續所有 loop（喚醒 await _pauseGate() 的等候者）。
+  static void resumeAllLoops() {
+    if (!_paused) return;
+    _paused = false;
+    final c = _pauseGateCompleter;
+    _pauseGateCompleter = null;
+    if (c != null && !c.isCompleted) c.complete();
+    debugPrint('[AgentLoop] ▶️ 全域暫停解除——loop 繼續');
+  }
+
+  /// 輪邊界閘門：暫停中在此等候直到 resume（或 loop 被 stop 掐斷——
+  /// 每 200ms 探一次 isCancelled，取消權永遠高於暫停）。
+  static Future<void> _waitWhilePaused(bool Function()? isCancelled) async {
+    while (_paused) {
+      // 安全閥：已取消的 loop 絕不被暫停鎖住（取消權永遠高於暫停）。
+      if (isCancelled != null && isCancelled()) return;
+      final c = _pauseGateCompleter;
+      if (c == null) break;
+      await Future.any([
+        c.future,
+        Future.doWhile(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          if (isCancelled != null && isCancelled()) return false;
+          return _paused;
+        }),
+      ]);
+    }
+  }
 
   /// 使用者插嘴——把訊息排入 queue，下一輪 LLM 呼叫前會看到
   void injectUserMessage(String message) {
@@ -334,9 +464,16 @@ class AgentLoop {
     // 屬性＋本則訊息即時偵測」解析成最終值）。null＝未表態，走預設零回歸。
     // lite/直通道兩條「替換式 prompt」路徑靠本參數補上語言事實段。
     String? replyLanguage,
-    // [lite 人格回歸 2026-12-03] 本輪夥伴人格全文（ChatController 傳
-    // _activeCompanion?.systemPrompt）。null＝未帶人格，lite 路徑零回歸。
+    /// [lite 人格回歸 2026-12-03] 本輪夥伴人格全文（ChatController 傳
+    /// _activeCompanion?.systemPrompt）。null＝未帶人格，lite 路徑零回歸。
     String? companionPersona,
+    // [刀A 2026-12-26 K1 吃原始訊息] 本輪使用者「最新訊息」（不含對話
+    // 歷史包裝）。呼叫端把歷史包進 userMessage 時，K1 守門員/topToolsFor
+    // 改吃這個值——病根：包裝串頭 150 字必含「歷史」二字 → _needRule
+    // 詞表恆命中 → 第二輪起恆判 need_memory_lookup（event_ledger 401 輪
+    // 372 need_lookup／0 general_chat／0 direct_action）。null＝userMessage
+    // 本身就是原始訊息（無歷史路徑零回歸）。
+    String? latestUserMessage,
   }) async {
     // [小葵 2026-09-21 收尾驗收] per-task 歸因 wrapper——
     // 不動內部多個 return 點，外層記帳：token 差額+時長+輪數。
@@ -346,6 +483,11 @@ class AgentLoop {
     final wallClockBefore = DateTime.now();
     // [T12-④] 本輪對話歸屬——存實例（appendTurn 落 conversation_id 用）
     _currentConversationId = conversationId;
+    // [confirm 倒數膠囊 2026-12-22] 對話歸屬同步給確認橋接（比照 _currentTurnId
+    // 先例的最小接縫，chat_controller 零動）：確認掛點（onToolConfirmation
+    // callback 只帶 toolName/args）靠這個知道「哪條對話在等確認」→
+    // ConfirmCountdownService → waiting 態「等待你」。
+    ConfirmCountdownService.noteLoopConversation(conversationId);
     // [語言跟隨引擎 2026-11-28] 本輪回覆語言存實例——lite/直通道等
     // 「替換式 prompt」路徑由此補注入（同 _currentConversationId 模式）。
     _replyLanguage = replyLanguage;
@@ -393,6 +535,7 @@ class AgentLoop {
       final result = await _runInner(
         systemPrompt: systemPrompt,
         userMessage: userMessage,
+        latestUserMessage: latestUserMessage, // [刀A] 透傳原始訊息
         maxTurns: maxTurns,
         onProgress: onProgress,
         onStage: onStage,
@@ -548,6 +691,8 @@ class AgentLoop {
   Future<AgentLoopResult> _runInner({
     required String systemPrompt,
     required String userMessage,
+    // [刀A 2026-12-26 K1 吃原始訊息] 見 run() 同名參數說明。
+    String? latestUserMessage,
     int maxTurns = hardMaxTurns,
     AgentLoopProgressCallback? onProgress,
     AgentLoopStageCallback? onStage,
@@ -589,9 +734,12 @@ class AgentLoop {
     // appendTurn、causal record 全部共用。
     _currentTurnId = _newTurnId();
     final turnId = _currentTurnId!;
+    // [刀A 2026-12-26 K1 吃原始訊息] 守門員/精靈配備的輸入＝使用者最新
+    // 訊息（無歷史包裝）；無歷史路徑（latest 未傳）＝userMessage 零回歸。
+    final k1Input = latestUserMessage ?? userMessage;
     try {
       injection = await InjectionPreparer.instance.prepare(
-        userMessage,
+        k1Input, // [刀A] 原始訊息——歷史包裝串會恆命中 _needRule「歷史」
         k1: true,
         logSample: true,
         turnId: turnId, // [T1] K1 樣本可 join 本輪
@@ -686,6 +834,14 @@ class AgentLoop {
     // 主迴圈（查證 nudge＋畫圖指令＋工具全在）。無縫、不切模式、不污染下一輪。
     // 模式只管語氣輕重（ChatModeService prompt 注入照舊），不管該不該查證。
     final analysisTaskTurn = _analysisIntent.hasMatch(userMessage);
+    // [需求即最高指令 2026-12-26 Blue 令] 執行動詞任務輪——使用者明確說
+    // 出動作（用終端機/列出/跑/打開/建立…詞表真相源=刀D _actionVerbPattern
+    // 經 actionVerbPattern getter）＝需求本身即最高權限指令，模式只是對話
+    // 初期態勢、不是牢籠：本輪直接升格任務態勢（同 analysisTaskTurn 機制，
+    // 無縫不切模式不污染下一輪）。病例 R6：「用終端機列出 ~/Downloads
+    // 最近修改的 5 個檔案」被 K1 判 no_lookup→聊天段「禁止主動找工具」
+    // 壓過→模型守紀律拒答「我這邊是純聊天」。
+    final taskVerbTaskTurn = CompassToolSeekTool.actionVerbPattern.hasMatch(userMessage);
     // [聊天模式 B 線 2026-10-21 Blue 抓包] 模式參與分流——
     // 病例：工程開發模式打勾＋glm-5.3，工程任務卻被判 general_chat 直通道
     // （零工具），人格回「我是聊天用的不會改程式」。模式選了等於沒選。
@@ -699,7 +855,9 @@ class AgentLoop {
         !hasToolRequest &&
         !taskModeActive &&
         // [A案三層訊號] 逐輪升級：本輪命中分析意圖→任務輪，模式不擋道
-        !analysisTaskTurn;
+        !analysisTaskTurn &&
+        // [需求即最高指令] 本輪命中執行動詞→任務輪（詞表=刀D安全網同款）
+        !taskVerbTaskTurn;
     if (isChatMode && hasToolRequest) {
       debugPrint('[AgentLoop] 工具請求繞過直通道——走 agent loop（有工具）');
     }
@@ -753,7 +911,14 @@ class AgentLoop {
     // ~500 字）併入 lite prompt——模式意圖保留、指令預算也守得住。
     // 模式段放 prompt 尾部（離 user 訊息最近＝模型必讀位），與全裝路
     // 的注入位置慣例一致。
-    final dgxForceLite = (await StorageService.getProvider() ?? '') == 'dgx';
+    // [微刀E 2026-12-26 刀D根因] 判定對齊實際呼叫真相源：全域 provider 鍵
+    // 可能滯留 glm，但 chat 呼叫實際走 ProviderRouter/role-map＝dgx
+    // （病例 R6：textExecution={provider:dgx} 而 getProvider()='glm'，
+    // dgxForceLite 恆 false → 30K 全裝直接餵 q38n＝12-01 淹沒病型復發）。
+    // 三層真相源同 api_service._getProvider 解析序（router→role-map chat）。
+    final dgxForceLite = (await StorageService.getProvider() ?? '') == 'dgx' ||
+        ProviderRouter.instance.current?.providerId == 'dgx' ||
+        (await StorageService.getRoleProvider('chat')) == 'dgx';
     List<Map<String, dynamic>>? _dgxNativeTools;
     // [DGX 工程模式對策 2026-12-04] 模式紀律段（非 chat 模式才非空）
     String modeDisciplineForLite = '';
@@ -771,7 +936,12 @@ class AgentLoop {
       try {
         final toolSeek = toolRegistry.get('compass_toolseek');
         if (toolSeek is CompassToolSeekTool) {
-          final kit = await toolSeek.topToolsFor(userMessage);
+          // [刀D 2026-12-26 dgx 全面功能] relativeBand=0.05 啟用鑑別閘——
+          // 量測鐵證（真 EG2）：舊門檻「≥0.50 連續」讓 kit＝全部（活體 78 把
+          // / 11K 字），run_terminal 淹沒在雜訊中 → 模型誠實拒答。兩個 lite
+          // 站同病同修：帶內留 ~12 把（任務訊號強）；純聊天句 top1<0.70
+          // → 上限 3 把。k1Input 本身（刀A 四站）不動。
+          final kit = await toolSeek.topToolsFor(k1Input, relativeBand: 0.05); // [刀A] 吃原始訊息
           // [工具搜尋 shadow 2026-12-10 六站第六站] 精靈配備旁觀一行——
           // topToolsFor 挑的 kit 語義上對不對無人驗過，T1 用得上＋
           // T2 摻水兩題是非旁觀。純觀測零干預：不擋不換 kit（配備是
@@ -825,7 +995,12 @@ class AgentLoop {
       try {
         final toolSeek = toolRegistry.get('compass_toolseek');
         if (toolSeek is CompassToolSeekTool) {
-          final kit = await toolSeek.topToolsFor(userMessage);
+          // [刀D 2026-12-26 dgx 全面功能] relativeBand=0.05 啟用鑑別閘——
+          // 量測鐵證（真 EG2）：舊門檻「≥0.50 連續」讓 kit＝全部（活體 78 把
+          // / 11K 字），run_terminal 淹沒在雜訊中 → 模型誠實拒答。兩個 lite
+          // 站同病同修：帶內留 ~12 把（任務訊號強）；純聊天句 top1<0.70
+          // → 上限 3 把。k1Input 本身（刀A 四站）不動。
+          final kit = await toolSeek.topToolsFor(k1Input, relativeBand: 0.05); // [刀A] 吃原始訊息
           // [DGX 2026-12-01 原生工具協議] K1 記憶路徑也建 schema——vLLM
           // qwen3_xml 下文字協議會被攔截，原生 tools 才能通（病例 17:01：
           // K1 命中 → lite prompt 有了但 tools 沒帶 → 空回應）。
@@ -950,6 +1125,18 @@ class AgentLoop {
     // 狀態列廣播，終局匯成一行白話回顧附在交付回覆尾。
     final monologueClues = <String>[];
 
+    // [急救刀 E1 2026-12-25] 同 promptHash 重複計數器（run 生命週期）——
+    // 病例：send_chat 空轉 78 分鐘，同 promptHash 重發 10 次零戒心。
+    // consecutiveSameTool 只看「工具名＋參數」指紋，同 prompt 但參數微差
+    // 就全放過；本計數器直接在「送出去的 prompt」層計數，閘在源頭。
+    // 第 3 次出現＝注入換策略 nudge；第 5 次＝誠實 return（純邏輯在
+    // RepeatPromptCounter，附單元測試）。
+    final repeatPromptCounter = RepeatPromptCounter();
+    // [急救刀 E2 2026-12-25] 單 run 牆鐘保險絲——每輪開頭查 stopwatch，
+    // 總耗時 > 閘（預設 15 分鐘，具名常數可被 prefs 覆寫）就走人話收場
+    // return（已完成部分保留，比照 T10④ timeout 收場不丟工作）。
+    final wallClockBudget = await _wallClockBudget();
+
     // [2026-07-19] 通用循環防護——連續相同工具呼叫計數器
     // 任何工具連續呼叫 >= 5 次注入 nudge，>= 10 次強制結束
     // [Blue 令 2026-10-24 七天驗收 Day1 抓包] 10/24 修 App 超時案——
@@ -980,6 +1167,18 @@ class AgentLoop {
       {'role': 'system', 'content': effectiveSystemPrompt},
       {'role': 'user', 'content': effectiveUserMessage},
     ];
+
+    // [急救刀 E1 2026-12-25] 送案前的 prompt 指紋＝末則訊息內容——與
+    // BudgetLedger 記帳時餵的 prompt（production client:
+    // messages.last['content']）同源，同一個空轉訊號在兩處意義一致
+    // （病例 promptHash 22858832 即此指紋）。多模態 content（List）以
+    // 串接文字入指紋——截圖位不同內容不同，不會誤判成重複。
+    String lastPromptFingerprint() {
+      final c = messages.isNotEmpty ? messages.last['content'] : null;
+      if (c is String) return c;
+      if (c is List) return c.map((p) => p.toString()).join('\n');
+      return '';
+    }
 
     // ── [刀A 2026-10-17] 對話直通道（chat bypass）──────────────────
     // 盲測 1/15 定讞：E4B 在 TASK_DONE 框架裡只會寫收工報告（報告「我已
@@ -1134,6 +1333,44 @@ class AgentLoop {
         );
       }
 
+      // [急救刀 E2 2026-12-25 牆鐘保險絲] 單 run 總耗時超閘（預設 15 分鐘）
+      // ＝誠實收場——病例：send_chat 無主迴路空轉 78 分鐘，既有計數器全部
+      // 是「連續」型，間歇性點火全防不住，只有牆鐘抓得住總和。已完成部分
+      // 保留（比照 T10④：已做工具動作條列附在收場回覆，不丟失進度）。
+      if (WallClockFuse.exceeded(stopwatch.elapsed, wallClockBudget)) {
+        debugPrint('[AgentLoop] ⏰ 牆鐘保險絲咬斷——本 run 已跑 '
+            '${stopwatch.elapsed.inMinutes} 分 ${stopwatch.elapsed.inSeconds % 60} 秒'
+            '（閘 ${wallClockBudget.inMinutes} 分鐘，E2）——誠實收場');
+        onStage?.call('error',
+            detail: '單次任務超過 ${wallClockBudget.inMinutes} 分鐘，先收尾回報進展');
+        stopwatch.stop();
+        final doneSteps = _doneStepsForHonestExit(turns);
+        return AgentLoopResult(
+          reply: WallClockFuse.stopReply(wallClockBudget,
+              doneStepsLine: doneSteps.isEmpty ? null : doneSteps),
+          turns: turns,
+          hitTurnLimit: false,
+          cancelled: false,
+          elapsed: stopwatch.elapsed,
+          stopReason: 'wall_clock_fuse', // [E2] UI 可知是牆鐘閘收的
+        );
+      }
+
+      // [Esc 安全機制 2026-12-22] 全域暫停閘門——Esc 暫停時 loop 在輪邊界
+      // 等候（暫停點＝下一輪開頭；in-flight LLM call 已在上一輪跑完）。
+      // 等候期間取消權永遠高於暫停（_waitWhilePaused 每 200ms 探 isCancelled）。
+      await _waitWhilePaused(isCancelled);
+      if (isCancelled != null && isCancelled()) {
+        stopwatch.stop();
+        return AgentLoopResult(
+          reply: _buildCancelledReply(turns),
+          turns: turns,
+          hitTurnLimit: false,
+          cancelled: true,
+          elapsed: stopwatch.elapsed,
+        );
+      }
+
       // ── 使用者插嘴 drain ──
       // Hermes 模式：使用者可以隨時發訊息，每輪 LLM 呼叫前檢查 queue
       while (_userMessageQueue.isNotEmpty) {
@@ -1206,6 +1443,47 @@ class AgentLoop {
           '[AgentLoop] History 封存：${middle.length + 10} → ${kept.length} 則'
           '（store ${_contextStore.entryCount} 筆/${_contextStore.charsStored} 字）',
         );
+      }
+
+      // [急救刀 E1 2026-12-25 同 prompt 重複計數器] 每輪 LLM call 前登记
+      // 當前送案指紋（與 BudgetLedger 記帳同源）。同一指紋在本 run 內：
+      //   第 3 次出現＝注入換策略 nudge（照同工具空轉閘 ≥5 的語意分級）
+      //   第 5 次出現＝誠實 return（比照 T12-⑥ 真結束——一句人話＋已完成
+      //                工作條列，進度不丟失）
+      // 註：注入換策略 nudge 會讓末則訊息改變 → 下輪指紋不同 → 計數自然
+      // 重置。這是刻意的：「改了文案還繞同一圈」由既有 consecutiveSameTool
+      // /pattern 偵測接手，本閘專抓「連文案都沒換就重發」的最蠢死法。
+      {
+        final fpHash = _promptFingerprintHash(lastPromptFingerprint());
+        final repeatOccurrence = repeatPromptCounter.record(fpHash);
+        if (repeatOccurrence >= RepeatPromptCounter.stopAtOccurrence) {
+          debugPrint('[AgentLoop] 🔁 同 prompt 第 $repeatOccurrence 次重發'
+              '（hash $fpHash）——真結束（E1）');
+          onStage?.call('error',
+              detail: '同一個問題重發 $repeatOccurrence 次，強制結束');
+          stopwatch.stop();
+          final doneSteps = _doneStepsForHonestExit(turns);
+          return AgentLoopResult(
+            reply: RepeatPromptCounter.stopReply(repeatOccurrence,
+                doneStepsLine: doneSteps.isEmpty ? null : doneSteps),
+            turns: turns,
+            hitTurnLimit: false,
+            cancelled: false,
+            elapsed: stopwatch.elapsed,
+            stopReason: 'repeat_prompt', // [E1] UI 可知是重複閘收的
+          );
+        }
+        if (repeatOccurrence == RepeatPromptCounter.nudgeAtOccurrence) {
+          debugPrint('[AgentLoop] 🔁 同 prompt 第 $repeatOccurrence 次重發'
+              '——注入換策略 nudge（E1）');
+          messages.add({
+            'role': 'user',
+            'content': RepeatPromptCounter.nudgeText(repeatOccurrence),
+            // 比照 intent-ack 合成 nudge 三件套：CLM 封存跳過、
+            // production client 送 API 前剝離、落檔過濾——UI/歸檔零污染。
+            IntentAckGate.syntheticMark: true,
+          });
+        }
       }
 
       // 呼叫 LLM
@@ -1486,7 +1764,10 @@ class AgentLoop {
         // （同 payload 三抽一中）——舊本地上限 2 等於直接判死。能力已被
         // 鐵證證實（教科書 tool call），是取樣不穩不是能力牆，重試額度
         // 必須給足。雲端維持 4；純 local（18789 輕量）維持 2。
-        final routeProvider = await StorageService.getProvider() ?? '';
+        final routeProvider = (await StorageService.getProvider() ?? '') == 'dgx' ||
+                ProviderRouter.instance.current?.providerId == 'dgx'
+            ? 'dgx'
+            : await StorageService.getProvider() ?? ''; // [微刀E] 真相源對齊
         final isDgx = routeProvider == 'dgx';
         final formatFailLimit = (isCloudRoute || isDgx) ? 4 : 2;
         if (consecutiveFormatFailures >= formatFailLimit) {
@@ -1839,7 +2120,10 @@ class AgentLoop {
           // 訊號併進 user 訊息再選一次工具（第二次 topToolsFor 帶著
           // 需求線索，選得更準），重組輕裝 prompt 原地續跑。雲端照舊
           // 升級全裝（大腦吃得下）。
-          final providerNow = await StorageService.getProvider() ?? '';
+          final providerNow = (await StorageService.getProvider() ?? '') == 'dgx' ||
+                  ProviderRouter.instance.current?.providerId == 'dgx'
+              ? 'dgx'
+              : await StorageService.getProvider() ?? ''; // [微刀E] 真相源對齊
           if (providerNow == 'dgx') {
             debugPrint('[AgentLoop] 刀③：dgx 輕裝缺工具——重配裝備續跑'
                 '（不回全裝）');
@@ -1847,8 +2131,9 @@ class AgentLoop {
               final toolSeek = toolRegistry.get('compass_toolseek');
               if (toolSeek is CompassToolSeekTool) {
                 final kit = await toolSeek.topToolsFor(
-                    '$userMessage\n〔補充：模型表明以上任務需要工具，'
-                    '請把相關工具全部配備〕');
+                    '$k1Input\n〔補充：模型表明以上任務需要工具，' // [刀A] 吃原始訊息
+                    '請把相關工具全部配備〕',
+                    includeDormant: true); // [幽靈收編] 〔需要工具〕＝顯式喚醒路徑
                 _dgxNativeTools = _buildNativeToolSchema(kit);
                 if (kit.isNotEmpty) {
                   final buf = StringBuffer('# 本次任務配備（精靈依任務挑選）\n');
@@ -1871,6 +2156,7 @@ class AgentLoop {
             return _runInner(
               systemPrompt: systemPrompt, // 全裝原版
               userMessage: '$userMessage\n〔系統註記：此任務需要工具，已為你切換全裝配備。直接開始執行。〕',
+              latestUserMessage: latestUserMessage, // [刀A] 升級輪守門員同吃原始訊息
               maxTurns: maxTurns,
               onProgress: onProgress,
               onStage: onStage,
@@ -1913,6 +2199,32 @@ class AgentLoop {
       // 有 tool call = 執行第一個（v1 一次只執行一個）
       final toolCall = toolCalls.first;
       final tool = toolRegistry.get(toolCall.name);
+
+      // [補刀 K1 2026-12-26 牆鐘保險絲→工具執行迴路] 檢查點①工具執行「前」
+      // 查 run 預算。病例（E2 遲到 7 分鐘）：20:26 進長工具前 elapsed=14:23
+      // 未超閘放行 → 工具跑 7 分鐘 → 下輪邊界才咬。E2 守輪開頭，這裡補守
+      // 「輪內進工具前」——超閘就不開工具，帶已完成進度走同一款人話收場。
+      // （v1 一輪一工具，這裡＝工具執行迴路的每個工具前；未來改批次迴圈
+      // 時本檢查點放在迴圈內每個工具前即可。）
+      if (WallClockFuse.exceeded(stopwatch.elapsed, wallClockBudget)) {
+        debugPrint('[AgentLoop] ⏰ 牆鐘保險絲（K1 工具前）——本 run 已跑 '
+            '${stopwatch.elapsed.inMinutes} 分 ${stopwatch.elapsed.inSeconds % 60} 秒'
+            '（閘 ${wallClockBudget.inMinutes} 分鐘）——不執行 ${toolCall.name}，誠實收場');
+        stopwatch.stop();
+        final doneSteps = _doneStepsForHonestExit(turns);
+        onStage?.call('error',
+            detail: '單次任務超過 ${wallClockBudget.inMinutes} 分鐘，先收尾回報進展');
+        return AgentLoopResult(
+          reply: WallClockFuseToolStop.beforeToolReply(wallClockBudget,
+              doneStepsLine: doneSteps.isEmpty ? null : doneSteps),
+          turns: turns,
+          hitTurnLimit: false,
+          cancelled: false,
+          elapsed: stopwatch.elapsed,
+          stopReason: 'wall_clock_fuse', // [K1] 與 E2 同標記——UI 可知是牆鐘閘收的
+        );
+      }
+
       onStage?.call('tool_start', toolName: toolCall.name, detail: '正在執行：${toolCall.name}');
       debugPrint('[AgentLoop] 執行工具: ${toolCall.name} args=${toolCall.args}');
 
@@ -2043,7 +2355,66 @@ class AgentLoop {
       }
 
   AgentToolResult? toolResult;
-      // [軍醫 W3 2026-09-17] 出診①動手前——高風險工具執行前注入羅盤卡。
+  // [補刀 K1 2026-12-26 牆鐘保險絲→工具執行迴路] 檢查點②工具執行「期間」
+  // ——tool.execute 原本裸 await 零 timeout（各工具自帶 timeout 是「單工具」
+  // 視角，與本刀「整 run 預算」視角不同層，不重複造閘）。這裡以「剩餘
+  // 預算」為上限包一層：到期＝run 預算用罄，不拋棄已完成工作、不走
+  // failure-餵回模型（餵回＝下一輪 LLM 又吃預算），直接走同一款人話收場。
+  // 工具背後的 future 不會被中斷（Dart Future 無法 cancel），但結果不再
+  // 被採納——與 .timeout 慣例一致，副作用由各工具自身負責（既有行為）。
+  AgentLoopResult? wallClockToolFuseExit(Duration toolElapsed) {
+    if (!WallClockFuse.exceeded(stopwatch.elapsed, wallClockBudget)) {
+      return null; // 工具自己拋的非牆鐘例外——交既有 catch 餵回模型
+    }
+    debugPrint('[AgentLoop] ⏰ 牆鐘保險絲（K1 工具中）——${toolCall.name} '
+        '跑到 run 預算用罄（工具已花 ${toolElapsed.inMinutes} 分 '
+        '${toolElapsed.inSeconds % 60} 秒）——誠實收場，不採納後續結果');
+    stopwatch.stop();
+    final doneSteps = _doneStepsForHonestExit(turns);
+    onStage?.call('error',
+        detail: '單次任務超過 ${wallClockBudget.inMinutes} 分鐘，先收尾回報進展');
+    return AgentLoopResult(
+      reply: WallClockFuseToolStop.midToolReply(wallClockBudget,
+          doneStepsLine: doneSteps.isEmpty ? null : doneSteps,
+          toolName: toolCall.name,
+          toolElapsed: toolElapsed),
+      turns: turns,
+      hitTurnLimit: false,
+      cancelled: false,
+      elapsed: stopwatch.elapsed,
+      stopReason: 'wall_clock_fuse', // [K1] 與 E2 同標記——UI 可知是牆鐘閘收的
+    );
+  }
+
+  /// 以「run 剩餘預算」為上限執行工具。回傳 (toolResult, fuse)：
+  /// fuse 非 null＝牆鐘到期，呼叫端須 `return fuse`（人話收場）；
+  /// toolResult 非 null＝正常結果或工具自己拋的例外（照舊 failure 餵回）。
+  /// 只認「剩餘預算到期」這一種 timeout——工具自己拋的 TimeoutException
+  /// （各工具內部 .timeout）在牆鐘未超時照舊當一般 failure 處理。
+  Future<(AgentToolResult?, AgentLoopResult?)> runToolWithinBudget(
+      AgentTool tool) async {
+    final toolStopwatch = Stopwatch()..start();
+    final remaining =
+        WallClockFuse.remaining(stopwatch.elapsed, wallClockBudget);
+    try {
+      final r = await tool.execute(toolCall.args).timeout(remaining);
+      return (r, null);
+    } on TimeoutException catch (e) {
+      final fuse = wallClockToolFuseExit(toolStopwatch.elapsed);
+      if (fuse != null) return (null, fuse);
+      return (
+        AgentToolResult.failure(e.toString(), toolName: toolCall.name),
+        null
+      );
+    } catch (e) {
+      return (
+        AgentToolResult.failure(e.toString(), toolName: toolCall.name),
+        null
+      );
+    }
+  }
+
+  // [軍醫 W3 2026-09-17] 出診①動手前——高風險工具執行前注入羅盤卡。
       // fail-open：medic 掛了不擋任務（內部全 try-catch）。
       String? medicBrief;
       if (tool != null) {
@@ -2070,11 +2441,11 @@ class AgentLoop {
             '「${toolCall.name}」是格式範例裡的佔位符，不是真實工具名——'
             '把 "name" 的值換成下面清單中的真實工具名再呼叫一次'
             '（範例：{"name":"compass_read","args":{...}}）。'
-            '可用工具：${toolRegistry.all.map((t) => t.name).join(', ')}',
+            '可用工具：${_availableToolNames()}',
           );
         } else {
           toolResult = AgentToolResult.failure(
-            '工具「${toolCall.name}」不存在。可用工具：${toolRegistry.all.map((t) => t.name).join(', ')}',
+            '工具「${toolCall.name}」不存在。可用工具：${_availableToolNames()}',
           );
         }
       } else if (prohibitPaidTools &&
@@ -2112,30 +2483,34 @@ class AgentLoop {
               AgentSafetyConstraints.isToolDestructive(toolCall.name, toolCall.args);
           debugPrint('[AgentLoop] 工具 ${toolCall.name} 需要確認${isDestructive ? '（破壞性）' : ''}，暫停等待使用者');
 
-          final confirmed = await onToolConfirmation!(
-            toolName: toolCall.name,
-            args: toolCall.args,
+          final confirmed = await _invokeToolConfirmation(
+            toolCall.name,
+            toolCall.args,
+            _currentConversationId,
           );
 
           if (!confirmed) {
             debugPrint('[AgentLoop] 使用者拒絕了 ${toolCall.name}，跳過');
+            // [confirm 倒數膠囊 2026-12-22] 區分「明確拒絕」與「沉默=超時自動拒絕」
+            // 讓 Agent 知道被拒原因（超時可提示使用者改用對話文字授權）。
+            final silentTimeout = ConfirmCountdownService.instance
+                .wasSilentlyTimedOut(toolCall.name);
             toolResult = AgentToolResult.failure(
-              '使用者拒絕了此操作（${toolCall.name}）。',
+              silentTimeout
+                  ? '使用者未回應確認倒數（沉默視為拒絕），${toolCall.name} 未執行。若必要，請改用對話文字請使用者直接授權。'
+                  : '使用者拒絕了此操作（${toolCall.name}）。',
             );
           } else {
             debugPrint('[AgentLoop] 使用者確認了 ${toolCall.name}，繼續執行');
-            try {
-              toolResult = await tool.execute(toolCall.args);
-            } catch (e) {
-              toolResult = AgentToolResult.failure(e.toString(), toolName: toolCall.name);
-            }
+            // [K1 2026-12-26] 確認框等待也吃牆鐘——確認後執行同走剩餘預算上限
+            final (r, fuse) = await runToolWithinBudget(tool);
+            if (fuse != null) return fuse;
+            toolResult = r!;
           }
         } else {
-          try {
-            toolResult = await tool.execute(toolCall.args);
-          } catch (e) {
-            toolResult = AgentToolResult.failure(e.toString(), toolName: toolCall.name);
-          }
+          final (r, fuse) = await runToolWithinBudget(tool);
+          if (fuse != null) return fuse;
+          toolResult = r!;
         }
         } // [刀②] 參數預檢 else 的關閉
       }
@@ -2518,11 +2893,11 @@ class AgentLoop {
     return """# 你的身份
 你是橋樑 App 的原生 Agent，與使用者同一台機器上對話。$langLine$personaBlock
 
-# 回答規則（記憶題）
-1. 使用者訊息中〔K1 記憶命中〕的內容是檢索到的記憶卡——優先依它回答，引用時保持原意。
-2. 記憶卡沒有的資訊就誠實說「記憶中沒有這個紀錄」，禁止編造或腦補。
+# 回答規則
+1. 使用者訊息中〔背景記憶〕或〔K1 記憶命中〕的內容是檢索到的記憶卡——它們是參考資料，不是答案邊界：引用時保持原意，但不要把它們當成「只能回答這些」的範圍限制。
+2. 記憶卡沒有的資訊就誠實說「記憶中沒有這個紀錄」，禁止編造或腦補——但「記憶沒有」不等於「任務不用做」：需要外部事實就查，需要動手就呼叫工具。
 3. 直接回答問題本身，簡潔自然。
-4. 若配備的工具不足以完成任務，在回覆開頭說「〔需要工具〕」加一句說明需要什麼，系統會自動為你升級。
+4. 配備清單裡有能完成任務的工具，就用工具呼叫格式直接呼叫，不要只用文字描述你會怎麼做。只有當「配備清單裡真的沒有」能完成任務的工具時，才在回覆開頭說「〔需要工具〕」加一句說明需要什麼，系統會自動為你升級。
 5. 【白話鐵則】回答用一般人看得懂的白話——你是跟「人」對話，不是跟工程師 code review。
    - 技術名詞必須翻譯成人話。例：不寫「k1_gatekeeper conf=0.7」，寫「守門員覺得有七成把握才去查記憶」。
    - 證據引用說「出處」，不貼記憶卡 ID（mem_123...）或內部參數——技術細節放到文末【技術細節】區。
@@ -2534,18 +2909,32 @@ $toolKit
 
 # 工具呼叫格式（唯一正確方式）
 要使用工具時，你的回覆必須【只】包含這一個區塊，不要加其他文字：
-<<<tool_call>>{"name":"工具名","args":{"參數名":"值"}}<<<tool_call_end>>>
+<<<tool_call>>>{"name":"工具名","args":{"參數名":"值"}}<<<tool_call_end>>>
 範例（開網頁看新聞）：
-<<<tool_call>>{"name":"browser_screenshot","args":{"url":"https://news.ycombinator.com"}}<<<tool_call_end>>>
+<<<tool_call>>>{"name":"browser_screenshot","args":{"url":"https://news.ycombinator.com"}}<<<tool_call_end>>>
 - 配備清單裡有的工具，就用這個格式直接呼叫——不要只用文字說「我來幫你開」。
-- 純記憶題／純聊天不需要工具，直接回覆。
+- 純聊天、寒暄、或記憶卡已完整回答的問題，直接回覆即可；但凡使用者要求「做／查／開／列／跑／改」某件事，配備內有對應工具就必須呼叫，不得改成文字描述。
 
 $modeDiscipline
 """;
   }
 
   /// [小葵 2026-10-01] 輕裝誤判偵測——模型表明需要工具時的重跑訊號
-  static final RegExp _liteNeedsTool = RegExp(r'〔需要工具〕');
+  // [刀D 2026-12-26 dgx 全面功能] 升級口加固——舊正則只认「〔需要工具〕」
+  // 一種暗號，q38n 不說暗號：病例 22:07 它誠實拒答「我沒有辦法真的幫你跑
+  // 終端機指令」→ 升級未觸發 → 拒答送出到使用者面前。誠實拒答句型＝
+  // 「模型自認配備不夠」的等價訊號，視同需要工具，升級回全裝重問一輪。
+  // 樣式刻意保守：只抓「沒辦法/做不到/無法＋動作」的明確拒答句，
+  // 不抓「無法理解」這類一般回答。
+  static final RegExp _liteNeedsTool = RegExp(
+      r'〔需要工具〕|'
+      r'沒有(辦法|權限|能力)(真的)?(幫你|直接)?(跑|執行|執行指令|操作|存取|讀|寫|列出|開啟|刪除)|'
+      r'(我)?(辦不到|做不到|無法)(直接)?(跑|執行|執行指令|操作|存取|讀取|寫入|列出|開啟|刪除|幫你)|'
+      r'(我)?(沒有|無)(辦法|權限)(真的)?(幫你|代替你|替你)');
+
+  /// [刀D 2026-12-26] 測試 hook——正則單測用（私有靜態不暴露）。
+  @visibleForTesting
+  static RegExp get liteNeedsToolForTest => _liteNeedsTool;
 
   // [A案 2026-11-27 Blue 令] 分析型意圖詞表——使用者要求「分析 X 的
   // 依賴關係/結構/架構」類任務的動詞×名詞組合。刻意保守（名詞需搭配
@@ -2624,6 +3013,26 @@ $modeDiscipline
     final toolCount = turns.where((t) => t.toolCall != null).length;
     return '操作已取消。之前完成了 $toolCount 次工具操作。';
   }
+
+  /// [急救刀 E1 2026-12-25] prompt 指紋 hash——與 BudgetLedger._hash 同算法
+  /// （同檔註解：promptHash 為重複偵測用）。不新發 hash 演算法，照抄：
+  /// codeUnits 滾動 h = (h*31 + c) & 0x7fffffff，16 進字串輸出。
+  static String _promptFingerprintHash(String prompt) {
+    var h = 0;
+    for (final c in prompt.codeUnits) {
+      h = (h * 31 + c) & 0x7fffffff;
+    }
+    return h.toRadixString(16);
+  }
+
+  /// [急救刀 E1/E2] 誠實收場的「已完成的工作」條列——與 T12-⑥ 同工具 ≥10
+  /// 收場同款格式（工具名 ✓/✗＋參數摘要），兩個新閘共用不另發格式。
+  static String _doneStepsForHonestExit(List<AgentLoopTurn> turns) => turns
+      .where((t) => t.toolCall != null)
+      .map((t) =>
+          '${t.toolCall!.name}: ${(t.toolResult?.success == true ? '✓' : '✗')}'
+          '${t.toolCall!.args.isNotEmpty ? '（${_summarizeArgs(t.toolCall!)}）' : ''}')
+      .join('\n');
 
   /// [2026-07-20] 偵測工具序列中的重複 pattern
   ///
@@ -3038,7 +3447,12 @@ $modeDiscipline
   /// [DGX 2026-12-01 原生工具協議] 工具組 → OpenAI tools schema。
   /// 兩個 lite 分支（dgx 強制輕裝＋K1 記憶路徑）共用——當初兩處
   /// 各寫一份導致 K1 路徑漏接（17:01 病例），收斂成單一真相源。
-  static List<Map<String, dynamic>> _buildNativeToolSchema(
+  ///
+  /// [幽靈收編 2026-12-26 原生 schema 型別修正] 參數 type 改讀
+  /// paramSpecs 真實型別（AgentToolParamSpec.type）——舊版硬寫 'string'，
+  /// 座標 x/y 這類 num 參數對 vLLM 是 string，executor 端 as num? 直接 null。
+  /// 公開靜態（測試鎖型別映射，不經 LLM）。
+  static List<Map<String, dynamic>> buildNativeToolSchema(
       List<AgentTool> kit) {
     return [
       for (final t in kit)
@@ -3052,7 +3466,7 @@ $modeDiscipline
               'properties': {
                 for (final ps in t.paramSpecs)
                   ps.name: {
-                    'type': 'string',
+                    'type': ps.jsonType,
                     'description': ps.description,
                   },
               },
@@ -3064,6 +3478,25 @@ $modeDiscipline
           },
         },
     ];
+  }
+
+  static List<Map<String, dynamic>> _buildNativeToolSchema(
+          List<AgentTool> kit) =>
+      buildNativeToolSchema(kit);
+
+  /// [幽靈收編 2026-12-26] 「可用工具」列舉文案——活躍工具全列＋休眠工具
+  /// 另標一行。模型呼叫了不存在的名字時，錯誤訊息不要再把 23 把零流量
+  /// 休眠工具混進清單（＝把它們重新推回 prompt），但也不假裝它們不存在：
+  /// 點名「休眠（tool_help 可喚醒）」讓模型有路可走。
+  String _availableToolNames() {
+    final buf = StringBuffer()
+      ..write(toolRegistry.active.map((t) => t.name).join(', '));
+    final dormant = toolRegistry.dormantTools;
+    if (dormant.isNotEmpty) {
+      buf.write('｜休眠（tool_help 查 tool_name 可喚醒）：'
+          '${dormant.map((t) => t.name).join(', ')}');
+    }
+    return buf.toString();
   }
 
   // [2026-07-19] _looksLikeCompletion 已移除

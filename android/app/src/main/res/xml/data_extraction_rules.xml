@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  [Security 2026-10-31] Android 資料抽取規則（API 31+，android:dataExtractionRules 新制）
+  雲端備份與裝置移轉雙軌，都排除 sharedpref 域（同 backup_rules.xml 理由：明文 fallback_ token）。
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="." />
+    </device-transfer>
+</data-extraction-rules>

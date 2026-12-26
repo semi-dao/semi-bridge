@@ -71,6 +71,42 @@ class ConversationActivityStore extends ChangeNotifier {
   String? stageDetailOf(String conversationId) =>
       _activities[conversationId]?.stageDetail;
 
+  // ── [夥伴七狀態詞表 2026-12-22] listening 心跳軌 ──────────────────
+  // 語音全雙工是 per-panel 實例（VoiceEngine/VoiceLiveController 無全域單例），
+  // 由持有語音活的 UI 打拍子（voiceListeningBeat，panel 的 VoiceEngine
+  // 狀態回調驅動）。拍子有時效（_listeningBeatTtl）：語音活結束/panel
+  // 銷毀後自動失效，不會留幽靈燈。這是 listening 態的真實事件源——
+  // 無心跳＝不宣稱聆聽（誠實鐵則）。
+  final Map<String, DateTime> _listeningBeats = {};
+
+  static const Duration _listeningBeatTtl = Duration(seconds: 3);
+
+  /// 語音全雙工進行中打拍子（panel 的 VoiceEngine 狀態回調呼叫）。
+  /// loop 在跑的對話不宣稱 listening（thinking/working 優先，見 isVoiceListening）。
+  void voiceListeningBeat(String conversationId) {
+    _listeningBeats[conversationId] = DateTime.now();
+    notifyListeners();
+  }
+
+  /// 明確結束聆聽態（語音活狀態變遷離開 listening 時呼叫；沒呼叫也會靠 TTL 失效）。
+  void voiceListeningEnd(String conversationId) {
+    if (_listeningBeats.remove(conversationId) != null) notifyListeners();
+  }
+
+  /// [測試接縫] 餵指定時間戳的心跳（測 TTL 過期邏輯，免真等 3 秒）。
+  @visibleForTesting
+  void seedListeningBeatForTest(String conversationId, DateTime at) {
+    _listeningBeats[conversationId] = at;
+  }
+
+  /// 某對話是否處於 listening（心跳未過期；loop 在跑時 thinking/working 優先）。
+  bool isVoiceListening(String conversationId) {
+    final beat = _listeningBeats[conversationId];
+    if (beat == null) return false;
+    if (DateTime.now().difference(beat) > _listeningBeatTtl) return false;
+    return !_activities.containsKey(conversationId);
+  }
+
   /// 近況日誌唯讀視圖（切回對話時 panel 用它接續顯示）。
   List<String> logsOf(String conversationId) =>
       List.unmodifiable(_activities[conversationId]?.logs ?? const []);
@@ -125,12 +161,22 @@ class ConversationActivityStore extends ChangeNotifier {
       return;
     }
     _runningStops.remove(conversationId);
+    _listeningBeats.remove(conversationId); // 七狀態詞表：銷帳一併清心跳
     _activities.remove(conversationId);
     notifyListeners();
   }
 
+  /// 在冊條目快照（純讀、零 notify、零 side-effect）——[急救刀 E4 2026-12-25]
+  /// GET /loop_vitals 診斷面用：快照不碰任何狀態。
+  /// stage 現值＋owner 有無（start 必帶 owner；setStage 補 start 者 owner=null）。
+  Map<String, ({String? stage, bool hasOwner})> snapshotEntries() => {
+        for (final e in _activities.entries)
+          e.key: (stage: e.value.stage, hasOwner: e.value.owner != null),
+      };
+
   @visibleForTesting
   void clearAllForTest() {
     _activities.clear();
+    _listeningBeats.clear();
   }
 }

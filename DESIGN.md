@@ -573,7 +573,7 @@ class BrainGraph extends StatelessWidget {
   - ZIP 結構：`manifest.json` + `fonts/*` + `preview.png`
   - 驗證 33 個 token 完整性 + 字型檔案存在性
   - WCAG AA 對比度檢查（textPrimary/canvas ≥ 4.5:1）
-  - 存到 `~/Library/Application Support/farm.semiwasabi.bridgeApp/themes/{packId}/`
+  - 存到 `~/Library/Application Support/<APP_SUPPORT_DIR>/themes/{packId}/`
 - **`ThemePack` 資料模型**（`lib/models/theme_pack.dart`）
 - **`ThemeProvider` ChangeNotifier**（`lib/state/theme_provider.dart`）
 - **4 個端到端測試**（`test/theme_pack_service_test.dart`）全通過

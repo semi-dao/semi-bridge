@@ -17,6 +17,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart'; // [T12-②] debugPrint（血型守門 log）
+
 import '../brain_container/embedding/embedding_service.dart';
 import 'decision_head.dart';
 import 'k1_gatekeeper.dart';
@@ -32,17 +34,33 @@ class K1Bootstrapper {
   /// 權重檔路徑（brain_state/，與 DecisionStore 約定一致）
   static String get storePath {
     final dir = Platform.environment['BRIDGE_BRAIN_STATE'] ??
-        '${Platform.environment['HOME']}/Library/Application Support/farm.semiwasabi.bridgeApp/brain_state';
+        '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/brain_state';
     return '$dir/k1_head.json';
   }
 
   /// 啟動還原：brain_state/k1_head.json → K1Gatekeeper.loadHead
   /// 回傳 null = 無檔或解析失敗（呼叫端照常啟動，K1 走規則層+escalate）
+  ///
+  /// [T12-② 2026-10-17] 血型守門：頭的 embed_model_version 必須與
+  /// runtime 嵌入模型同血型才掛載。不符/未知（舊檔）→ 拒掛＋log。
+  /// 拒掛不是降級失敗——是「寧 escalate 不跨血型錯猜」的保守側。
   DecisionHead? restoreFromStore() {
     try {
       final store = DecisionStore(storePath);
       final head = store.load();
       if (head != null) {
+        final runtimeVer = EmbeddingService.instance.activeModelVersion;
+        final headVer = head.embedModelVersion;
+        if (headVer == null) {
+          debugPrint('[K1] 🩸頭檔無血型標記（舊格式，trained ${head.sampleCount} 題）'
+              '——保守拒掛，走規則層。重訓（POST /k1/train）可烙印血型');
+          return null;
+        }
+        if (headVer != runtimeVer) {
+          debugPrint('[K1] 🩸血型不符——頭（$headVer）vs runtime（$runtimeVer）'
+              '——拒掛。重訓即對齊');
+          return null;
+        }
         K1Gatekeeper.instance.loadHead(head);
       }
       return head;
@@ -148,6 +166,7 @@ class K1Bootstrapper {
       epochs: 300,
       holdoutAcc: cv4, // LOO-CV 當 holdout 指標
       labelSet: K1Labels.binaryAll,
+      embedModelVersion: embedder.activeModelVersion, // [T12-②] 血型烙印
     );
     final store = DecisionStore(storePath);
     final old = store.load();

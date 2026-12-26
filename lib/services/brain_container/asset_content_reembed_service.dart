@@ -128,9 +128,22 @@ class AssetContentReembedService {
             await Future<void>.delayed(const Duration(milliseconds: 500));
           }
           db.execute(
-            "UPDATE asset_index SET embedding = ?, embed_source = 'content' "
-            "WHERE id = ?",
-            [_vecToBlob(results[i].vector), rows[i]['id']],
+            // [小葵 2026-10-30 刀4-M3] identity 守門——identity_reembed 與本
+            // 服務並發時，某列可能已被升 identity（終態）。無守門則批次
+            // UPDATE 撞 trg_identity_guard 1811 ABORT → 整批回滾白跑
+            //（獵人報告 M3）。加條件後該列冪等跳過，批次不受牽連。
+            // [小葵 2026-12-11 blade7 狀態機修復] 嵌入成功 → 一併轉
+            // indexed（同 asset_file_backfill 的定讞根因：只寫向量不轉態
+            // →「有向量卡 pending」隱形病）。pending/error 列升 indexed，
+            // indexed 列照舊（無副作用）。
+            "UPDATE asset_index SET embedding = ?, embed_source = 'content', "
+            "index_status = 'indexed', indexed_at = ? "
+            "WHERE id = ? AND COALESCE(embed_source, '') != 'identity'",
+            [
+              _vecToBlob(results[i].vector),
+              DateTime.now().millisecondsSinceEpoch,
+              rows[i]['id'],
+            ],
           );
         }
         db.execute('COMMIT');

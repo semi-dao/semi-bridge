@@ -1,6 +1,6 @@
 # 開源範圍建議表（2026-09-21 掃描 → 9/25 住棚節首日公開；**2026-09-24 Blue 拍板更新＋clean tree 執行完畢**）
 
-> **執行結果（2026-09-24）**：clean tree 建立於 `~/Developer/covision-bridge`，單一 initial commit `176aeb5`，1197 檔。四域終驗全零（密鑰/家庭成員名/開發機路徑/人格檔/DB 向量資料/真實立繪/私人對話衍生資料）。flutter analyze 0 error、測試全綠、build ✓。家人剝除實際範圍=lib 7 處+test 5 處+docs 3 處（掃全 repo）；benchmark 人名虛構化（小夏→小夏/小菲→小菲/阿川→阿川）；LiteRtLm dylib 缺席時 benchmark skip 守門。
+> **執行結果（2026-09-24）**：clean tree 建立於 `~/Developer/covision-bridge`，單一 initial commit `176aeb5`，1197 檔。四域終驗全零（密鑰/家庭成員名/開發機路徑/人格檔/DB 向量資料/真實立繪/私人對話衍生資料）。flutter analyze 0 error、測試全綠、build ✓。樂樂剝除實際範圍=lib 7 處+test 5 處+docs 3 處（掃全 repo）；benchmark 人名虛構化（Chanel→小夏/Fifi→小菲/Peter→阿川）；LiteRtLm dylib 缺席時 benchmark skip 守門。
 
 > 原則：public repo 全新起點（單一 initial commit），內部 1,632 commits 歷史留本地私有。
 > 圖示：✅ 保留　🟡 改寫後保留　❌ 移除（留本地）
@@ -17,7 +17,7 @@
 | `docs/FIVE_MODES_SESSION_LOG.md` | **[2026-09-24 補列]** 開發對話全記錄（Blue 欽定存檔，留本地） |
 | `docs/HANDOFF_2026-08-08.md` | **[2026-09-24 補列]** 交接文件 |
 | `.hermes/CHECKPOINT.md`、`.hermes/checkpoint-2026-07-17.md` | Hermes session checkpoint＝私人對話紀錄 |
-| `docs/benchmarks/vision-blind-*.json`（6 檔） | 內含農場照片完整路徑（Blue陽台/阿川陽台、辣椒/鹿角蕨）＝個資 |
+| `docs/benchmarks/vision-blind-*.json`（6 檔） | 內含農場照片完整路徑（Blue陽台/Peter陽台、辣椒/鹿角蕨）＝個資 |
 | `11880`、`12672`（root 兩個 PNG） | 無名截圖檔（截圖內容未驗證） |
 | `CONTEXT.md` | 開發期共享語言文件，含內部人格細節（小橋） |
 | `NODE_EXECUTION_DEEP_ANALYSIS_20260815.md`、`SOGO_LIGHT_THEME.md`、`design_improvement_plan.md` | 內部分析筆記 |
@@ -32,11 +32,11 @@
 | 項目 | 改法 |
 |---|---|
 | 24 處 hardcode `<HOME>`（17 檔） | 環境變數/設定檔化（roadmap 已列） |
-| 「家人」7 處 code comment（album_screen/bridge_desktop_screen×2/chat_controller/time_sense_service/agent_loop_prompt_builder×2） | **[2026-09-24 Blue 拍板：開源版移除，本地保留]** clean tree 時剝除人名，概念出處可保留（如「家庭田野提案 L4」） |
+| 「樂樂」7 處 code comment（album_screen/bridge_desktop_screen×2/chat_controller/time_sense_service/agent_loop_prompt_builder×2） | **[2026-09-24 Blue 拍板：開源版移除，本地保留]** clean tree 時剝除人名，概念出處可保留（如「家庭田野提案 L4」） |
 | `assets/skills/*.md`（11 檔） | 內部 skill 檔，內容多為通用 workflow——抽驗無密鑰，保留（樣本：handoff.md、grill-me.md） |
 | `docs/` 大部分 .md | 保留（宣言、設計規範、Phase 文件）——純設計/架構文件 |
 | `tools/switch-to-glm-coding-plan.sh` | 保留（placeholder key 無慮） |
-| `android/.../MainActivity.kt`（path: farm.semiwasabi） | 保留——bundle id 是歷史命名，非個資（見說明） |
+| `android/.../MainActivity.kt`（path: <BUNDLE_ID>） | 保留——bundle id 是歷史命名，非個資（見說明） |
 
 ## C. 正常保留（✅）
 
@@ -62,8 +62,8 @@
 2. ~~BridgeCJK.ttf~~ → **✅ 已解決（2026-09-23）**：字型已換 Noto Sans TC（OFL），商用字型已退休。
 3. ~~LICENSE 選擇~~ → **✅ 已拍板（2026-09-24）：Apache-2.0** |
 
-## 附註：bundle id「farm.semiwasabi」
+## 附註：bundle id「<BUNDLE_ID>」
 
-Android bundle path `farm.semiwasabi.bridge_app` 是開發歷史命名（農場起源）。公開無個資風險（semiwasabi 是公開 GitHub 帳號名）。但若你想開源版換個乾淨的 namespace（如 `org.semidao.covision`），9/25 前改 bundle id 有 signing 風險，建議開源後再議。
+Android bundle path `<BUNDLE_ID>.bridge_app` 是開發歷史命名（農場起源）。公開無個資風險（semiwasabi 是公開 GitHub 帳號名）。但若你想開源版換個乾淨的 namespace（如 `org.semidao.covision`），9/25 前改 bundle id 有 signing 風險，建議開源後再議。
 
 > 本表為 9/21 掃描快照。開源前重跑掃描指令 = 最新體檢。

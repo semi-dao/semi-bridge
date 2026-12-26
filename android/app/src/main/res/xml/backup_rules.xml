@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  [Security 2026-10-31] Android 備份排除規則（API ≤ 30，android:fullBackupContent 舊制）
+  排除整個 sharedpref 域：
+  - FlutterSharedPreferences.xml 含明文 fallback_ token（storage_service.dart「收斂任務 3」雙寫）
+  - FlutterSecureStorage.xml 含 Keystore 加密 blob（金鑰不隨備份走，blob 無用，但一併排除更乾淨）
+  權衡：一併排除良性設定值（provider 名等）——設定值極小、可重建，安全性優先（Blue 傾向保險）。
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="." />
+</full-backup-content>

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>farm.semiwasabi.bridgeApp.eg2</string>
+    <string><APP_SUPPORT_DIR>.eg2</string>
     <key>ProgramArguments</key>
     <array>
         <string><HOME>/Library/Application Support/Bridge/LocalRuntime/runtime/bin/llama-server</string>

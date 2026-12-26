@@ -78,3 +78,18 @@ training/**/*.safetensors
 # [V0.5 收官 2026-10-17] 訓練資產與 agent skills——不進開源 repo
 /training/
 /skills/
+
+# [T12-⑨ 2026-10-17 開源衛生] 五域出 index（Fable V3：隱私四域≠index 乾淨）
+# 221 檔 training（含 blue_review_14.pdf、111 張審查卡）＋27,377 檔 venv
+# ＋compass_store.db＋.wrangler 帳號快取＋tmp_recon 探針＋.hermes 計畫
+python/.venv/
+*.db
+*.db-shm
+*.db-wal
+.wrangler/
+tmp_recon/
+.hermes/
+brain_state/
+spikes/003-ift-introspection/results/ift_lora/
+!test/fixtures/**/*.log
+default.profraw

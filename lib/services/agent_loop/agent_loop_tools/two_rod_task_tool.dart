@@ -46,8 +46,7 @@ import '../../sovereignty/data_path_interceptor.dart';
 import 'delegate_subagent_tool.dart' as delegate_subagent_tool;
 
 /// 專案根目錄（與 read_source_file_tool / run_terminal_tool 同款邊界）
-final String _kProjectRoot = Platform.environment['BRIDGE_APP_HOME'] ??
-    '${Platform.environment['HOME'] ?? ''}/Developer/bridge_app';
+const String _kProjectRoot = _repoRoot;
 
 /// [資料主權 P0-b 2026-09-14] 兩棒流量過 DataPathGate（text/delegate）——
 /// 複用 delegate_subagent_tool 的主權 Dio 組裝（同款攔截器＋timeout）。

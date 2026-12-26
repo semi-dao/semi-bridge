@@ -24,6 +24,7 @@ import 'dart:io';
 
 import 'package:bridge_app/services/bridge_mcp_server.dart';
 import 'package:bridge_app/services/canvas_store.dart'; // [夜戰修復①] debugSetStorageDirectory 注入持久層
+import 'package:bridge_app/services/conversation_activity_store.dart'; // [急救刀 E4 2026-12-25] loop_vitals 登記表
 import 'package:bridge_app/services/conversation_store.dart'; // [夜戰修復②] 對話流持久層注入
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shelf/shelf.dart';
@@ -155,7 +156,7 @@ void main() {
     // [開光 P3 2026-09-26] 32 → 34：app_permissions（權限即地圖）+ window_control（視窗管理）
     // [S1+S2 合併 2026-10-12] 48（app_look/app_tap 雙 schema 重複註冊）→ 43：
     // app_look 與 app_tap 各自雙 schema 合併為一份，重複註冊終結。
-    test('POST /mcp tools/list → 49 tools + 每個有 inputSchema (JSON Schema 2020-12)', () async {
+    test('POST /mcp tools/list → 50 tools + 每個有 inputSchema (JSON Schema 2020-12)', () async {
       final res = await _httpPost(
         'http://127.0.0.1:$actualPort/mcp',
         body: {
@@ -185,7 +186,7 @@ void main() {
       // [開光 P1 2026-09-26] 28 → 30：app_look + window_map
       // [開光 P3 2026-09-26] 32 → 34：app_permissions + window_control
       // [S1+S2 合併 2026-10-12] 48 → 43：app_look/app_tap 雙 schema 合併
-      expect(tools.length, 49); // [A線 1022] app_type 收編 48→49
+      expect(tools.length, 51); // [A線 1022] 48→49→50；[夜戰修復③ 2026-11-26] canvas_screenshot 別名 50→51
 
       // 每個 tool 都必須有 inputSchema（JSON Schema 2020-12 結構）
       for (final t in tools) {
@@ -312,8 +313,10 @@ void main() {
         'app_permissions', 'window_control',
         'create_canvas', // [T8①] 收編
         'app_type', // [A線 2026-10-22] 文字注入收編
+        'diagnostic_report', // [小葵 2026-10-31 黑盒子] 刀二
+        'canvas_screenshot', // [夜戰修復③ 2026-11-26] screenshot 官方別名
       ]));
-      expect(names.length, 49); // [A線 1022] app_type 收編（48→49）——長度鎖每次收編更新
+      expect(names.length, 51); // [夜戰修復③ 2026-11-26] canvas_screenshot 別名（50→51）
     });
 
     test('開光：app_view（無 UI 測試環境）→ available:false 不炸', () async {
@@ -1072,6 +1075,257 @@ void main() {
       final bodyIdle = jsonDecode(resIdle.body) as Map<String, dynamic>;
       expect(bodyIdle['success'], true);
       expect(bodyIdle['stopped'], false);
+      // [急救刀 E4 2026-12-25] stopped:false 自動附診斷 note——把盲訊變診斷訊。
+      // 測試環境無記帳無登記迴路 → 應為「皆閒置」分支（或資料源全掛時不附欄）。
+      final note = bodyIdle['note'];
+      if (note != null) {
+        expect(note, isA<String>());
+        expect(note, contains('閒置'));
+      }
+      server.onStopAgent = null;
+    });
+
+    // ── [急救刀 E4 2026-12-25] 斷頭台診斷面 GET /loop_vitals ──
+    // 病例：/abort_turn 回 {success:true, stopped:false} 時指揮官無法分辨
+    // 「真閒置」vs「有迴路在跑但不可控」。鎖三態：200 全欄、503 全滅、
+    // /abort_turn stopped:false 帶 note。
+    test('GET /loop_vitals → 200 + 四欄齊（單例資料源在，fail-open 不炸）', () async {
+      final res = await _httpGet('http://127.0.0.1:$actualPort/loop_vitals');
+      expect(res.statusCode, 200);
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      expect(body['success'], true);
+      expect(body['activeChains'], isA<Map<String, dynamic>>());
+      expect(body['registeredLoops'], isA<List<dynamic>>());
+      // recentCallsPerMin/ledgerLastAt 允許 null（fail-open 欄位），但鍵必須在場。
+      expect(body.containsKey('recentCallsPerMin'), true);
+      expect(body.containsKey('ledgerLastAt'), true);
+    });
+
+    test('GET /loop_vitals → 登記表非空如實回報（ConversationActivityStore 在冊）', () async {
+      final store = ConversationActivityStore.instance;
+      store.clearAllForTest();
+      final owner = Object();
+      store.start('e4-ghost-loop', owner);
+      store.setStage('e4-ghost-loop', 'thinking');
+      final res = await _httpGet('http://127.0.0.1:$actualPort/loop_vitals');
+      expect(res.statusCode, 200);
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final loops = body['registeredLoops'] as List;
+      expect(loops.any((l) =>
+          l['conversationId'] == 'e4-ghost-loop' &&
+          l['stage'] == 'thinking' &&
+          l['hasOwner'] == true), true);
+      expect((body['activeChains'] as Map)['activityStoreRegistered'],
+          greaterThanOrEqualTo(1));
+      store.clearAllForTest();
+    });
+
+    test('POST /abort_turn → stopped:false 時 registeredLoops 非空 → note 指認幽靈迴路', () async {
+      final store = ConversationActivityStore.instance;
+      store.clearAllForTest();
+      store.start('e4-ghost-2', Object()); // 幽靈迴路：在冊但不在三個受控 controller 冊上
+      server.onStopAgent = () => false; // 三 controller 輪詢打空
+      final res = await _httpPost(
+        'http://127.0.0.1:$actualPort/abort_turn',
+        body: <String, dynamic>{},
+      );
+      expect(res.statusCode, 200);
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      expect(body['stopped'], false);
+      final note = body['note'] as String?;
+      // 幽靈分支（在冊 N 條）或記帳分支（近 60 秒有 call）都算如實指認。
+      expect(note, isNotNull);
+      expect(note!.contains('在冊') || note.contains('記帳'), isTrue);
+      store.clearAllForTest();
+      server.onStopAgent = null;
+    });
+
+    // ── [急救刀 E5 2026-12-25] 幽靈清場：/abort_turn × abortAllExternalRuns ──
+    // 病例：/abort_turn stopped:false 只能看不能殺——E3 已讓外部迴路有可停的
+    // run 註冊表，本刀補 MCP 側扳機（經 onAbortExternalRuns callback）。
+    // 鎖三態：未接線跳過（欄位缺席不紅）、接線命中>0（欄位＋清場文案）、
+    // 接線打空 0（欄位在、走原 idle note）。
+    test('POST /abort_turn → onAbortExternalRuns 未接線：跳過，abortedExternalRuns 欄位缺席', () async {
+      server.onAbortExternalRuns = null; // 明示未接線（fail-open，行為同 E4）
+      server.onStopAgent = () => false;
+      final res = await _httpPost(
+        'http://127.0.0.1:$actualPort/abort_turn',
+        body: <String, dynamic>{},
+      );
+      expect(res.statusCode, 200);
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      expect(body['success'], true);
+      expect(body['stopped'], false);
+      expect(body.containsKey('abortedExternalRuns'), false);
+      server.onStopAgent = null;
+    });
+
+    test('POST /abort_turn → 假 callback 命中 N 條：abortedExternalRuns 欄位＋清場文案', () async {
+      var calls = 0;
+      server.onAbortExternalRuns = () {
+        calls++;
+        return 3; // 假裝打停 3 條未納管外部迴路
+      };
+      server.onStopAgent = () => false; // 三 controller 輪詢打空 → 幽靈清場路
+      final res = await _httpPost(
+        'http://127.0.0.1:$actualPort/abort_turn',
+        body: <String, dynamic>{},
+      );
+      expect(res.statusCode, 200);
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      expect(calls, 1, reason: 'callback 應恰被打一次');
+      expect(body['stopped'], false);
+      expect(body['abortedExternalRuns'], 3);
+      expect(body['note'], contains('已對 3 條未納管外部迴路補發中止'));
+      server.onAbortExternalRuns = null;
+      server.onStopAgent = null;
+    });
+
+    test('POST /abort_turn → 幽靈清場回 0：欄位如實回報 0＋回落原 idle note', () async {
+      server.onAbortExternalRuns = () => 0; // 註冊表也空——真閒置
+      server.onStopAgent = () => false;
+      final res = await _httpPost(
+        'http://127.0.0.1:$actualPort/abort_turn',
+        body: <String, dynamic>{},
+      );
+      expect(res.statusCode, 200);
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      expect(body['abortedExternalRuns'], 0);
+      final note = body['note'] as String?;
+      if (note != null) {
+        // 清場命中 0 → 不走清場文案，回到 E4 原三分支（idle/記帳/在冊）。
+        expect(note.contains('補發中止'), false);
+      }
+      server.onAbortExternalRuns = null;
+      server.onStopAgent = null;
+    });
+
+    test('POST /abort_turn → stopped:true 不觸發幽靈清場（受控路已停，零多餘副作用）', () async {
+      var calls = 0;
+      server.onAbortExternalRuns = () {
+        calls++;
+        return 1;
+      };
+      server.onStopAgent = () => true; // 有受控 controller 被喊停
+      final res = await _httpPost(
+        'http://127.0.0.1:$actualPort/abort_turn',
+        body: <String, dynamic>{},
+      );
+      expect(res.statusCode, 200);
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      expect(body['stopped'], true);
+      expect(calls, 0, reason: 'stopped:true 走受控路，不得再幽靈清場');
+      expect(body.containsKey('abortedExternalRuns'), false);
+      server.onAbortExternalRuns = null;
+      server.onStopAgent = null;
+    });
+
+    // ── [收尾刀 K2 2026-12-26] 第三層：/abort_turn × ActivityStore.requestStop ──
+    // 病例：E5 後 /abort_turn 仍回 {stopped:false, abortedExternalRuns:0,
+    // note:"在冊 1 條（幽靈迴路不在三個受控 controller 冊上）"}——該迴路已在
+    // ConversationActivityStore 登記 stop 鉤子（E3 registerStop），但
+    // /abort_turn 沒走 requestStop 這條現成路。鎖四態：在冊有鉤子（欄位＋
+    // 文案＋鉤子真被呼）、在冊無鉤子（如實 0）、stopped:true 不觸發、
+    // 與 E5 疊加（兩欄並存、K2 文案優先）。
+    // 衛生：clearAllForTest 不清 _runningStops，測試尾巴用 finish() 除名鉤子。
+    test('POST /abort_turn → 在冊迴路有 stop 鉤子：abortedRegisteredLoops＋清場文案＋鉤子被呼', () async {
+      final store = ConversationActivityStore.instance;
+      store.clearAllForTest();
+      var stopCalls = 0;
+      final owner = Object();
+      store.start('k2-ghost-loop', owner);
+      store.setStage('k2-ghost-loop', 'thinking');
+      store.registerStop('k2-ghost-loop', () => stopCalls++); // E3 registerStop 鉤子
+      server.onStopAgent = () => false; // 三 controller 輪詢打空
+      server.onAbortExternalRuns = () => 0; // E5 run 註冊表也空（病例實錄）
+      final res = await _httpPost(
+        'http://127.0.0.1:$actualPort/abort_turn',
+        body: <String, dynamic>{},
+      );
+      expect(res.statusCode, 200);
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      expect(body['stopped'], false);
+      expect(body['abortedExternalRuns'], 0);
+      expect(body['abortedRegisteredLoops'], 1);
+      expect(stopCalls, 1, reason: '在冊 stop 鉤子應恰被呼一次');
+      expect(body['note'], contains('已對 1 條在冊迴路補發中止'));
+      expect(body['note'], contains('ConversationActivityStore.requestStop'));
+      store.finish('k2-ghost-loop', owner: owner); // 除名鉤子＋銷帳
+      store.clearAllForTest();
+      server.onAbortExternalRuns = null;
+      server.onStopAgent = null;
+    });
+
+    test('POST /abort_turn → 在冊但無 stop 鉤子：requestStop 打空，如實回 0', () async {
+      final store = ConversationActivityStore.instance;
+      store.clearAllForTest();
+      final owner = Object();
+      store.start('k2-no-hook', owner); // 在冊但沒人 registerStop
+      server.onStopAgent = () => false;
+      final res = await _httpPost(
+        'http://127.0.0.1:$actualPort/abort_turn',
+        body: <String, dynamic>{},
+      );
+      expect(res.statusCode, 200);
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      expect(body['abortedRegisteredLoops'], 0);
+      final note = body['note'] as String?;
+      if (note != null) {
+        // 打空 → 不走 K2 清場文案，回 E4 原三分支（在冊 N 條）。
+        expect(note.contains('補發中止'), false);
+      }
+      store.finish('k2-no-hook', owner: owner);
+      store.clearAllForTest();
+      server.onStopAgent = null;
+    });
+
+    test('POST /abort_turn → stopped:true 不觸發第三層（在冊鉤子不得被呼）', () async {
+      final store = ConversationActivityStore.instance;
+      store.clearAllForTest();
+      var stopCalls = 0;
+      final owner = Object();
+      store.start('k2-stopped-true', owner);
+      store.registerStop('k2-stopped-true', () => stopCalls++);
+      server.onStopAgent = () => true; // 受控路已停
+      final res = await _httpPost(
+        'http://127.0.0.1:$actualPort/abort_turn',
+        body: <String, dynamic>{},
+      );
+      expect(res.statusCode, 200);
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      expect(body['stopped'], true);
+      expect(stopCalls, 0, reason: 'stopped:true 走受控路，不得再打在冊鉤子');
+      expect(body.containsKey('abortedRegisteredLoops'), false);
+      store.finish('k2-stopped-true', owner: owner);
+      store.clearAllForTest();
+      server.onStopAgent = null;
+    });
+
+    test('POST /abort_turn → E5＋K2 疊加：兩欄並存，K2 在冊文案優先', () async {
+      final store = ConversationActivityStore.instance;
+      store.clearAllForTest();
+      var stopCalls = 0;
+      final owner = Object();
+      store.start('k2-both', owner);
+      store.registerStop('k2-both', () => stopCalls++);
+      server.onStopAgent = () => false;
+      server.onAbortExternalRuns = () => 2; // E5 打停 2 條未納管
+      final res = await _httpPost(
+        'http://127.0.0.1:$actualPort/abort_turn',
+        body: <String, dynamic>{},
+      );
+      expect(res.statusCode, 200);
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      expect(body['abortedExternalRuns'], 2);
+      expect(body['abortedRegisteredLoops'], 1);
+      expect(stopCalls, 1);
+      final note = body['note'] as String;
+      expect(note, contains('已對 1 條在冊迴路補發中止'));
+      expect(note, isNot(contains('未納管外部迴路')),
+          reason: 'note 一句一支：K2 命中時走 K2 文案');
+      store.finish('k2-both', owner: owner);
+      store.clearAllForTest();
+      server.onAbortExternalRuns = null;
       server.onStopAgent = null;
     });
   });

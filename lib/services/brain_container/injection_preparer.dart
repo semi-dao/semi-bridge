@@ -101,10 +101,14 @@ class InjectionPreparer {
           // embedding_fail（嵌入掛了）與 no_candidates（真無記憶）。
           // [Fable 🟡] 探針計時不進 latency_ms——觀測值不可被診斷行為汙染。
           // 探針自身拋例外歸零向量處理（enrich 本身已成功，不算崩潰）。
+          // [刀C] 探針字串改引用 EmbeddingService 常數（單一真相源——
+          // embedQuery 靠它把探針與檢索分開計數，否則「一輪一次檢索」
+          // 契約測會在零候選輪假紅）。
           sw.stop();
           List<double>? probe;
           try {
-            probe = await EmbeddingService.instance.embedQuery('探針');
+            probe = await EmbeddingService.instance
+                .embedQuery(EmbeddingService.kEmbedProbeQuery);
           } catch (_) {
             probe = const [];
           }
@@ -162,6 +166,38 @@ class InjectionPreparer {
     return '${s.substring(0, kDigestHead)}'
         '…'
         '${s.substring(s.length - kDigestTail)}';
+  }
+
+  /// [刀C 2026-12-26 一次檢索] 注入軌共用查詢正規化——**S3 與 S11 的
+  /// 唯一檢索鍵**。兩邊都必須經此函式產生 embedQuery 的輸入，同輪才會
+  /// 命中 EmbeddingService 的同一筆快取（＝一次向量化）。
+  ///
+  /// 做兩件事：
+  ///   ① 剝歷史包裝——chat_controller 組 fullUserMessage 時把對話歷史包進
+  ///      user message（「以下是之前的對話歷史：…使用者最新訊息：$msg」）。
+  ///      拿整串去嵌入＝歷史噪音稀釋本輪語意訊號（與 [刀A] K1 吃原始訊息
+  ///      同一個病根）。此處抽取「使用者最新訊息：」之後的尾段還原原文。
+  ///      非包裝格式（無此標記）＝原樣回傳，零改動。
+  ///   ② digestOf 截斷——與 S11 prepare() 的 digest 完全同款（頭150＋尾150）。
+  ///
+  /// 與 S11 對齊的證據鏈：S11 呼叫點傳 `k1Input`＝latestUserMessage（刀A
+  /// 已剝包裝）→ prepare 內部 `digestOf(k1Input)`。S3 收 fullUserMessage
+  /// （含包裝）→ 本函式剝包裝得 latest → `digestOf(latest)`。兩邊同字串。
+  static String canonicalRetrievalQuery(String userMessage) {
+    final latest = _stripHistoryWrapper(userMessage);
+    return digestOf(latest);
+  }
+
+  /// 歷史包裝標記——與 chat_controller 組裝格式同款（:2490）。
+  /// 單一真相源常數：改包裝格式時此處必須同步（c4 快照鎖會抓）。
+  static const String _latestMarker = '使用者最新訊息：';
+
+  /// 剝歷史包裝：取「使用者最新訊息：」之後的尾段。無標記＝原樣回傳。
+  static String _stripHistoryWrapper(String s) {
+    final i = s.lastIndexOf(_latestMarker);
+    if (i < 0) return s;
+    final tail = s.substring(i + _latestMarker.length).trim();
+    return tail.isEmpty ? s : tail;
   }
 
   /// K1 need 時的 hybrid top3 → MemoryCandidate（source=k1）。

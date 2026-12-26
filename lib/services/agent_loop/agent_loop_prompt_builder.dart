@@ -74,8 +74,8 @@ class AgentLoopPromptBuilder {
 
 ## 專案路徑
 - 原始碼：<BRIDGE_APP_ROOT>
-- 設計文件：<DOCS_ROOT>
-- App container：~/Library/Containers/bridge_app/''';
+- 設計文件：/data/橋樑計劃/02-架構設計/
+- App container：~/Library/Containers/<APP_SUPPORT_DIR>/''';
 
   /// 組裝完整 system prompt
   ///

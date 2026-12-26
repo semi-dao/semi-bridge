@@ -12,6 +12,8 @@ import 'services/system/daemon_client.dart';
 import 'services/system/tray_service.dart'; // [隊友訊息流 C7]
 import 'widgets/safe_mode_banner.dart'; // [小葵 2026-10-31 Safe Mode 刀一] 黃色橫幅
 import 'services/bridge_mcp_server.dart';
+import 'services/voice/voice_typing_hotkey.dart'; // [語音打字鈕分離 2026-12-21]
+import 'services/safety/escape_safety_service.dart'; // [Esc 安全機制 2026-12-22]
 import 'state/theme_provider.dart';
 import 'state/typography_scale_provider.dart';
 import 'theme/bridge_design_system.dart';
@@ -430,6 +432,52 @@ class _BridgeAppState extends State<BridgeApp> with WindowListener {
     super.initState();
     // [教練 Agent 2026-07-24] P4: 攔截視窗關閉 = 隱藏（不是退出）
     windowManager.addListener(this);
+    // [語音打字鈕分離 2026-12-21 Blue 拍板] 語音打字快速鍵：冷啟動重掛全域熱鍵
+    // ＋掛全域通知出口（互斥提示走既有 ScaffoldMessenger SnackBar 語彙）。
+    VoiceTypingHotkey.notice = (msg) => _scaffoldMessengerKey.currentState
+        ?.showSnackBar(
+      SnackBar(
+        content: Row(
+          children: [
+            const Icon(Icons.keyboard_voice_rounded,
+                color: BridgeDS.textOnAccent, size: 18),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                msg,
+                style: TierStyle.of(context, Tier.cardBody).toTextStyle(),
+              ),
+            ),
+          ],
+        ),
+        duration: const Duration(seconds: 4),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+    unawaited(VoiceTypingHotkey.instance.restore());
+    // [Esc 安全機制 2026-12-22 Blue 拍板] 掛即時回饋出口（已暫停/已繼續/
+    // 已全停——走既有 SnackBar 語彙，文字層級 Tier.cardBody）＋讀開關偏好。
+    EscapeSafetyService.notice = (msg) => _scaffoldMessengerKey.currentState
+        ?.showSnackBar(
+      SnackBar(
+        content: Row(
+          children: [
+            const Icon(Icons.pause_circle_outline_rounded,
+                color: BridgeDS.textOnAccent, size: 18),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                msg,
+                style: TierStyle.of(context, Tier.cardBody).toTextStyle(),
+              ),
+            ),
+          ],
+        ),
+        duration: const Duration(seconds: 3),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+    unawaited(EscapeSafetyService.instance.restore());
     // [教練 Agent 2026-08-02] MCP server 在 App 根層啟動，確保任何畫面都能被 Agent 控制
     BridgeMcpServer.instance.start();
     // [教練 Agent 2026-07-24] P5: 啟動 daemon WebSocket client

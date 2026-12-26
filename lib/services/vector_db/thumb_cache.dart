@@ -43,7 +43,7 @@ class ThumbCache {
     final home = Platform.environment['HOME'] ?? '.';
     // macOS App Support（sandbox 內外都通）
     final container =
-        '$home/Library/Containers/farm.semiwasabi.bridgeApp/Data/Library/Application Support';
+        '$home/Library/Containers/<APP_SUPPORT_DIR>/Data/Library/Application Support';
     final dir = Directory(container);
     if (await dir.exists()) return dir;
     final plain = Directory('$home/Library/Application Support');

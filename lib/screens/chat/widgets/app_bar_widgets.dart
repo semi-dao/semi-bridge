@@ -79,12 +79,64 @@ Future<String?> showModelSwitcherSheet(BuildContext context) async {
                 onTap: () => Navigator.of(sheetContext).pop(entry.key),
               );
             }),
+            const Divider(height: 1),
+            // [T12-⑤ 2026-10-17] 斷網模式一等入口——localOnly 原本只有
+            // MCP 寫入點（POST /set_local_only），M6「一等設定」沒有一等
+            // 入口（Fable V3）。開＝全 App 雲端出不去：主對話、工具生成、
+            // native loop 全走本地（adapters 有 local_only_gate 擋）。
+            _LocalOnlyTile(parent: sheetContext),
             const SizedBox(height: 8),
           ],
         ),
       );
     },
   );
+}
+
+/// [T12-⑤] 斷網模式開關 tile——模型切換 sheet 底部。
+/// 開啟時 StorageService.saveLocalOnly(true)：ApiService.resolveDefault、
+/// adapters local_only_gate、native loop _detectProviderProfile 同步生效。
+class _LocalOnlyTile extends StatefulWidget {
+  const _LocalOnlyTile({required this.parent});
+  final BuildContext parent;
+  @override
+  State<_LocalOnlyTile> createState() => _LocalOnlyTileState();
+}
+
+class _LocalOnlyTileState extends State<_LocalOnlyTile> {
+  bool? _localOnly;
+
+  @override
+  void initState() {
+    super.initState();
+    StorageService.getLocalOnly().then((v) {
+      if (mounted) setState(() => _localOnly = v);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SwitchListTile(
+      secondary: Icon(
+        _localOnly == true ? Icons.wifi_off : Icons.wifi,
+        color: _localOnly == true ? BridgeDS.successDark : null,
+      ),
+      title: const Text('斷網模式（僅本地模型）'),
+      subtitle: const Text('開啟後所有雲端呼叫被擋——生成/搜尋/辨識需要網路的能力會明確拒絕'),
+      value: _localOnly ?? false,
+      onChanged: (v) async {
+        await StorageService.saveLocalOnly(v);
+        setState(() => _localOnly = v);
+        if (widget.parent.mounted) {
+          ScaffoldMessenger.of(widget.parent).showSnackBar(
+            SnackBar(
+              content: Text(v ? '斷網模式開啟——雲端呼叫全部擋下，只用本地模型' : '斷網模式關閉——恢復雲端路由'),
+            ),
+          );
+        }
+      },
+    );
+  }
 }
 
 /// 顯示夥伴選擇 bottom sheet。

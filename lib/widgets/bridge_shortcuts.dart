@@ -22,6 +22,7 @@ import '../screens/bridge_desktop_screen.dart';
 import '../state/typography_scale_provider.dart';
 import '../state/theme_provider.dart';
 import '../widgets/quick_assistant_panel.dart';
+import '../widgets/safety/escape_safety_watcher.dart'; // [Esc 安全機制 2026-12-22]
 
 /// 指定 tab 的 Intent
 class NavigateToTabIntent extends Intent {
@@ -201,7 +202,10 @@ class BridgeShortcuts extends StatelessWidget {
             },
           ),
         },
-        child: child,
+        // [Esc 安全機制 2026-12-22 Blue 拍板] 根 Esc 攔截器插在 Actions 內側：
+        // 執行中 Esc×1=暫停、暫停中 Esc×1=繼續、<1s 連兩下=全停；
+        // 閒置時事件照常放行（關彈窗等既有行為零衝擊）。
+        child: EscapeSafetyWatcher(child: child),
       ),
     );
   }

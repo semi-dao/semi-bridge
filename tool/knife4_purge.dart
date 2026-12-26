@@ -36,7 +36,7 @@ void main(List<String> args) {
 
   final dbPath =
       '${Platform.environment['HOME']}/Library/Application Support/'
-      'bridge_app/brain_container.db';
+      '<APP_SUPPORT_DIR>/brain_container.db';
 
   if (!apply) {
     print('=== DRY RUN（不寫入）。加 --apply --backup <檔> 真正執行。 ===');

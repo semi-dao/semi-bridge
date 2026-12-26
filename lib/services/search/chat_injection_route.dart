@@ -16,6 +16,7 @@
 import 'package:flutter/foundation.dart';
 
 import 'package:bridge_app/services/brain_container/brain_container_service.dart';
+import 'package:bridge_app/services/brain_container/injection_preparer.dart';
 import 'package:bridge_app/services/search/memory_intent_classifier.dart';
 import 'package:bridge_app/services/search/memory_search_facade.dart';
 
@@ -29,6 +30,17 @@ class ChatInjectionRoute {
   /// · fact（預設）→ [BrainContainerService.getFormattedContext] 直通（零漂移）
   /// · decision_history → facade.contextForIntent（retrieve limit 放大＋時間降權）
   /// · blind_spot     → facade.contextForIntent（drift 顯著議題旁證擴召回）
+  ///
+  /// [刀C 2026-12-26 一次檢索] 查詢先經
+  /// [InjectionPreparer.canonicalRetrievalQuery] 正規化（剝歷史包裝＋digest
+  /// 截斷），與 S11 InjectionPreparer.prepare 的檢索鍵對齊——同輪兩邊吃
+  /// 同一筆 EmbeddingService 查詢向量快取，向量推論只跑一次（病根：S3 與
+  /// S11 各檢一次，平均 5.1 秒）。
+  ///
+  /// 零漂移論證（c4 快照鎖契約）：包裝格式外的訊息（c4 鎖的 10 條事實問句
+  /// 皆此類）正規化＝digestOf 原文＝長度 ≤320 時原樣 → getFormattedContext
+  /// 收到同一字串 → 逐字相等成立。含歷史包裝的訊息才會改變檢索鍵，那正是
+  /// 本刀要修的行為（整串包裝去嵌入＝歷史噪音稀釋本輪訊號）。
   Future<String> assemble({required String userMessage}) async {
     // 先只取意圖標籤（純規則零 I/O），fact 路直接降回現行呼叫——
     // 新行為只存在于非 fact 分支，fact 分支與改前逐字相同。
@@ -38,6 +50,10 @@ class ChatInjectionRoute {
     } catch (e) {
       debugPrint('[C4] 意圖分類失敗（fail-quiet，走現行路徑）: $e');
     }
+    // [刀C] 檢索鍵正規化——意圖分類吃原文（不變），檢索吃正規化鍵。
+    // 重新賦值參數＝讓下方 fact 分支的 getFormattedContext(userMessage)
+    // 字面結構不改（c4 快照鎖層1 的源碼鎖要求逐字形狀）。
+    userMessage = InjectionPreparer.canonicalRetrievalQuery(userMessage);
     if (intent == null || intent == MemoryIntent.fact) {
       return BrainContainerService.instance.getFormattedContext(userMessage);
     }

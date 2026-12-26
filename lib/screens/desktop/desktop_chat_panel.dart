@@ -13,9 +13,13 @@
 import 'dart:async';
 import '../../services/agent_activity_store.dart';
 import '../../services/conversation_activity_store.dart'; // [切對話思考狀態 2026-11-27]
+import '../../services/companion_state_lexicon.dart'; // [夥伴七狀態詞表 2026-12-22]
+import '../../services/confirm_countdown_service.dart'; // [confirm 倒數膠囊 2026-12-22]
+import '../../widgets/confirm/confirm_countdown_capsule.dart'; // [confirm 倒數膠囊 2026-12-22]
 import '../../models/agent_activity.dart';
 import '../../services/companion_runtime_store.dart';
 import '../../widgets/trust/agent_glyph.dart'; // [小葵 2026-09-15] 指紋章頭像
+import '../../services/agent_loop/system_speaker.dart'; // [刀S 2026-12-26] 署名查名（系統／原生 Agent／夥伴——永不「AI」）
 import 'dart:convert';
 import 'dart:io';
 
@@ -28,6 +32,8 @@ import '../../controllers/chat_controller.dart';
 import '../../models/conversation.dart';
 import '../../models/companion.dart';
 import '../../models/chat_card_data.dart';
+import 'widgets/transcript_grouping.dart'; // [刀④ 群組化轉錄 2026-12-24] 降噪投影器
+import 'widgets/chat_display_triad.dart'; // [刀②③⑥ 顯示三件套 2026-12-24] 純函數面
 import '../chat/cards/managed_folder_card.dart'; // [T2-3 拒絕鈕移植 2026-11-30]
 import '../../models/capability_advisor.dart';
 import '../../services/bridge_action_progress.dart';
@@ -59,6 +65,8 @@ import '../../services/voice/companion_voice_settings_store.dart';
 import '../../services/voice/voice_state_machine.dart' show VoiceState;
 import '../../widgets/common/hover_glow_circle_button.dart';
 import '../../widgets/voice/voice_button.dart';
+import '../../services/voice/voice_typing_hotkey.dart'; // [語音打字鈕分離 2026-12-21]
+import '../../widgets/voice/voice_typing_button.dart'; // [語音打字鈕分離 2026-12-21]
 import '../../widgets/voice/voice_status_indicator.dart';
 import '../../widgets/chat/message_context_menu.dart';
 import '../../theme/tier.dart';
@@ -183,6 +191,18 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
 
   // [泡泡消化制 2026-11-29] 思考鏈泡泡展開態集合（渲染層瞬態，pre-點擊全收合）
   final Set<String> _expandedChainIds = {};
+  // [刀④ 群組化轉錄 2026-12-24] 工具群摘要列展開狀態（比照思考鏈先例）
+  final Set<String> _expandedGroupIds = {};
+  // [刀③ thinking 單行摺疊 2026-12-24] 展開態走既有思考鏈
+  // _expandedChainIds（同一開合面，不另立新集合）。
+  // [刀② retry 倒數列 2026-12-24] 秒鐘 tick（有倒數列在顯示才開，歸零即停）
+  Timer? _retryCountdownTicker;
+  // [刀⑥ queued dock 2026-12-24] 排隊鏡像列（UI 層自建——controller queue
+  // 不可讀的過渡版，查證證據見 chat_display_triad.dart 檔頭）。
+  List<QueuedMirrorEntry> _queuedMirror = const [];
+  int _queuedMirrorSeq = 0; // 鏡像 id 流水號（_sendWithQueuedMirror 遞增）
+  // [刀④ 群組化轉錄 2026-12-24] build 期算好的投影列（列表 builder 共用）
+  List<TranscriptRow> _projectedTranscript = const [];
   // [切對話思考狀態 2026-11-27] 完成態判定改 per-conversation 真相：本對話
   // loop 還掛在舊 controller 上跑時（isLoading 旗標=false 但 store=running），
   // 不得誤顯示「完成卡」——只有真的不在跑且有日誌才算完成。
@@ -321,6 +341,12 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
       // [教練 Agent 2026-08-03] 直接寫 ValueNotifier，不 setState 避免 panel 重建
       _micVolume.value = v;
     });
+    // [語音打字鈕分離 2026-12-21 Blue 拍板] 登記本頁給全域快速鍵聽寫（最後登記＝當前頁）
+    VoiceTypingHotkey.instance.bindPage(
+      start: _startVoiceInput,
+      stop: _stopVoiceDictation,
+      duplexActive: () => _voiceEngine.isConversationActive,
+    );
     // [教練 Agent 2026-08-03] 訂閱 STT 即時 partial 文字 → 直接寫入輸入框（像一般打字）
     _partialTextSub = _voiceSpeech.partialTextStream.listen((text) {
       // [小葵 2026-09-24 Blue 抓包③] 全雙工模式中 partial 不寫輸入框——
@@ -430,8 +456,14 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
     _voiceEngine.state.removeListener(_onVoiceStateChanged);
     _voiceLive?.dispose(); // [教練 Agent 2026-08-03]
     _voiceSpeech.dispose(); // [教練 Agent 2026-07-28] 語音辨識 handler 清理
+    // [語音打字鈕分離 2026-12-21] 快速鍵聽寫除名（只除自己）
+    VoiceTypingHotkey.instance.unbindPage(
+      start: _startVoiceInput,
+      stop: _stopVoiceDictation,
+    );
     _micVolumeSub?.cancel(); // [教練 Agent 2026-08-03] 取消音量訂閱
     _agentLoopAutoDismissTimer?.cancel(); // [小葵 2026-09-22] 完成卡計時器清理
+    _retryCountdownTicker?.cancel(); // [刀② retry 倒數列 2026-12-24]
     _talkingFallbackTimer?.cancel(); // [小葵 2026-09-24] 講話回落計時器清理
     _partialTextSub?.cancel(); // [教練 Agent 2026-08-03] 取消 partial 訂閱
     _micVolume.dispose(); // [教練 Agent 2026-08-03] 釋放 ValueNotifier
@@ -594,6 +626,31 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
   void _syncFromController() {
     if (!mounted) return;
     _seedLoopLogFromStore();
+    // [刀⑥ queued dock 2026-12-24] 落盤收編——鏡像文字已出現在對話
+    // user 訊息（插嘴泡泡即刻落盤）＝已被轉錄認領，移出 dock。
+    if (kKnife6QueuedDockEnabled && _queuedMirror.isNotEmpty) {
+      final next = queuedMirrorAbsorb(
+        queuedMirrorPrune(_queuedMirror, now: DateTime.now()),
+        _controller.currentConversation?.messages ?? const [],
+      );
+      if (next.length != _queuedMirror.length) _queuedMirror = next;
+    }
+    // [刀② retry 倒數列 2026-12-24] 秒鐘 tick 生命周期：畫面有倒數列
+    // 在顯示才開 tick（1s），全部歸零自動停——不養背景幽靈計時器。
+    if (kKnife2RetryCountdownEnabled) {
+      final hasCountdown = (_controller.currentConversation?.messages ?? [])
+          .any((m) => retryCountdownLabel(m, now: DateTime.now()) != null);
+      if (hasCountdown && _retryCountdownTicker == null) {
+        _retryCountdownTicker =
+            Timer.periodic(const Duration(seconds: 1), (_) {
+          if (!mounted) return;
+          setState(() {}); // 純渲染刷新，倒數文案由純函數重算
+        });
+      } else if (!hasCountdown && _retryCountdownTicker != null) {
+        _retryCountdownTicker?.cancel();
+        _retryCountdownTicker = null;
+      }
+    }
     // [2026-08-26 身份污染追根] UI 顯示名與 controller 同步——
     // controller 切換夥伴時，本 panel 的頭像/名稱即時跟上。
     _activeCompanion = _controller.activeCompanionInstance ?? _activeCompanion;
@@ -715,6 +772,17 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
   /// VoiceEngine 狀態變化 → 更新 UI
   void _onVoiceStateChanged() {
     if (!mounted) return;
+    // [夥伴七狀態詞表 2026-12-22] listening 心跳源——語音引擎處於聆聽態時
+    // 把心跳打進 ConversationActivityStore（TTL 3s，本回調驅動打拍；語音活
+    // 結束狀態變遷自動停打＝燈自然熄，無幽靈態）。引擎 currentState 真相。
+    final id = _controller.currentConversation?.id;
+    if (id != null) {
+      if (_voiceEngine.currentState == VoiceState.listening) {
+        ConversationActivityStore.instance.voiceListeningBeat(id);
+      } else {
+        ConversationActivityStore.instance.voiceListeningEnd(id);
+      }
+    }
     setState(() {});
   }
 
@@ -755,6 +823,8 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
   VoiceEngine get _currentVoiceEngine => _voiceEngine;
 
   Future<void> _toggleVoiceConversation() async {
+    // [語音打字鈕分離 2026-12-21] 全雙工優先——熱鍵聽寫無條件讓位（先停）
+    VoiceTypingHotkey.instance.yieldToFullDuplex();
     final engine = _currentVoiceEngine;
     if (engine.isConversationActive || _voiceSpeech.isListening) {
       // [小葵 2026-09-24 Blue 抓包②] 停止分支漏了 _realtimeVoice——
@@ -1037,6 +1107,7 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
   }
 
   // [教練 Agent 2026-08-03] 長按 = 語音輸入文字（iMessage 風格）
+  // [語音打字鈕分離 2026-12-21] 不再掛長按手勢，保留給快速鍵路徑呼叫。
   Future<void> _startVoiceInput() async {
     final engine = _currentVoiceEngine;
     if (engine.isConversationActive || _voiceSpeech.isListening) return;
@@ -1045,6 +1116,17 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
     if (mounted) setState(() {});
   }
 
+  /// [語音打字鈕分離 2026-12-21 Blue 拍板] 熱鍵聽寫專用停止——跟 _stopVoiceInput
+  /// （放開長按會自動送出）分開：快速鍵語意＝再按一次停止、文字留框不送出。
+  Future<void> _stopVoiceDictation() async {
+    if (!_voiceSpeech.isListening) return;
+    debugPrint('[DesktopChatPanel] 熱鍵：語音打字停止（不送出）');
+    await _voiceSpeech.stop();
+    if (mounted) setState(() {});
+  }
+
+  // [語音打字快捷鍵 2026-12-21 Blue 改拍板] 長按手勢回歸——補回原 _stopVoiceInput
+  // （放開長按自動送出＋清框零殘留），熱鍵停止仍走 _stopVoiceDictation（文字留框）。
   Future<void> _stopVoiceInput() async {
     if (!_voiceSpeech.isListening) return;
     debugPrint('[DesktopChatPanel] 長按放開：語音輸入模式結束');
@@ -1139,9 +1221,90 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
 
   /// 簡易訊息氣泡 — 桌面版不依賴 MessageBubbleConfig 的龐大 callback 體系
   /// 但會攔截帶有 card prefix 的系統訊息，渲染為人類可讀的進度卡。
-  Widget _buildMessageBubble(Message msg) {
-    final isUser = msg.role == 'user';
+  // [刀④ 群組化轉錄 2026-12-24] 摘要列渲染：一行白話＋點開展開逐筆明細。
+  // 比照思考鏈泡泡（_buildMessageBubble 的 loop_observation_chain 先例）：
+  // 標題列＝開合 tap 目標，展開走原 _buildMessageBubble 逐筆渲染。
+  Widget _buildToolGroupRow(ToolGroupRow group) {
+    final expanded = _expandedGroupIds.contains(group.groupId);
+    final icon = switch (group.kind) {
+      ToolGroupKind.exploration => Icons.visibility_outlined,
+      ToolGroupKind.modify => Icons.edit_outlined,
+      ToolGroupKind.execute => Icons.terminal,
+      ToolGroupKind.delegate => Icons.account_tree_outlined,
+    };
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 3, horizontal: 48),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: BridgeDSColors.of(context).surfaceGlass,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          GestureDetector(
+            onTap: () => setState(() => expanded
+                ? _expandedGroupIds.remove(group.groupId)
+                : _expandedGroupIds.add(group.groupId)),
+            child: Row(
+              children: [
+                Icon(icon, size: 13,
+                    color: BridgeDSColors.of(context).textTertiary),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    expanded
+                        ? '${group.summaryLabel}（展開中，點一下收合）'
+                        : '🔧 ${group.summaryLabel}（點開看明細）',
+                    style: TierStyle.of(context, Tier.cardCaption)
+                        .toTextStyle()
+                        .copyWith(
+                            color: expanded
+                                ? BridgeDSColors.of(context).textMuted
+                                : BridgeDSColors.of(context).textTertiary),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (expanded) ...[
+            const SizedBox(height: 4),
+            for (final m in group.members) _buildMessageBubble(m),
+          ],
+        ],
+      ),
+    );
+  }
 
+  /// [刀③ 2026-12-24] 本輪「思考起點」——controller 未暴露 turnStartAt
+  /// （凍結法禁動），退化用對話中最後一則 user 訊息時間為近似錨點
+  /// （思考鏈泡泡時間 − 使用者送訊時間 ≈ 思考用時，誠實近似非精確計時）。
+  DateTime _knife3TurnStart(Message thinkingMsg) {
+    final messages = _controller.currentConversation?.messages;
+    if (messages != null) {
+      for (var i = messages.length - 1; i >= 0; i--) {
+        final m = messages[i];
+        if (m.role == 'user' && m.timestamp.isBefore(thinkingMsg.timestamp)) {
+          return m.timestamp;
+        }
+      }
+    }
+    return thinkingMsg.timestamp;
+  }
+
+  /// [刀③ 2026-12-24] 是否為轉錄中最後一則思考載體泡泡（只有最新一條
+  /// 在 loop 跑動時顯示「正在思考…」——舊鏈恒為完成態）。
+  bool _knife3IsLatestThinkingBubble(Message msg) {
+    final messages = _controller.currentConversation?.messages;
+    if (messages == null) return false;
+    for (final m in messages.reversed) {
+      if (isThinkingBearingMessage(m)) return m.id == msg.id;
+    }
+    return false;
+  }
+
+  Widget _buildMessageBubble(Message msg) {
     // [2026-08-27 共視修復] 靜默訊息不渲染（切換觸發泡泡、系統事件等）
     if (msg.metadata != null &&
         (msg.metadata!['silent'] == true ||
@@ -1150,14 +1313,67 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
       return const SizedBox.shrink();
     }
 
+    // [刀② retry 倒數列 2026-12-24] 任意泡泡上方都可能掛倒數列（error 指紋
+    // 或 metadata.retry 欄位）——包一層 Column，倒數列在泡泡上方一行白話。
+    final bubble = _buildMessageBubbleBody(msg);
+    if (!kKnife2RetryCountdownEnabled) return bubble;
+    final countdown = retryCountdownLabel(msg, now: DateTime.now());
+    if (countdown == null) return bubble;
+    // 錯誤紅走 Tier 語意 token（status.error），不寫死色。
+    final errorStyle = TierStyle.of(context, Tier.statusError).toTextStyle();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 48, top: 2, bottom: 2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 12,
+                height: 12,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.5,
+                  color: errorStyle.color,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(countdown,
+                  style:
+                      TierStyle.of(context, Tier.cardCaption).toTextStyle().copyWith(
+                          color: errorStyle.color, fontWeight: FontWeight.w600)),
+            ],
+          ),
+        ),
+        bubble,
+      ],
+    );
+  }
+
+  Widget _buildMessageBubbleBody(Message msg) {
+    final isUser = msg.role == 'user';
+
+    // [刀③ thinking 單行摺疊 2026-12-24] 原 bubble 體（含刀④先例的思考鏈條）。
     // [泡泡消化制 2026-11-29 Blue 拍板] 思考鏈泡泡——預設收合一條細條
     // （💭 思考鏈 × N 則），點開看全部旁白。結論泡泡（一般 assistant）
     // 照常全顯——使用者畫面＝結論醒目、過程摺疊可查，不失焦。
+    // [刀③ thinking 單行摺疊 2026-12-24] 開關開時升級：收合態標題走
+    // 純函數 thoughtCompletedLabel（首句標題＋用時），跑動中（loop 在跑）
+    // 恒占一行「正在思考…」。開關關＝原條文（💭 思考鏈 · N 則）零回歸。
     if (msg.metadata != null &&
         msg.metadata!['kind'] == 'loop_observation_chain') {
       final expanded = _expandedChainIds.contains(msg.id);
       final entries = msg.metadata!['entries'] as int? ??
           msg.content.split('\n').length;
+      // [刀③ 2026-12-24] 收合態標題：跑動中（本對話 loop 在跑且這是最新
+      // 一條思考鏈）→ 恒占一行「正在思考…」（spinner 領銜，零版面位移）；
+      // 完成態→「想了 N秒：首句標題」。開關關→原「💭 思考鏈 · N 則」。
+      final isLatestChain = _knife3IsLatestThinkingBubble(msg);
+      final chainTitle = !kKnife3ThinkingFoldEnabled
+          ? '💭 思考鏈 · $entries 則（點開看過程）'
+          : (isLatestChain && _currentConvLoading)
+              ? kThinkingRunningLabel
+              : '${thoughtCompletedLabel(thinkingBodyOf(msg), msg.timestamp.difference(_knife3TurnStart(msg)))}（點開看全鏈）';
       // [Blue 抓包 2026-11-30] 思考鏈泡泡文字要能複製——插話對共識時需要
       // 引用泡泡內容。改法：①展開後每行 SelectableText（拖曳選取）
       // ②收合/展開的點擊目標縮到標題列（不再包整顆泡泡——選取跟開合
@@ -1182,13 +1398,27 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
                         : _expandedChainIds.add(msg.id)),
                     child: Row(
                       children: [
-                        const Icon(Icons.psychology_outlined, size: 13),
+                        // [刀③ 2026-12-24] 跑動中：spinner 領銜（恒占一行，
+                        // 零版面位移）；完成/開關關：💭 靜態圖標（原行為）。
+                        if (kKnife3ThinkingFoldEnabled &&
+                            isLatestChain &&
+                            _currentConvLoading)
+                          SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.5,
+                              color: BridgeDSColors.of(context).textTertiary,
+                            ),
+                          )
+                        else
+                          const Icon(Icons.psychology_outlined, size: 13),
                         const SizedBox(width: 6),
                         Flexible(
                           child: Text(
                             expanded
                                 ? '思考鏈（展開中，點一下收合；文字可直接選取複製）'
-                                : '💭 思考鏈 · $entries 則（點開看過程）',
+                                : chainTitle,
                             style: TierStyle.of(context, Tier.cardCaption)
                                 .toTextStyle()
                                 .copyWith(
@@ -1392,15 +1622,16 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
                   // [2026-08-26 共視修復] 頭像跟「誰講的話」走——
                   // 用 msg.speakerId 解析發言者（與畫布頁同款正解）。
                   // 之前全部泡泡用當前 active 夥伴 → 切換時歷史泡泡集體變臉。
-                  final speaker = msg.speakerId != null
-                      ? CompanionStore().getById(msg.speakerId!)
-                      : null;
-                  // [2026-08-26 共視修復] 舊訊息無 speakerId——標「AI」不冒名
+                  // [刀S 2026-12-26] 發言者查名移入 resolveSpeakerName（資料層）
+                  // [2026-08-26 共視修復] 舊訊息無 speakerId——不冒名
                   // （fallback 當前夥伴會讓切換後歷史泡泡集體變臉）。
                   // [指紋定律 2026-10-16 Blue] native-agent 具名＋品牌紫
-                  final name = msg.speakerId == 'native-agent'
-                      ? '原生 Agent'
-                      : (speaker?.name ?? 'AI');
+                  // [刀S 2026-12-26] 署名走資料層（system_speaker.dart）——
+                  // 系統訊息顯示「系統」；未知來源不再顯示無身分的「AI」。
+                  final name = resolveSpeakerName(
+                    msg.speakerId,
+                    companionNameOf: (id) => CompanionStore().getById(id)?.name,
+                  );
                   // [小葵 2026-09-15 Blue 令] 指紋章頭像——AgentGlyph 取代首字圓圈
                   // （刀 2 D2.5 的指紋縮圖：同 ID 永遠同一張臉，身份的簽名在場）
                   return Column(
@@ -1573,14 +1804,15 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
               Builder(builder: (context) {
                 // [2026-08-26 共視修復] 頭像跟發言者走（msg.speakerId），
                 // 不跟當前 active 夥伴——切換時歷史泡泡不再集體變臉。
-                final speaker = msg.speakerId != null
-                    ? CompanionStore().getById(msg.speakerId!)
-                    : null;
-                // [2026-08-26 共視修復] 同上——無 speakerId 標「AI」不冒名
+                // [刀S 2026-12-26] 發言者查名移入 resolveSpeakerName（資料層）
+                // [2026-08-26 共視修復] 同上——無 speakerId 不冒名
                 // [指紋定律 2026-10-16 Blue] native-agent 具名＋品牌紫
-                final name = msg.speakerId == 'native-agent'
-                    ? '原生 Agent'
-                    : (speaker?.name ?? 'AI');
+                // [刀S 2026-12-26] 署名走資料層（system_speaker.dart）——
+                // 系統訊息顯示「系統」；未知來源不再顯示無身分的「AI」。
+                final name = resolveSpeakerName(
+                  msg.speakerId,
+                  companionNameOf: (id) => CompanionStore().getById(id)?.name,
+                );
                 // [小葵 2026-09-15 Blue 令] 指紋章頭像——AgentGlyph 取代首字圓圈
                 return Column(
                   mainAxisSize: MainAxisSize.min,
@@ -2772,6 +3004,9 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
   Widget build(BuildContext context) {
     final conv = _controller.currentConversation;
     final messages = conv?.messages ?? [];
+    // [刀④ 群組化轉錄 2026-12-24] 每次 build 重算投影（O(n)，n=訊息數；
+    // 純前端渲染层投影，資料層零改動）。
+    _projectedTranscript = projectTranscript(messages);
 
     // P4-r2: 移除內部對話列表 sidebar，對話列表已統一在左側 sidebar
     return Column(
@@ -2783,10 +3018,15 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
               : ListView.builder(
                   controller: _scrollController,
                   padding: const EdgeInsets.all(16),
-                  itemCount: messages.length,
+                  // [刀④ 群組化轉錄 2026-12-24] 掛載點：純前端投影器，
+                  // 相鄰同類工具訊息收成摘要列（不動資料層）。
+                  itemCount: _projectedTranscript.length,
                   itemBuilder: (context, index) {
-                    final msg = messages[index];
-                    return _buildMessageBubble(msg);
+                    final row = _projectedTranscript[index];
+                    return switch (row) {
+                      SingleRow(:final message) => _buildMessageBubble(message),
+                      ToolGroupRow() => _buildToolGroupRow(row),
+                    };
                   },
                 ),
         ),
@@ -2838,6 +3078,12 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
                 (_agentLoopTurn != null || _effectiveStage != null)) ||
             _agentLoopFinished)
           _buildAgentLoopProgress(),
+        // [confirm 倒數膠囊 2026-12-22] 危險指令確認倒數——狀態燈同側、不彈窗、
+        // 不搶 focus；沉默＝拒絕（超時自動 deny 判定在 service 端 ticker）。
+        if (_controller.currentConversation != null)
+          ConfirmCountdownCapsule(
+            conversationId: _controller.currentConversation!.id,
+          ),
         // 輸入框（含 VoiceStatusIndicator + VoiceButton）
         _buildInputBar(),
       ],
@@ -3007,31 +3253,38 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              if (ConversationActivityStore.instance.isRunning(conv.id)) ...[
-                // [intent-ack 2026-12-05 規格 §三] 黃燈——閘門自動續跑中
-                // （stage 直讀真相源；藍燈=思考中、黃燈=宣告未行動續跑中）
-                if (ConversationActivityStore.instance.stageOf(conv.id) ==
-                    'intent_ack') ...[
-                  const SizedBox(width: 6),
-                  BridgePulseDot(color: ds.accentYellow, size: 7),
-                  const SizedBox(width: 4),
-                  Text(
-                    '尚未執行',
-                    style: TierStyle.of(context, Tier.cardBody)
-                        .toTextStyle()
-                        .copyWith(color: ds.accentYellow, fontSize: 10),
-                  ),
-                ] else ...[
-                  const SizedBox(width: 6),
-                  BridgePulseDot(color: ds.accentBlue, size: 7),
-                  const SizedBox(width: 4),
-                  Text(
-                    '思考中',
-                    style: TierStyle.of(context, Tier.cardBody)
-                        .toTextStyle()
-                        .copyWith(color: ds.accentBlue, fontSize: 10),
-                  ),
-                ],
+              if (ConversationActivityStore.instance.isRunning(conv.id) ||
+                  ConfirmCountdownService.instance.pendingOf(conv.id) !=
+                      null) ...[
+                // [夥伴七狀態詞表 2026-12-22] 運行燈走七態——藍燈=思考中/執行中、
+                // 黃燈=暫停中（intent_ack 自動續跑同黃）、紫燈=等待你（confirm
+                // 倒數閘）、紅燈=出錯了。stage 直讀真相源，非裝飾。
+                ...() {
+                  final st = companionStateFor(
+                    conv.id,
+                    store: ConversationActivityStore.instance,
+                    confirmPendingProvider: (id) =>
+                        ConfirmCountdownService.instance.pendingOf(id) !=
+                        null,
+                  );
+                  final visual = companionStateVisual(
+                    context,
+                    st ?? CompanionState.thinking,
+                    rawStage: ConversationActivityStore.instance
+                        .stageOf(conv.id),
+                  );
+                  return [
+                    const SizedBox(width: 6),
+                    BridgePulseDot(color: visual.color, size: 7),
+                    const SizedBox(width: 4),
+                    Text(
+                      visual.label,
+                      style: TierStyle.of(context, Tier.cardBody)
+                          .toTextStyle()
+                          .copyWith(color: visual.color, fontSize: 10),
+                    ),
+                  ];
+                }(),
               ],
             ],
           ),
@@ -3197,6 +3450,130 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
   /// 底部輸入框 — 桌面原生風格
   ///
   /// [教練 Agent 2026-07-28] VoiceButton 在輸入框右側，不跳位、不遮擋發送鍵。
+  /// [刀⑥ 2026-12-24] 送出＋本地鏡像。只在「回應中送出」（isLoading，
+  /// 走插嘴路徑＝會進 AgentLoop queue 等整合）時入 dock；閒時送出直接
+  /// 落盤成 user 泡泡，dock 顯示反而干擾（下一幀收編＝閃一下，故不入列）。
+  void _sendWithQueuedMirror() {
+    final text = _messageController.text.trim();
+    if (kKnife6QueuedDockEnabled &&
+        text.isNotEmpty &&
+        _controller.isLoading) {
+      setState(() {
+        _queuedMirror = queuedMirrorAdd(
+          _queuedMirror,
+          QueuedMirrorEntry(
+            id: 'qm-${++_queuedMirrorSeq}',
+            text: text,
+            enqueuedAt: DateTime.now(),
+          ),
+        );
+      });
+    }
+    _controller.sendMessage();
+  }
+
+  /// [刀⑥ 2026-12-24] queued dock chip：截斷內容＋X 撤回＋點擊開全文
+  /// （Dialog＋Tier 先例比照 QuietReadDialog／bridge_desktop_screen
+  /// Tier.dialogBody 用法，不寫死顏色、不用 Material 預設字階）。
+  Widget _buildQueuedChip(QueuedMirrorEntry entry) {
+    final colors = BridgeDSColors.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: colors.surfaceGlass,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: colors.borderSubtle),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.hourglass_bottom_rounded,
+              size: 12, color: colors.textTertiary),
+          const SizedBox(width: 5),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 220),
+            child: GestureDetector(
+              onTap: () => _showQueuedFullText(entry),
+              child: Text(
+                queuedChipLabel(entry.text),
+                style: TierStyle.of(context, Tier.cardCaption)
+                    .toTextStyle()
+                    .copyWith(color: colors.textSecondary),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          GestureDetector(
+            onTap: () => setState(() {
+              _queuedMirror = queuedMirrorRemove(_queuedMirror, entry.id);
+            }),
+            child: Tooltip(
+              message: '撤回（訊息其實已送達，撤回僅收回排隊顯示）',
+              child: Icon(Icons.close_rounded,
+                  size: 12, color: colors.textMuted),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// [刀⑥ 2026-12-24] 排隊訊息全文彈窗（Dialog＋Tier 鐵則：
+  /// 標題 Tier.dialogTitle、內文 Tier.dialogBody、SelectableText）。
+  void _showQueuedFullText(QueuedMirrorEntry entry) {
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        final colors = BridgeDSColors.of(ctx);
+        return Dialog(
+          backgroundColor: colors.surfaceElevated,
+          insetPadding: const EdgeInsets.all(48),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: colors.borderDefault),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('排隊中的訊息（尚未被回合整合）',
+                      style: TierStyle.of(ctx, Tier.dialogTitle)
+                          .toTextStyle()
+                          .copyWith(fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 10),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: SelectableText(
+                        entry.text,
+                        style: TierStyle.of(ctx, Tier.dialogBody)
+                            .toTextStyle(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: Text('知道了',
+                          style: TierStyle.of(ctx, Tier.cardBody)
+                              .toTextStyle()),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildInputBar() {
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
@@ -3209,6 +3586,23 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          // [刀⑥ queued dock 2026-12-24] 排隊鏡像列——回應中送出的訊息
+          // （插嘴）在落盤收編前於輸入框上方掛一排 chip：內容截斷、
+          // 點 X 撤回、點擊看全文（比照 QuietReadDialog Dialog＋Tier 先例）。
+          // controller queue 不可讀（查證見 chat_display_triad.dart 檔頭），
+          // 此為「送出即本地鏡像」最小版，開關關＝零回歸。
+          if (kKnife6QueuedDockEnabled && _queuedMirror.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final entry in _queuedMirror)
+                    _buildQueuedChip(entry),
+                ],
+              ),
+            ),
           // VoiceStatusIndicator（對談中才顯示，不影響按鈕位置）
           if (_currentVoiceEngine.isConversationActive)
             Padding(
@@ -3437,11 +3831,18 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
                 icon: Icons.send,
                 color: BridgeDSColors.of(context).accentBlue,
                 tooltip: '送出',
-                onPressed: () => _controller.sendMessage(),
+                // [刀⑥ queued dock 2026-12-24] 送出同時本地鏡像——回應中
+                // （插嘴路徑）訊息要等 AgentLoop 下一輪才整合，落盤收編
+                // 前在 dock 可見。純 UI 旁路，不動 sendMessage 語意。
+                onPressed: _sendWithQueuedMirror,
               ),
               const SizedBox(width: 4), // [教練 Agent 2026-08-03] 等距 4px
-              // VoiceButton 永遠在最右邊
-              // [教練 Agent 2026-08-03] 短按 = 雙向對話，長按 = 語音輸入文字（iMessage 風格）
+              // [語音打字快捷鍵 2026-12-21 Blue 改拍板] 語音打字鈕取消掛載——
+              // 快速鍵設定改到系統設定頁；長按手勢保留在錄音鈕上。
+              // [教練 Agent 2026-08-03] 短按 = 雙向對話
+              // [語音打字快捷鍵 2026-12-21 Blue 改拍板] 錄音鈕維持雙手勢：
+              // 短按＝全雙工語音聊天、長按＝語音轉文字（放開送出）；
+              // 快速鍵路徑另行註冊於系統設定頁，与此互斥共存。
               VoiceButton(
                 mode: _voiceMode,
                 onToggle: _toggleVoiceConversation, // 短按

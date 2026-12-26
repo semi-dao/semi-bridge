@@ -648,8 +648,13 @@ class ProviderProfileStore {
       ),
       // === DGX ===
       // [DGX 2026-12-01] v6 種子——q38n 開光訓練品質考試模型
+      // [刀D 2026-12-26 Blue 令：dgx 全面功能] tier2→tier1 正名——q38n
+      // 已全面化（與 Hermes 主力同款），「小模型」前提（12-01）作廢。
+      // tier 只影響身分標示與路由偏好；lite 減重策略保留（30K 淹沒鐵證
+      // 是真的），但配備不得摳——配備面鑑別閘見 tool_seek_tool.dart
+      // topToolsFor relativeBand（刀D）。
       'dgx_qwen3.8-flash-next': ProviderProfile(
-        provider: 'dgx', model: 'qwen3.8-flash-next', tier: ProviderTier.tier2,
+        provider: 'dgx', model: 'qwen3.8-flash-next', tier: ProviderTier.tier1,
         // [Blue 令 2026-12-01 A 級衝刺] 0.3→0.1——工具呼叫取樣穩定化。
         // 病例（15:51 評測）：temp 0.3 同 payload 工具呼叫三抽一中
         // （run0 帶 tool call、run1/2 只出宣告文字）；temp 0 實測 2/3。

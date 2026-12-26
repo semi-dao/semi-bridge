@@ -54,13 +54,21 @@ class InjectPipeline {
 
   /// v3 主入口：M0 semantic top20 ＋ extraCandidates（K1）合併 → 槽位 → 預算。
   /// droppedCount 同步回傳（不用單例欄位）。
+  ///
+  /// [刀C 2026-12-26 一次檢索] 查詢從 `_clipQuery(turnInput)`（前 60 字）
+  /// 改為**完整 turnInput**——讓 M0 與 K1 兩條路用同一個 embedQuery 鍵，
+  /// 同輪第二次嵌入直接吃 EmbeddingService 快取（不重跑模型推論）。
+  /// 安全性論證：本函式走 `SearchMode.semantic`，_searchSemantic 正常路
+  /// 只用 query 做嵌入、**不跑 FTS**（FTS 僅嵌入失敗時的降級路）；剪短
+  /// 對純語意檢索無功能作用，拿掉＝零行為漂移。降級路（嵌入掛）拿到
+  /// 較長 FTS 字串，對 SQLite MATCH 無害。
   Future<InjectResult> enrichWith(
     String turnInput, {
     List<MemoryCandidate> extraCandidates = const [],
   }) async {
     final sw = Stopwatch()..start();
     final results = await HybridSearchService.instance.search(
-      query: _clipQuery(turnInput),
+      query: turnInput, // [刀C] 完整輸入——與 K1 路同鍵，共用一次嵌入
       mode: SearchMode.semantic,
       limit: 20,
     );
@@ -155,9 +163,7 @@ class InjectPipeline {
     );
   }
 
-  /// 檢索 query 用前 60 字（rune 安全）
-  String _clipQuery(String s) {
-    final runes = s.runes.toList();
-    return runes.length <= 60 ? s : String.fromCharCodes(runes.sublist(0, 60));
-  }
+  /// [刀C 2026-12-26] 原 `_clipQuery`（檢索 query 取前 60 字）已退役——
+  /// enrichWith 改吃完整 turnInput 與 K1 路同鍵共用嵌入。semantic 模式
+  /// 正常路不跑 FTS，剪短無功能作用；安全性論證見 enrichWith 註解。
 }

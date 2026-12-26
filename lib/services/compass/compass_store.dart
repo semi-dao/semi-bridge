@@ -12,8 +12,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqlite3/sqlite3.dart';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'compass_models.dart';
 
@@ -53,7 +54,8 @@ class CompassStore {
   /// [T12-③ test 2026-10-17] 測試隔離——關舊 db 開新 db（事件流不動：
   /// broadcast stream 關了全 App 訂閱者陪葬，dispose() 只給真關閉用）。
   /// singleton + 冪等 initialize 的組合會讓第一個測試的 handle 殘留
-  /// 到所有後續測試（寫到別人的庫）。每個測試 setUp 呼叫本方法換乾淨 db。
+  /// 到所有後續測試（寫到別人的庫）——這是「測試必雙 singleton 注入」
+  /// 鐵律的近親。每個測試 setUp 呼叫本方法換乾淨 db。
   @visibleForTesting
   Future<void> reopenForTest(String dbPath) async {
     _db?.close();

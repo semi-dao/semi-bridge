@@ -1,6 +1,6 @@
 // dedup_service.dart
 // [小葵 2026-09-09 Blue 令] 實體去重——同一張照片在多個授權根有副本
-// （阿川資料區/01_現況紀錄），分類層已合併但磁碟上占空間。
+// （Peter資料區/01_現況紀錄），分類層已合併但磁碟上占空間。
 //
 // 鐵則（Blue）：
 // - 檔案重複有它的意義——不主動刪除
@@ -36,7 +36,7 @@ class DedupService {
     try {
       // 授權根清單（與 AutoIngest 同源）
       final file = File(
-          '$home/Library/Application Support/farm.semiwasabi.bridgeApp/bridge_state/sandbox_roots.json');
+          '$home/Library/Application Support/<APP_SUPPORT_DIR>/bridge_state/sandbox_roots.json');
       if (await file.exists()) {
         final raw = await file.readAsString();
         // 簡單 JSON list
@@ -82,7 +82,7 @@ class DedupService {
     final candidates = <DedupCandidate>[];
     for (final paths in byHash.values) {
       if (paths.length < 2) continue;
-      // 正典挑選：數字前綴根（01_現況紀錄…）優先於人名根（阿川資料區）
+      // 正典挑選：數字前綴根（01_現況紀錄…）優先於人名根（Peter資料區）
       paths.sort((a, b) => _canonScore(b).compareTo(_canonScore(a)));
       final keep = paths.first;
       for (final dup in paths.skip(1)) {
@@ -100,7 +100,7 @@ class DedupService {
   int _canonScore(String path) {
     var s = 0;
     if (RegExp(r'/\d{2}_').hasMatch(path)) s += 10; // 數字前綴根=正典
-    if (path.contains('阿川資料區') || path.contains('備份')) s -= 5;
+    if (path.contains('Peter資料區') || path.contains('備份')) s -= 5;
     return s;
   }
 

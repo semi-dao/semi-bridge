@@ -371,7 +371,7 @@ class CrashGuard extends ChangeNotifier {
       final home = Platform.environment['HOME'];
       if (home == null || home.isEmpty) return false;
       flag = File(
-          '$home/Library/Application Support/bridge_app/$watchdogFlagName');
+          '$home/Library/Application Support/<APP_SUPPORT_DIR>/$watchdogFlagName');
     }
     try {
       if (!flag.existsSync()) return false;

@@ -25,7 +25,7 @@ from datetime import datetime
 
 BASE = 'http://127.0.0.1:8420'
 TOKEN_PATH = os.path.expanduser(
-    '~/Library/Application Support/farm.semiwasabi.bridgeApp/mcp_token')
+    '~/Library/Application Support/<APP_SUPPORT_DIR>/mcp_token')
 OPLOG_PATH = '/tmp/t10_benchmark_oplog.jsonl'
 REPORT_PATH = '/tmp/t10_benchmark_report.md'
 CAPS = {'_meta': {'io.modelcontextprotocol/clientCapabilities': {'tools': True}}}

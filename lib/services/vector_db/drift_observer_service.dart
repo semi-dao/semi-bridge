@@ -15,7 +15,7 @@
 //
 // 落盤：brain_state/drift_report_v1.json（冪等覆蓋重建，先 .tmp 再 rename）。
 // 路徑比照 void_scout_service 約定：$BRIDGE_BRAIN_STATE 覆寫 ??
-// ~/Library/Application Support/bridge_app/brain_state。
+// ~/Library/Application Support/<APP_SUPPORT_DIR>/brain_state。
 //
 // 可重跑：[DriftObserverService.runOnce()] 為正式重跑路徑（非一次性腳本）——
 // 指挥官重現單一行指令：
@@ -287,7 +287,7 @@ class DriftObserverService {
   static String get reportPath {
     final dir = instance.testReportDir ??
         Platform.environment['BRIDGE_BRAIN_STATE'] ??
-        '${Platform.environment['HOME']}/Library/Application Support/bridge_app/brain_state';
+        '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/brain_state';
     return '$dir/$reportFileName';
   }
 

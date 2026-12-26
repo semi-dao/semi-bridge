@@ -97,7 +97,7 @@
 1. **引擎搬遷**：ScheduleEngine 從 canvas_v2_workspace 移到 App 層級（bridge_desktop_screen 或獨立 service locator）——脫離 UI 生命週期，App 活著引擎就活著
 2. **掃全庫**：`_scanAndFire` 從 `getCanvasNodes(canvasId: X)` 改為掃全庫 schedule 節點；canvasId 降級為分類標籤
 3. **執行結果落盤**：新增 `schedule_runs.jsonl`（或 DB 表）：`{jobId, firedAt, success, outputType, outputPaths[], summary}`——列表的「上次」列與歷史頁的資料源。daemon 觸發紀錄（jsonl）保留，但執行結果由引擎寫
-4. **產出歸位**：排程產出的檔案統一進 `Application Support/farm.semiwasabi.bridgeApp/schedule_outputs/<jobId>/`——任意門有穩定的落點，不再散在深層快取
+4. **產出歸位**：排程產出的檔案統一進 `Application Support/<APP_SUPPORT_DIR>/schedule_outputs/<jobId>/`——任意門有穩定的落點，不再散在深層快取
 5. **現有相容**：門（ProjectDoor）含排程節點者自動獲得雙重視角，無排程的門照舊；`schedule_jobs.json` 格式不動（daemon 已穩定跑三天）
 
 ---

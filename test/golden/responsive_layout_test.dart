@@ -16,7 +16,7 @@ import 'package:bridge_app/core/responsive.dart';
 // [退役封存 2026-11-25 清潔刀] 被測頁已封存至 lib/screens/_ARCHIVED_dead_mobile_20261125/
 // （AGENTS.md 死代碼宣判：手機版舊結構，已被 mobile_chat_three_tier 三層結構取代）。
 // package: URI 禁底線開頭 hidden 段，故改相對路徑引用封存檔。
-import '../../lib/screens/mobile_design_showcase_screen.dart';
+import '../../lib/screens/_ARCHIVED_dead_mobile_20261125/mobile_design_showcase_screen.dart';
 import 'package:bridge_app/theme/bridge_design_system.dart';
 import 'package:bridge_app/theme/tier_style.dart';
 import 'package:bridge_app/theme/tier_registry.dart';

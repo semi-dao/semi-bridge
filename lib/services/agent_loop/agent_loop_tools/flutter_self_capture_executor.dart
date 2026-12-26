@@ -75,7 +75,7 @@ class FlutterSelfCaptureExecutor implements ScreenCaptureExecutor {
     return ScreenCaptureResult(
       screenshotPath: filePath,
       windowTitle: 'Bridge Desktop',
-      appBundleId: 'farm.semiwasabi.bridgeApp',
+      appBundleId: '<APP_SUPPORT_DIR>',
     );
   }
 

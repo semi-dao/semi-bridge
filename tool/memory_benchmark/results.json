@@ -58,7 +58,7 @@
       "fts_rank": 1
     },
     {
-      "query": "小夏 什麼時候要交設計稿？",
+      "query": "Chanel 什麼時候要交設計稿？",
       "note": "多人稱",
       "pipeline_rank": null,
       "fts_rank": 1
@@ -70,7 +70,7 @@
       "fts_rank": null
     },
     {
-      "query": "小菲 用什麼工具管理行程？",
+      "query": "Fifi 用什麼工具管理行程？",
       "note": "多人稱",
       "pipeline_rank": null,
       "fts_rank": null

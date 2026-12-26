@@ -137,7 +137,7 @@ class GrowthLedger {
     var p = '$home/Library/Application Support/bridge_app/causal_ledger.db';
     if (!File(p).existsSync()) {
       final alt =
-          '$home/Library/Application Support/bridge_app/causal_ledger.db';
+          '$home/Library/Application Support/<APP_SUPPORT_DIR>/causal_ledger.db';
       if (File(alt).existsSync()) return alt;
     }
     return p;

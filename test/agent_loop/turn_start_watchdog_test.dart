@@ -48,8 +48,25 @@ void main() {
       expect(src.contains('回合啟動掛死'), isTrue, reason: '紅字文案必須在場');
       expect(src.contains('_turnStartRetryCount < 1'), isTrue,
           reason: '重發上限一次（防狗自咬循環）');
-      expect(src.contains('重發也沒能叫醒本輪'), isTrue,
-          reason: '二度失敗的誠實收尾文案必須在場');
+      // [刀S 2026-12-26] 文案如實——「重發也沒能叫醒本輪」（宣稱重發在場）
+      // 退役，改為「不再自動重發（已重發過一次）」（二度不重發的誠實收尾）
+      expect(src.contains('不再自動重發（已重發過一次）'), isTrue,
+          reason: '二度不重發的誠實收尾文案必須在場');
+    });
+
+    test('[刀S 2026-12-26] 咬合紅字不得宣稱「自動重發」（假成功）', () {
+      final f = src.indexOf('Future<void> _watchdogBite(Duration elapsed)');
+      final g = src.indexOf('void _appendSystemNotice(String msg)');
+      expect(f, greaterThan(0));
+      expect(g, greaterThan(f));
+      final bite = src.substring(f, g);
+      final n = bite.indexOf("_appendSystemNotice('這輪卡住了：");
+      expect(n, greaterThan(0));
+      final first = bite.substring(n, n + 200);
+      expect(first.contains('我已中止這一輪'), isTrue,
+          reason: '咬合紅字只宣稱已發生的事');
+      expect(first.contains('自動重發'), isFalse,
+          reason: '咬合紅字不得宣稱自動重發（病例 12-26 10:51：宣稱重發、對話寂靜）');
     });
 
     test('_activityFinish 清狗（正常結束不誤咬）', () {

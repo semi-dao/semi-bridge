@@ -22,7 +22,7 @@
 //
 // 落盤：brain_state/reflection_collide_v1.json（冪等覆蓋重建，先 .tmp 再
 // rename）。路徑比照 void_scout_service 約定：$BRIDGE_BRAIN_STATE 覆寫 ??
-// ~/Library/Application Support/bridge_app/brain_state。
+// ~/Library/Application Support/<APP_SUPPORT_DIR>/brain_state。
 //
 // 掛接：v0 純服務＋手觸發 [runReflectionCollide()]。
 // 【C1 發車 2026-12-20】上排程——比照 void_scout runGuarded 現成先例：
@@ -320,7 +320,7 @@ class ReflectionCollideService {
   static String get reportPath {
     final dir = instance.testReportDir ??
         Platform.environment['BRIDGE_BRAIN_STATE'] ??
-        '${Platform.environment['HOME']}/Library/Application Support/bridge_app/brain_state';
+        '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/brain_state';
     return '$dir/$reportFileName';
   }
 

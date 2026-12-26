@@ -28,6 +28,7 @@ class ChatInputBar extends StatefulWidget {
     required this.onClearDraft,
     this.onNewConversation,
     this.onDispatchTask, // [隊友訊息流 C3] 派工鈕——null 時不顯示
+    this.trailingAfterSend, // [語音打字鈕分離 2026-12-21] 發送鈕右邊插槽
   });
 
   final TextEditingController controller;
@@ -41,6 +42,10 @@ class ChatInputBar extends StatefulWidget {
   /// [隊友訊息流 C3 2026-09-08] 派工——把輸入框文字直接派給背景夥伴。
   /// Phase 1 明示派工（設計稿 §4.1）：按下去 = 明確 TaskSession，零誤判。
   final VoidCallback? onDispatchTask;
+
+  /// [語音打字鈕分離 2026-12-21 Blue 拍板] 發送鈕右邊的插槽（例：語音打字鈕）。
+  /// 預設 null＝不影響既有版面。
+  final Widget? trailingAfterSend;
 
   @override
   State<ChatInputBar> createState() => _ChatInputBarState();
@@ -193,6 +198,11 @@ class _ChatInputBarState extends State<ChatInputBar> {
                     child: Icon(Icons.send, color: ds.textPrimary),
                   ),
                 ),
+                // [語音打字鈕分離 2026-12-21 Blue 拍板] 發送鈕右邊插槽
+                if (widget.trailingAfterSend != null) ...[
+                  const SizedBox(width: 8),
+                  widget.trailingAfterSend!,
+                ],
               ],
             ),
             // [教練 Agent 2026-07-29] 輸入框下方小字提示

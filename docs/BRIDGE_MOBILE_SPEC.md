@@ -10,7 +10,7 @@
 ## 0. 本文件與舊文件的關係
 
 - **取代 2026-09-20 [PHASE_G_TIMELINE §3.5 借鑑 1](PHASE_G_TIMELINE.md) 的保守調**：當時寫「不能做成另一個桌面、不能是被動遙控器」→ **2026-10-30 Blue 拍板「手機就是完整遙控」，以本文為準**。舊文件 §3.5 保留作歷史，衝突時本文勝出。
-- 2026-08-10 手機版宣告刪除（見 [AGENTS.md](../AGENTS.md)）：殘檔（pairing screen / mobile_bridge_client / widgets/mobile/）仍留檔不觸發——**§6.1 的「回收」指協議層（訊息格式/握手/QR 格式/8 測試）原樣沿用；client 端 UI 與連線生命週期碼依本文靈魂重寫、舊碼僅供邏輯參考**。
+- **📱 手機端已復活並落地（2026-11-23 文件對齊，Blue 令「消滅殭屍敘事」）**：8/10 的「手機版宣告刪除」是指**舊手機版**（殘檔 pairing screen / mobile_bridge_client / widgets/mobile/ 留檔不觸發）。**手機端已於 2026-11 月以「v6 直連形態」復活成為主力**：11-16 搭橋戰役打通 IPv6 直連全鏈（gateway dual-stack anyIPv6＋QR 帶 v6 候選＋did 機器身分證一機一筆＋token 綁 desktopId＋re-pair 不停機，詳 §6.5）、對話頁 v2 小隊系統（§9.2 步驟 1→4 全數完成）、此刻頁 v2、任務面板/斷線偵測/重連上限 5→30。**Blue 已完成 5G 實境出門測試 ✅（2026-11-23 回報）**。任何文件或 session 再寫「手機版已作廢」即為過時敘事，以 git log 與本節為準。
 - 本文是 [共視宣言](COVISION_MANIFESTO.md)「共同看見」從桌面延伸到口袋的具體化，資安架構對位 [資料主權宣言](DATA_SOVEREIGNTY_MANIFESTO.md)（金鑰匙／DataPathGate 精神）。
 
 ---
@@ -184,7 +184,7 @@
 
 - [x] **通訊協議** ✅ 2026-10-30 拍板：8787 門面＋8420 引擎室（→ §6.1）
 - [x] **推播基礎設施** ✅ 2026-10-30 拍板 A：**主機直送 APNs**（零自營伺服器；不採 Firebase）。⚠️（紅隊 #17 修訂）APNs 為**可信第三方中繼**（Apple 營運），僅承載開放層明文；自建 App 的開源用戶需自備 Apple Developer 帳號取得推播憑證，或選用內網區域推播模式。紀律條款＋機制：通知文字只放開放層內容，**APNs 送出前過輸出濾網**（比對機密層實體清單，命中即降級為「有新報告，請開 App 查看」）——LLM 轉譯若幻覺塞入帳本數字，濾網攔截，不只靠紀律。
-- [x] **iOS / Android 先後** ✅ 2026-10-30 拍板：**iOS 先行**（Blue 口袋=iPhone 狗糧機），Android 緊追不砍規格。彈藥盤點：Apple 開發憑證現成（<APPLE_DEV_EMAIL>）＋`ios/` target 骨架 8 月時代已存在。彩蛋：iPhone 原生支援安全鑰匙 NFC——農場版紀念品鑰匙在手機端感應，iOS 反而最順。
+- [x] **iOS / Android 先後** ✅ 2026-10-30 拍板：**iOS 先行**（Blue 口袋=iPhone 狗糧機），Android 緊追不砍規格。彈藥盤點：Apple 開發憑證現成（semiwasabi@icloud.com）＋`ios/` target 骨架 8 月時代已存在。彩蛋：iPhone 原生支援安全鑰匙 NFC——農場版紀念品鑰匙在手機端感應，iOS 反而最順。
 - [x] **離線行為** ✅ 2026-10-30 拍板：首頁顯示**上次快照＋時間戳**（誠實標灰不裝活著）；聊天輸入保留但標「離線中，訊息重連後送出」（排隊不吞）；禁止假裝連線/轉圈騙人/整頁空白——對位「寧紅字不假成功」UI 誠實鐵則。
 - [x] **鑰匙遺失復原** ✅ 2026-10-30 拍板三層保險：①日常=主機前重新配對新鑰匙（親臨主機=天然身份驗證，舊鑰即廢）②保險=出廠附雙生備用鑰匙（分開存放）③核彈級=一次性復原碼（刮刮卡式）觸發重鑄儀式（全部金鑰重生成、手機全部重新認親）。
 - [x] **農場版主機選型** ✅ 2026-10-30 拍板「雙機三明治」：
@@ -304,6 +304,42 @@ Claude 手機（iPhone）的對話頁排版邏輯——**它沒有把手機當�
 - 側欄/彈窗字級走 Tier、色走 BridgeDSColors（禁 Material 預設）
 - 寧紅字不假成功：小隊執行狀態即時真值（跑著/等待回報/已完成三態燈）
 - 手機版任何改動更新 kMobileBuildStamp
+
+### 9.5 L1 左欄正式版（Blue 2026-11-24 設計令，夜戰線）
+
+> 現行 mobile_chat_three_tier.dart 的 L1 是過渡版（大廳＋門 id 前 8 碼）。本節為正式版結構，UI 鐵則照 9.4。
+
+**結構（由上至下）**：
+
+1. **「＋」新增按鈕**（欄位最頂）→ 兩選項：
+   - **新增對話**：可選「一般對話 / 專案對話」（專案對話=選 ProjectDoor 綁 projectDoorId）
+   - **新增群組**：使用者自訂群組；可將多個既有對話移入，也可群組內直接「新增對話」
+2. **大廳**——全部對話列表，標題＋樹狀分類（parentThreadId 縮排，§9.2-2）
+3. **一般對話**——一般對話列表，標題＋樹狀分類
+4. **專案對話**——所有專案任務對話列表（projectDoorId 非空＋taskBinding 頻道）
+5. **新增群組**（第二個入口，列表之後）→ 建自訂群組
+6. **自訂群組區**——例：「工作記錄群組」「家庭生活群組」（使用者自訂、可多個），各含 標題＋樹狀分類
+
+**互動**：對話圖示**長按放開**＝跳出「編輯縮圖」選項（換縮圖/上傳縮圖）。
+
+**輸入欄＝agent 選擇器（Blue 2026-11-24 令）**：桌面版輸入欄下方那條的排版照搬——輸入列＋**選 Agent→選模型→選模式**整合在一起（輸入欄左側或上方列）。L1 底部的裝飾人物圓標（mockup 殘留）**刪除**。
+
+**Agent 指紋章（Blue 2026-11-24 令＋修正）**：指紋章出現在**對話列表（L2 卡片）裡**——不是最左欄縮圖那邊（左欄不放）。每張對話卡看得出該對話的 agent 身分（頭像/名稱標記），與桌面版同一套指紋章語彙。
+
+**移植事實（2026-11-24 偵察定案，/tmp/mobile_agent_selector_spec.md）**：
+- 指紋章=AgentGlyph（widgets/trust/agent_glyph.dart，純函式 identicon 零依賴可直接 import）；name 三規則：native-agent→原生 Agent、CompanionStore.getById→名、null→AI（不冒名）
+- 桌面輸入列順序＝[模型 chip AgentModelSelector]→[TextField]→[模式 chip ChatModePicker]→[送出]；選 Agent 在對話歸屬（companionId）不在輸入欄
+- gateway 缺口：conversationHistory 不帶 model；conversationAppend 無 provider/mode 參數（手機切換需補）；companionList 端點缺（speakerId→夥伴名）
+- 落地順序 P0 指紋章（零 gateway 改動）→ P1 chip UI 複用唯讀 → P2 append 帶參數
+
+**任務面板三按鈕（Blue 2026-11-24 令；mockup=作戰室 BRIDGE/task_panel_mockup_2026-11-24.png——圖A/圖B 設計草稿）**：
+- 任務卡 v2（圖A）：前次成敗（✓綠/✗紅）＋產出檔案清單（檔名+時間，向量庫入庫筆數行）＋雙按鈕「向量庫預覽」「進入討論」
+- 三點選單（圖B）：暫停中→「啟動」／複製成新任務／刪除
+- 疊加 Blue 三按鈕令：①向量庫快查（=圖A 向量庫預覽）②快進任務對話（=圖A 進入討論）③「上線/下架」（小字：排程任務啟停）＋「執行/停止」（小字：現在執行一次）——上線下架對應排程啟停（圖B 選單語彙），執行=立即跑一次
+
+**資料面**：
+- 分區過濾皆在既有 conversationList payload 上做（kind/projectDoorId/parentThreadId 已有）；群組成員=conversation 加 `groupId` 欄（本地 store 起，gateway 後補）
+- 縮圖=conversation 加 `thumbPath` 欄；上傳走既有 vault 圖片通道
 
 ## 10. 修訂紀錄
 

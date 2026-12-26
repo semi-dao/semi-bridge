@@ -46,7 +46,7 @@ class K1AutoTrainer {
     var p = '$_home/Library/Application Support/bridge_app/causal_ledger.db';
     if (!File(p).existsSync()) {
       p = '$_home/Library/Application Support/'
-          'farm.semiwasabi.bridgeApp/causal_ledger.db';
+          '<APP_SUPPORT_DIR>/causal_ledger.db';
     }
     return sqlite3.open(p);
   }
@@ -55,7 +55,7 @@ class K1AutoTrainer {
     // 陷阱 #58：bridge_app/ 目錄下的 brain_container.db 可能是 0-byte
     // 符號層；真庫在 farm 目錄（EventLedger 走 BrainDatabase 同源）。
     final p = '$_home/Library/Application Support/'
-        'farm.semiwasabi.bridgeApp/brain_container.db';
+        '<APP_SUPPORT_DIR>/brain_container.db';
     return sqlite3.open(p);
   }
 

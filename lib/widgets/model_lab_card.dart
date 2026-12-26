@@ -159,7 +159,8 @@ class _ModelLabCardState extends State<ModelLabCard> {
       startedAt: DateTime.now(),
     ));
     try {
-      await _runLabTest(photos, labUrl, engineId, runtime, onPhase, onProgress, mainWasRunning);
+      await _runLabTest(photos, labUrl, engineId, runtime, onPhase, onProgress, mainWasRunning,
+          isAborted: isAborted);
     } finally {
       BackgroundTaskRegistry.instance.finish('model_lab_quicktest');
       if (mainWasRunning) {
@@ -177,8 +178,9 @@ class _ModelLabCardState extends State<ModelLabCard> {
     LocalModelRuntimeService runtime,
     void Function(String) onPhase,
     void Function(double) onProgress,
-    bool mainWasRunning,
-  ) async {
+    bool mainWasRunning, {
+    required bool Function() isAborted, // [審計修 2026-10-16] 中止旗標接線
+  }) async {
     await runtime.startLabServer(engineId);
     // 等就緒（Swift 端標記 labServer.status=running；輪詢最多 60s）
     var labReady = false;
@@ -208,6 +210,11 @@ class _ModelLabCardState extends State<ModelLabCard> {
     _lastQuickOkCount = 0;
     final perPhoto = <Map<String, dynamic>>[];
     for (var i = 0; i < photos.length; i++) {
+      // [小葵 2026-10-16 審計修] 中止旗標通電——isAborted 接了線沒人檢查
+      if (isAborted()) {
+        onPhase('已中止（完成 $i/${photos.length} 張）');
+        break;
+      }
       onProgress((i + 1) / photos.length);
       onPhase('快測中 ${i + 1}/${photos.length}：${_baseName(photos[i])}');
       final sw = Stopwatch()..start();
@@ -247,6 +254,7 @@ class _ModelLabCardState extends State<ModelLabCard> {
     final report = ModelLabReport(
       id: 'quick_${DateTime.now().millisecondsSinceEpoch}',
       challengerName: '${_engineDisplayName(_engineModelId ?? '未知')}（快測基準）',
+      challengerModelId: _engineModelId, // [審計修] 直接記 modelId 供採用鈕使用
       incumbentName: '',
       createdAt: DateTime.now(),
       photoCount: photos.length,
@@ -371,10 +379,14 @@ class _ModelLabCardState extends State<ModelLabCard> {
             style: TierStyle.of(context, Tier.dialogBody).toTextStyle()),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('先不用')),
+          // [小葵 2026-10-16 審計修] 全測未實作——按鈕改誠實佔位（降飽和＋標未開放），
+          // 不再引導使用者期待後只收到 SnackBar
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: colors.accentPurple),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('跑全測')),
+            style: FilledButton.styleFrom(
+              backgroundColor: colors.accentPurple.withValues(alpha: 0.35),
+            ),
+            onPressed: null, // 全測實作前不給按
+            child: const Text('跑全測（下一版開放）')),
         ],
       ),
     );
@@ -516,10 +528,18 @@ class _ModelLabCardState extends State<ModelLabCard> {
 
   /// [金礦2] 採用測試引擎為現役——把快測引擎升格主生產線
   Widget _adoptButton(dynamic r, BridgeDSColors colors) {
+    // [審計修 2026-10-16] modelId 優先取報告欄位（challengerModelId），
+    // 舊報告 fallback 名稱字串反推；再沒有→顯示「採用需重測」而非靜默消失
     final name = (r.challengerName as String?) ?? '';
-    final modelId = name.contains('12B') ? 'gemma-4-12b-q4'
-        : name.contains('E4B') ? 'gemma-4-e4b-q4' : null;
-    if (modelId == null) return const SizedBox.shrink();
+    final modelId = (r.challengerModelId as String?) ??
+        (name.contains('12B') ? 'gemma-4-12b-q4'
+            : name.contains('E4B') ? 'gemma-4-e4b-q4' : null);
+    if (modelId == null) {
+      return Text('採用為現役：此報告較舊（未記錄 modelId）——重跑快測即可採用',
+          style: TierStyle.of(context, Tier.cardCaption)
+              .toTextStyle()
+              .copyWith(color: colors.textMuted));
+    }
     return TextButton.icon(
       onPressed: () => _adoptEngine(modelId),
       icon: Icon(Icons.verified_outlined, size: 14, color: colors.accentPurple),

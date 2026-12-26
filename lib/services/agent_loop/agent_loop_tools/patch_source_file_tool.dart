@@ -9,9 +9,8 @@
 
 import 'dart:io';
 import '../agent_tool.dart';
-import '../../../core/dev_paths.dart';
 
-const _projectRoot = '<HOME>/Developer/bridge_app';
+const _projectRoot = _repoRoot;
 
 class PatchSourceFileTool extends AgentTool {
   @override

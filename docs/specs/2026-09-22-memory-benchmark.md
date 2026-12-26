@@ -33,7 +33,7 @@ dart run tool/memory_benchmark/run_benchmark.dart
 ```
 
 加新測例：在 `queries` 加一條，`expected_content_substring` 必須是 corpus 某 content 的**精確子字串**。
-涵蓋類型：偏好/事實/暫時事實（expires_at）/多人稱（小夏/阿川/小菲/Blue）/新舊版本衝突（superseded_by）/專案事實。
+涵蓋類型：偏好/事實/暫時事實（expires_at）/多人稱（Chanel/Peter/Fifi/Blue）/新舊版本衝突（superseded_by）/專案事實。
 
 ## 首跑基準（2026-09-22，25 queries × 32 corpus）
 

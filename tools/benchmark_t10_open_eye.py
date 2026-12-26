@@ -18,7 +18,7 @@ import urllib.request
 
 BASE = 'http://127.0.0.1:8420'
 TOKEN_FILE = os.path.expanduser(
-    '~/Library/Application Support/farm.semiwasabi.bridgeApp/mcp_token')
+    '~/Library/Application Support/<APP_SUPPORT_DIR>/mcp_token')
 REPORT_PATH = os.path.expanduser(
     '~/Developer/bridge_app/test/reports/t10_benchmark_report.json')
 OPLOG_PATH = os.path.expanduser(

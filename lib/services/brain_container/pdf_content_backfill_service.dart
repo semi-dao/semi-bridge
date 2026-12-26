@@ -14,7 +14,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:sqlite3/sqlite3.dart';
-import '../../core/dev_paths.dart';
 
 import 'brain_database.dart';
 import 'embedding/embedding_service.dart';
@@ -52,7 +51,7 @@ class PdfContentBackfillService {
     final rows = db.select('''
       SELECT id, folder_root, file_path, file_name, display_title
       FROM asset_index
-      WHERE COALESCE(embed_source,'') NOT IN ('content', 'identity')
+      WHERE COALESCE(embed_source,'') NOT IN ('content', 'identity', 'unreadable', 'encrypted', 'scanned_pdf')
         AND LOWER(COALESCE(file_ext,'')) = '.pdf'
     ''');
 
@@ -155,7 +154,7 @@ class PdfContentBackfillService {
 
   String _appDir() {
     // helper 在 repo tools/（dev 機）；打包後 App 不含——fallback 用絕對路徑找
-    final dev = Directory('<HOME>/Developer/bridge_app');
+    final dev = Directory(_repoRoot);
     if (File('${dev.path}/$_helperPath').existsSync()) return dev.path;
     return Directory.current.path;
   }

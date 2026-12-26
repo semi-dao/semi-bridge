@@ -27,7 +27,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import '../core/dev_paths.dart';
 
 /// 單件行李的掃描結果
 class MigrationItem {
@@ -114,7 +113,7 @@ class ScanFindings {
 
 /// 大搬家服務——掃描 Hermes 目錄、產出遷移清單、執行搬遷
 class HermesMigrationService {
-  static const hermesHome = '<HOME>/.hermes';
+  static const hermesHome = '${Platform.environment['HOME']}/.hermes';
 
   /// 掃描貨源，產出遷移清單（不寫任何東西）
   Future<List<MigrationItem>> scan() async {
@@ -265,7 +264,7 @@ class HermesMigrationService {
     // 報告存檔（App Support 目录）
     try {
       final home = Platform.environment['HOME'] ?? '';
-      final reportFile = File('$home/Library/Application Support/farm.semiwasabi.bridgeApp/migration_report.json');
+      final reportFile = File('$home/Library/Application Support/<APP_SUPPORT_DIR>/migration_report.json');
       await reportFile.writeAsString(
           const JsonEncoder.withIndent('  ').convert(report.toJson()));
     } catch (_) {}
@@ -285,7 +284,7 @@ class HermesMigrationService {
 
     final home = Platform.environment['HOME'] ?? '';
     final pendingFile = File(
-        '$home/Library/Application Support/farm.semiwasabi.bridgeApp/migration_pending_schedules.json');
+        '$home/Library/Application Support/<APP_SUPPORT_DIR>/migration_pending_schedules.json');
     List<Map<String, dynamic>> pending = [];
     if (await pendingFile.exists()) {
       final pd = jsonDecode(await pendingFile.readAsString());
@@ -332,7 +331,7 @@ class HermesMigrationService {
       throw 'sqlite3 讀取失敗: ${result.stderr}';
     }
     final outDir = Directory(
-        '$home/Library/Application Support/farm.semiwasabi.bridgeApp/migration_artifacts');
+        '$home/Library/Application Support/<APP_SUPPORT_DIR>/migration_artifacts');
     await outDir.create(recursive: true);
     // -json 輌窗格式：[{...},{...}]——轉逐行
     final raw = (result.stdout as String).trim();
@@ -368,7 +367,7 @@ class HermesMigrationService {
 
     final home = Platform.environment['HOME'] ?? '';
     final outDir = Directory(
-        '$home/Library/Application Support/farm.semiwasabi.bridgeApp/migration_artifacts');
+        '$home/Library/Application Support/<APP_SUPPORT_DIR>/migration_artifacts');
     await outDir.create(recursive: true);
     await File('${outDir.path}/profile_$name.md').writeAsString(buffer.toString());
     return 'profile $name 記憶已存（migration_artifacts/profile_$name.md）';

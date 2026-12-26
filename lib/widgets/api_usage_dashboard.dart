@@ -93,7 +93,7 @@ class _ApiUsageDashboardState extends State<ApiUsageDashboard> {
     // [GaugePod 收編 Blue 令 2026-12-05] 「API」按鈕改開儀表板獨立窗
     // （GaugePod 玻璃水晶球三球，:8799）——取代原本 App 內下拉彈窗。
     // 視窗跟星系窗同款「獨立 NSWindow＋WKWebView」架構（Swift 端
-    // openGaugeWindow）。收集器 = launchd bridge_app.gauge-pod
+    // openGaugeWindow）。收集器 = launchd <BUNDLE_ID>.gauge-pod
     // （:8799 每 20 秒一採）；原 -ui 懸浮艙已由 launchd 卸下歸 App。
     // 收集器沒活（窗開起來會空白）→ fallback 走原本的輕量彈窗不空轉。
     _openGaugeWindow();

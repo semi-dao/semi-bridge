@@ -39,7 +39,7 @@ class HermesLosslessImporter {
     final home = Platform.environment['HOME'] ?? '';
     return File(p.join(
       home,
-      'Library', 'Application Support', 'bridge_app',
+      'Library', 'Application Support', '<APP_SUPPORT_DIR>',
       'migration_artifacts', 'conversations_lossless.jsonl',
     ));
   }

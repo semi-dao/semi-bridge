@@ -1,0 +1,41 @@
+{
+  "verdict": "fix",
+  "issues": [
+    {
+      "title": "草稿未實作任何測試，驗收式完全未覆蓋",
+      "detail": "檔案只有 TODO、import 與 ignore_for_file，沒有 testWidgets/test 斷言；無法驗證 offline 快照時間戳、排隊訊息重連後依序送出、狀態物件不含 loading-forever。"
+    },
+    {
+      "title": "SPEC 的「誠實標灰/不裝活著」未測",
+      "detail": "SPEC §7 要求 offline 時 UI 誠實標灰、不裝活著；草稿未斷言 offline 狀態顯示離線標記、不出現 online/假連線/轉圈狀態。"
+    },
+    {
+      "title": "SPEC 的「禁止整頁空白/轉圈騙人」未測",
+      "detail": "缺少 HomeScreen 渲染測試，未驗證 offline 時仍顯示上次快照而非空白頁，且不會出現 CircularProgressIndicator 或無限 loading 狀態。"
+    },
+    {
+      "title": "快照內容與時間戳語意未測",
+      "detail": "SPEC 要求顯示上次快照＋時間戳；草稿未驗證 snapshot content 存在、時間戳屬於上次快照而非當前時間，也未驗證時間戳格式/可讀性。"
+    },
+    {
+      "title": "輸入框保留與排隊標記未測",
+      "detail": "SPEC 要求聊天輸入保留但標「離線中，訊息重連後送出」；缺少測試輸入框在 offline 時仍可打字、顯示排隊標記、不會被禁用或吞掉輸入。"
+    },
+    {
+      "title": "排隊訊息重連後自動依序送出未測",
+      "detail": "驗收式要求重連後依序送出，但草稿無模擬 offline 輸入多則訊息、觸發 reconnect、assert send order 與不吞訊息。"
+    },
+    {
+      "title": "狀態機 online/offline 兩態限制未測",
+      "detail": "期望行為明確為 online/offline 兩態；缺少測試 HomeStateMachine 不允許 loading/reconnecting/unknown 等第三態，或至少這些態不得偽裝 online/造成空白。"
+    },
+    {
+      "title": "API 契約未定義，可能無法驗證 SPEC",
+      "detail": "Draft 以 TODO 代替 HomeSnapshot/HomeStateMachine/HomeScreen，未暴露 offline snapshot timestamp、queue、reconnect 事件與 honest UI state；若實作以硬編碼 online/loading 或內部狀態，測試將無法防止違反 §7。"
+    },
+    {
+      "title": "ignore_for_file 可能掩蓋缺實作",
+      "detail": "忽略 undefined_* 讓草稿看似可分析，但 production API 缺失時仍不能執行；應以明確 contract test 或 fail-fast 取代，避免假性通過。"
+    }
+  ]
+}

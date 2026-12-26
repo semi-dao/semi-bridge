@@ -27,13 +27,35 @@ import 'agent_loop/agent_task_inbox.dart';
 import 'agent_loop/task_prompt_enhancer.dart'; // [教練 Agent 2026-07-18] 自然語言 prompt 增強
 import 'agent_loop/task_chain_controller.dart'; // [教練 Agent 2026-07-18] 多步任務鏈
 import 'agent_loop/agent_checkpoint.dart'; // [教練 Agent 2026-07-18] Checkpoint 協議
+import 'agent_loop/agent_loop_prompt_builder.dart'; // [OPTIMIZE 丙4 2026-11-25] 雙軌人格統一（B-07）
+import 'agent_loop/m2_persona_service.dart'; // [OPTIMIZE 丙4] M2 語氣層
+import 'skills/skill_prompt_injector.dart'; // [OPTIMIZE 丙4] skills 注入
+import 'life_tree/life_tree_store.dart'; // [總檢2.0 丙4真接線] 夢藥
+import 'growth/growth_ledger.dart'; // [RSI P2] lesson_cited 計數 emit
 import 'persona_manager.dart';
 
+import 'conversation_activity_store.dart'; // [急救刀E3 2026-12-25] 無主迴路納管
 import 'storage_service.dart'; // [教練 Agent 2026-07-18] Provider 偵測
 import 'provider_router.dart'; // [教練 Agent 2026-07-22] 動態 Agent 路由
 import 'provider_registry.dart'; // [教練 Agent 2026-07-30] 動態模型選擇
 import 'api_service.dart'; // [教練 Agent 2026-07-18] 預設模型查詢
 import 'brain_container/embedding/embedding_service.dart'; // [教練 Agent 2026-07-22] embedding for knowledge retrieval
+
+/// [急救刀E3 2026-12-25] run 註冊表条目——該 run 的中斷手段（一個閉包）。
+/// 旗標翻轉天然冪等，不需额外收尾狀態。
+class _NativeRunHandle {
+  final void Function() cancel;
+  _NativeRunHandle({required this.cancel});
+}
+
+/// [急救刀E3 2026-12-25] 外部任務 per-task 中斷旗標——用盒裝而非區域 bool，
+/// 讓 abortExternalRun(taskId) 打到的旗標與 run() 的 isCancelled 讀的是
+/// 同一個物件（區域變數閉包會各自複製、打不到執行中的 run）。
+class _ExternalRunCancel {
+  bool _cancelled = false;
+  bool get cancelled => _cancelled;
+  void cancel() => _cancelled = true;
+}
 
 class NativeAgentLoop {
   /// [身份] 原 KnowledgeIndexer.coreIdentity 內聯保留（退役 2026-09-22）
@@ -56,9 +78,9 @@ class NativeAgentLoop {
 - 沒有事做時保持安靜，不亂說話
 
 ## 專案路徑
-- 原始碼：<HOME>/Developer/bridge_app
-- 設計文件：/data/bridge-project/02-架構設計/
-- App container：~/Library/Containers/farm.semiwasabi.bridgeApp/''';
+- 原始碼：${Platform.environment['HOME']}/Developer/bridge_app
+- 設計文件：/data/橋樑計劃/02-架構設計/
+- App container：~/Library/Containers/<APP_SUPPORT_DIR>/''';
 
   final AgentLoop _agentLoop;
   final AgentEventBus _eventBus;
@@ -92,6 +114,110 @@ class NativeAgentLoop {
   // [教練 Agent 2026-07-23] 避免心跳重複提醒 — 同一次閒置期間只說一次
   bool _hasSpokenOnIdle = false;
 
+  // ═══════════════════════════════════════════════════
+  // [急救刀E3 2026-12-25] 無主迴路納管——run 註冊表＋中斷傳導
+  //
+  // 病例：空轉體走 _handleExternalTask，其 _agentLoop.run() 不傳 isCancelled
+  // → agent_loop.dart 每輪取消檢查（:1209）形同虛設，且未向
+  // ConversationActivityStore 登記 → /abort_turn 查三 controller isLoading
+  // 全偽回 stopped:false。本刀把本檔全部 7 處 run() 納管：
+  // 1. 每處 run() 傳 isCancelled → 指向下列 run 註冊表（real run 共用一個
+  //    旗標：任何 abort 停所有在跑的 run，與 stop() 語意一致）。
+  // 2. 執行期間向 ConversationActivityStore start+registerStop（比照
+  //    chat_controller._activityStart 模式），讓側欄狀態燈與斷頭台
+  //    （requestStop→ActivityStore）「看得見」這條迴路；結束後
+  //    finish(owner:)+除名。
+  // 3. 外部任務路另設 per-task 旗標——abortExternalRun(taskId) 精準停單項
+  //    任務，abortAllExternalRuns() 全停（檔內公開 API，E4/斷頭台接線用；
+  //    本刀不動 bridge_mcp_server.dart / chat_controller.dart）。
+  // key 選擇（不新增平行真相源）：外部任務以 taskId 作 ActivityStore 的
+  // 對話 id 槽位（ConversationActivityStore.start 現成語意=任意字串 key，
+  // 與 chat_controller 傳 conversation.id 同源單例）；其他事件路
+  // （annotation/workflow/idle/checkpoint）無對話 id，只做 isCancelled
+  // 半套＋檔內公開 abort，誠實不假造登記。
+  // ═══════════════════════════════════════════════════
+
+  /// 所有經本檔發起的 run 共用之中斷旗標（abortRuns 翻它，run 開跑重置）。
+  bool _runsCancelled = false;
+
+  /// [急救刀E3] stop() 旗標——心跳停止時在跑的 run 一律於下一輪邊界取消
+  /// （run 開跑**不**重置此旗標：已被 stop 的心臟不得再養新 run 到完成）。
+  bool _stopRequested = false;
+
+  /// run 註冊表：key（外部任務 taskId／事件路 event_N）→ 該 run 的中斷手段。
+  final Map<String, _NativeRunHandle> _externalRuns = {};
+
+  /// run 註冊表計數器（事件路無 taskId，用序號當 key）。
+  int _runSeq = 0;
+
+  /// 目前透過本檔案在跑的 run 數（事件路＋外部任務路合計）。0 = 無主迴路空閒。
+  int get activeRunCount => _externalRuns.length;
+
+  /// 在跑的外部任務 id 清單（除錯/測試用）。
+  List<String> get activeRunIds => _externalRuns.keys.toList();
+
+  /// 中斷經本檔發起的**所有** run（含外部任務）。旗標翻轉後，每個 run()
+  /// 呼叫點的 isCancelled 下一輪邊界即真 → agent_loop 輪邊界取消檢查生效。
+  void abortRuns() {
+    if (!_runsCancelled) {
+      _runsCancelled = true;
+      debugPrint('[自主心跳] [E3] 全部 run 中斷旗標已翻轉——各迴路下一輪邊界停');
+    }
+    for (final h in _externalRuns.values.toList()) {
+      h.cancel();
+    }
+  }
+
+  /// 中單一筆外部任務（回傳是否命中在跑的 taskId）。
+  bool abortExternalRun(String taskId) {
+    final h = _externalRuns[taskId];
+    if (h == null) return false;
+    h.cancel();
+    debugPrint('[自主心跳] [E3] 外部任務 $taskId 中斷旗標已翻轉');
+    return true;
+  }
+
+  /// 中斷**所有**在跑的 run（斷頭台/Esc/看門狗可打的檔內公開 API）。
+  /// 回傳被打時註冊表中的 run 數。全域旗標＋註冊表雙保險：事件路 run
+  /// （未帶 taskId 者）照樣停。
+  int abortAllExternalRuns() {
+    final n = _externalRuns.length;
+    abortRuns();
+    return n;
+  }
+
+  /// run 註冊表登記（每個 run() 呼叫點開跑前呼）。回傳除名回調（冪等）。
+  /// [cancelSignal] 為 null 時（事件路）中斷手段＝翻全域旗標；外部任務路
+  /// 傳 per-task 旗標的翻轉函式，讓 abortExternalRun 精準停單項。
+  void Function() _registerRun({String? taskId, void Function()? cancelSignal}) {
+    final key = taskId ?? 'event_${++_runSeq}';
+    _externalRuns[key] = _NativeRunHandle(
+      cancel: cancelSignal ?? () => _runsCancelled = true,
+    );
+    return () => _externalRuns.remove(key);
+  }
+
+  /// real run 開跑前的旗標重置——上一次 abort 不污染本 run（只在真正要跑
+  /// LLM 前呼叫；排隊重試/反問路徑不重置，讓 abort 對排隊中的任務仍有效）。
+  void _resetRunCancelFlag() {
+    _runsCancelled = false;
+  }
+
+  /// 向 ConversationActivityStore 登記本 run（讓側欄狀態燈＋斷頭台
+  /// requestStop 看得見）。回傳收尾回調（認主 finish＋除名，比照
+  /// chat_controller._activityStart/_activityFinish 模式）。
+  /// 認主 owner = 本 NativeAgentLoop 實例（this）。
+  void Function() _activityRegister(String activityId,
+      {void Function()? stop}) {
+    final store = ConversationActivityStore.instance;
+    store.start(activityId, this);
+    // 停止鍵直擊登記：requestStop(activityId) → 本 run 的中斷手段。
+    store.registerStop(activityId, stop ?? abortRuns);
+    return () => store.finish(activityId, owner: this);
+  }
+
+  /// run 註冊表条目見檔案底層級 _NativeRunHandle（中斷手段，冪等由旗標天然保證）。
+
   NativeAgentLoop({
     required AgentLoop agentLoop,
     required AgentToolRegistry toolRegistry,
@@ -109,6 +235,10 @@ class NativeAgentLoop {
   void start() {
     if (_isRunning) return;
     _isRunning = true;
+    // [急救刀E3 2026-12-25] 重新出發——清除 stop() 殘留旗標（否则心跳重啟後
+    // 第一個 run 會被上次的心跳停止誤殺）。⚠️ 不清 _runsCancelled：意圖性
+    // abort 對排隊中的任務保持有效（排隊重試路徑不重置旗標，abort 打得到）。
+    _stopRequested = false;
 
     // 訂閱事件
     _eventSub = _eventBus.events.listen(_onEvent);
@@ -128,6 +258,10 @@ class NativeAgentLoop {
 
   /// 停止自主迴圈
   void stop() {
+    // [急救刀E3 2026-12-25] 停止心跳＝在跑的 run 一律納管中斷：設旗標
+    // （run 端 isCancelled 讀 _stopRequested，下一輪邊界停）＋打註冊表。
+    _stopRequested = true;
+    abortRuns();
     _idleTimer?.cancel();
     _idleTimer = null;
     _eventSub?.cancel();
@@ -217,6 +351,10 @@ class NativeAgentLoop {
 
     _lastAnnotationCount = annotations.length;
     _isActing = true;
+    // [急救刀E3 2026-12-25] run 納管：註冊表＋isCancelled 傳導（中斷來源＝
+    // 本檔 abortRuns/abortAllExternalRuns；事件路無對話 id，不假造登記）
+    final unregisterRun = _registerRun();
+    _resetRunCancelFlag();
 
     try {
       // 啟動 Agent Loop 處理——讓 LLM 讀 annotations 並決定行動
@@ -225,10 +363,12 @@ class NativeAgentLoop {
           '使用者在畫布上畫了新的標注。請讀取 canvas_get_annotations 理解使用者意圖，然後決定是否需要行動。',
         ),
         userMessage: '使用者標注事件（共 $annotations 個）',
+        isCancelled: () => _runsCancelled, // [急救刀E3] 取消傳導接上註冊表
       );
     } catch (e) {
       debugPrint('[自主心跳] annotation 處理失敗: $e');
     } finally {
+      unregisterRun(); // [急救刀E3] 除名
       _isActing = false;
     }
   }
@@ -236,16 +376,21 @@ class NativeAgentLoop {
   /// 工作流執行完畢
   Future<void> _handleWorkflowCompleted(AgentEvent event) async {
     _isActing = true;
+    // [急救刀E3 2026-12-25] run 納管：註冊表＋isCancelled 傳導
+    final unregisterRun = _registerRun();
+    _resetRunCancelFlag();
     try {
       await _agentLoop.run(
         systemPrompt: await _buildPerceptionPromptAsync(
           '工作流執行完畢。請用 canvas_get_state 查看結果，然後用 canvas_send_chat 向使用者報告結果。',
         ),
         userMessage: '工作流完成事件',
+        isCancelled: () => _runsCancelled, // [急救刀E3] 取消傳導接上註冊表
       );
     } catch (e) {
       debugPrint('[自主心跳] workflow 處理失敗: $e');
     } finally {
+      unregisterRun(); // [急救刀E3] 除名
       _isActing = false;
     }
   }
@@ -253,6 +398,9 @@ class NativeAgentLoop {
   /// 工作流執行錯誤
   Future<void> _handleWorkflowError(AgentEvent event) async {
     _isActing = true;
+    // [急救刀E3 2026-12-25] run 納管：註冊表＋isCancelled 傳導
+    final unregisterRun = _registerRun();
+    _resetRunCancelFlag();
     try {
       final error = event.data['error'] ?? '未知錯誤';
       await _agentLoop.run(
@@ -260,10 +408,12 @@ class NativeAgentLoop {
           '工作流執行時發生錯誤：$error。請用 canvas_get_state 查看現狀，然後用 canvas_send_chat 告知使用者問題所在。',
         ),
         userMessage: '工作流錯誤事件',
+        isCancelled: () => _runsCancelled, // [急救刀E3] 取消傳導接上註冊表
       );
     } catch (e) {
       debugPrint('[自主心跳] error 處理失敗: $e');
     } finally {
+      unregisterRun(); // [急救刀E3] 除名
       _isActing = false;
     }
   }
@@ -277,16 +427,21 @@ class NativeAgentLoop {
   @Deprecated('Blue 2026-10-05 令：閒置不自主檢查/修改，僅使用者要求時執行')
   Future<void> _handleUserIdle(AgentEvent event) async {
     _isActing = true;
+    // [急救刀E3 2026-12-25] run 納管（退役路徑比照全面納管，防日後接回又成無主迴路）
+    final unregisterRun = _registerRun();
+    _resetRunCancelFlag();
     try {
       await _agentLoop.run(
         systemPrompt: await _buildPerceptionPromptAsync(
           '使用者已離開一段時間。請用 canvas_get_state 觀察畫布現狀，如果有未完成的工作（例如未連線的節點），可以主動用 canvas_send_chat 提出建議。如果一切正常，不需要說話。',
         ),
         userMessage: '使用者閒置事件',
+        isCancelled: () => _runsCancelled, // [急救刀E3] 取消傳導接上註冊表
       );
     } catch (e) {
       debugPrint('[自主心跳] idle 處理失敗: $e');
     } finally {
+      unregisterRun(); // [急救刀E3] 除名
       _isActing = false;
     }
   }
@@ -315,12 +470,44 @@ class NativeAgentLoop {
     // [教練 Agent 2026-07-18] 任務可覆蓋 profile 的 forceToolUse
     final taskForceToolUse = event.data['force_tool_use'] as bool? ?? false;
 
+    // [急救刀E3 2026-12-25] 外部任務 run 納管（主嫌路）——兩件都做：
+    // 1. 本檔 run 註冊表登記 taskId ＋ per-task 中斷旗標（abortExternalRun
+    //    精準停／abortAllExternalRuns 全停）。
+    // 2. 向 ConversationActivityStore 登記（比照 chat_controller:234-240
+    //    _activityStart 模式：start 認主＋registerStop，結束 finish 認主銷帳）。
+    //    key 選擇：外部任務無 conversationId——用本檔派生前綴 id
+    //    'native-task:$taskId'（ConversationActivityStore.start 的 key 本即
+    //    任意字串流空間，chat 軌傳 conversation.id 只是其中一種語意；不新增
+    //    平行真相源，仍走同一單例）。副作用誠實聲明：runningIds 會多出這條
+    //    → Esc killAll（escape_safety_service 遍歷 requestStop）與狀態燈都
+    //    「看得見並停得到」無主迴路——這正是本刀目的；代價是 native run 期間
+    //    該槽位不判 listening（七狀態詞表對「真在跑」的誠實近視，非假燈）。
+    final activityId = 'native-task:$taskId';
+    final finishActivity = _activityRegister(activityId, stop: () {
+      abortExternalRun(taskId);
+      abortRuns();
+    });
+    final externalCancel = _ExternalRunCancel();
+    final unregisterRun = _registerRun(
+      taskId: taskId,
+      cancelSignal: () {
+        // per-task 中斷＝翻本任務旗標＋翻全域旗標雙保險（與 abortRuns 同義）。
+        externalCancel.cancel();
+        _runsCancelled = true;
+      },
+    );
+
     debugPrint('[自主心跳] 開始執行外部任務: $taskId');
 
     // [2026-07-18] 任務鏈 — 多步驟依序執行，每步轉譯成自然語言推 UI
     if (isChain) {
       final chainFile = event.data['chain_file'] as String? ?? filePath;
-      await _handleTaskChain(chainFile);
+      try {
+        await _handleTaskChain(chainFile);
+      } finally {
+        unregisterRun(); // [急救刀E3] 鏈路收尾：註冊表除名＋ActivityStore 銷帳
+        finishActivity();
+      }
       return;
     }
 
@@ -406,6 +593,7 @@ class NativeAgentLoop {
         '(${profile.tierName}, chunkSize=${profile.suggestedTaskChunkSize})');
 
     try {
+      _resetRunCancelFlag(); // [急救刀E3] 開跑重置全域旗標（排队/增強期間的 abort 不污染，但 per-task 旗標不受重置影響——abortExternalRun 依然打得進）
       final result = await _agentLoop.run(
         systemPrompt: await _buildPerceptionPromptAsync(
           '你收到一個來自外部的任務指令。請運用你的工具和知識完成它。\n\n'
@@ -423,6 +611,11 @@ class NativeAgentLoop {
           '- 工具結果會自動返回，不需要等待，繼續執行下一步',
         ),
         userMessage: '外部任務: $prompt',
+        // [急救刀E3 2026-12-25] 取消傳導接上 run 註冊表：per-task 旗標
+        // （abortExternalRun）或全域旗標（abortRuns/abortAllExternalRuns）
+        // 任一翻轉 → 本 run 下一輪邊界取消檢查（agent_loop.dart:1209）生效。
+        isCancelled: () =>
+            externalCancel.cancelled || _runsCancelled || _stopRequested,
       );
 
       // 寫入結果
@@ -445,6 +638,8 @@ class NativeAgentLoop {
         error: e.toString(),
       );
     } finally {
+      unregisterRun(); // [急救刀E3] run 註冊表除名
+      finishActivity(); // [急救刀E3] ActivityStore 認主銷帳（owner=this）
       _isActing = false;
       // [連續對話] 任務執行完成（非反問），清掉對話歷史
       // 下次新任務從乾淨狀態開始
@@ -487,6 +682,8 @@ class NativeAgentLoop {
             ),
             userMessage: '任務鏈步驟: $prompt',
             maxTurns: maxTurns,
+            // [急救刀E3 2026-12-25] 取消傳導：鏈步驟 run 也納管（abort 打得到）
+            isCancelled: () => _runsCancelled || _stopRequested,
             // [教練 Agent 2026-07-30 v2] 拿掉 profile.forceToolUse 邏輯——
             // 任務鏈步驟是否要 nudge，全看任務本身的 forceToolUse 標記。
             // 不再從 profile 推導，避免 unlimited 模型被誤 nudge。
@@ -539,7 +736,7 @@ class NativeAgentLoop {
           // 2. 找到 App binary 並重啟
           //    flutter run 模式下 binary 在專案目錄；容器模式下在 Resources/
           //    先試專案路徑，再試容器路徑
-          const projectPath = '<HOME>/Developer/bridge_app';
+          const projectPath = _repoRoot;
           final appPath = '$projectPath/build/macos/Build/Products/Debug/bridge_app.app';
           debugPrint('[TaskChain] 準備重啟: $appPath');
 
@@ -622,6 +819,8 @@ class NativeAgentLoop {
           ),
           userMessage: verifyPrompt.toString(),
           maxTurns: 12, // [2026-07-19] checkpoint 恢復可能要修 bug，4 輪不夠
+          // [急救刀E3 2026-12-25] 取消傳導：checkpoint 驗證 run 也納管
+          isCancelled: () => _runsCancelled || _stopRequested,
         );
 
         debugPrint('[Checkpoint] 驗證完成: ${result.reply}');
@@ -683,6 +882,18 @@ class NativeAgentLoop {
     final routedProvider = ProviderRouter.instance.current;
     final isLocalRoute = routedProvider?.isLocal ?? false;
 
+    // [T12-⑤ 2026-10-17] localOnly 總閘——native loop 直通車。
+    // 原漏洞：自動模式（routedProvider==null）時 isLocalRoute=false →
+    // 走雲端 provider 解析，localOnly 從未被諮詢（Fable V3 斷鏈⑦）。
+    // 一票否決：localOnly=true 時 native loop 永遠 local（跟 ApiService
+    // resolveDefault 同一條鐵則）。
+    if (await StorageService.getLocalOnly()) {
+      final model = await StorageService.getLocalModelName() ?? 'llama3.1:8b';
+      final profile = await ProviderProfileStore.instance.getProfile('local', model);
+      _cachedProfile = profile;
+      return profile;
+    }
+
     String provider;
     if (isLocalRoute) {
       provider = 'local';
@@ -720,7 +931,71 @@ class NativeAgentLoop {
         ? '$perceptionContext\n\n$canvasAlert'
         : perceptionContext;
 
-    return _buildPerceptionPrompt(effectiveContext);
+    // [總檢2.0 2026-11-26 丙4真接線] 心跳軌人格補全——
+    // 體檢1 宣稱的雙軌統一當時只落地 3 行幽靈 import（宣稱≠程式碼，
+    // 總檢2.0 第一路實錾+小葵親驗確認）。本段真補：M2 語氣層＋夢藥
+    // （activeLessons）＋skills——全部複用聊天軌同源機件，fail-open。
+    String? m2Persona;
+    String? dreamLessonsSection;
+    try {
+      m2Persona = await M2PersonaService.instance.personaForCurrentRoute();
+    } catch (_) {
+      m2Persona = null; // fail-open：語氣層掛了照常組 prompt
+    }
+    try {
+      final lessons = LifeTreeStore.instance.activeLessons();
+      if (lessons.isNotEmpty) {
+        // [RSI P2 2026-11-27 Task 2.2] dream.card_cited_7d 計數 emit——
+        // 心跳軌引用教訓入 GrowthLedger（計數兩軌都要，單邊=假數據）。
+        try {
+          GrowthLedger.instance.emit(
+            sourceOrgan: 'native_agent_loop',
+            sourceRef: lessons.map((d) => '${d.id}').join(','),
+            kind: 'lesson_cited',
+            payload: {'track': 'heartbeat', 'n': lessons.length},
+          );
+        } catch (_) {}
+        final lines =
+            lessons.map((d) => '- ${_clipLessonLine(d.conclusion)}').join('\n');
+        dreamLessonsSection = '''
+# 昨晚的夢帶來的提醒（自己夢裡悟的，帶著走）
+
+以下是你在睡眠時反思出的結論（7 天內有效）。開工前看一眼，別掉同樣的坑：
+
+$lines
+''';
+      }
+    } catch (_) {
+      dreamLessonsSection = null; // fail-open：生命樹讀取失敗不擋開工
+    }
+
+    // [總檢2.0 丙4真接線·補2 2026-11-26] skills 注入——
+    // 第八路實錾：丙4 三件（M2/夢藥/skills）只落地兩件，此為最後一件。
+    // 心跳軌感知帶當前任務語意（perceptionContext 尾段），按語意檢索
+    // skills 精要注入（同聊天軌語義，fail-open）。
+    String? skillsSection;
+    try {
+      skillsSection = SkillPromptInjector.buildSkillSection(
+        userMessage: perceptionContext.length > 400
+            ? perceptionContext.substring(perceptionContext.length - 400)
+            : perceptionContext,
+        maxResults: 2, // 心跳軌精簡：最多 2 條（聊天軌 3 條）
+      );
+    } catch (_) {
+      skillsSection = null; // fail-open
+    }
+
+    return _buildPerceptionPrompt(effectiveContext,
+        m2Persona: m2Persona,
+        dreamLessonsSection: dreamLessonsSection,
+        skillsSection: skillsSection);
+  }
+
+  /// 夢藥結論裁剪（同聊天軌 AgentLoopPromptBuilder._clipLesson 語義：
+  /// 提神不灌爆，單條上限）
+  static String _clipLessonLine(String conclusion) {
+    final c = conclusion.trim();
+    return c.length > 120 ? '${c.substring(0, 120)}…' : c;
   }
 
   /// [教練 Agent 2026-07-24] Honeycomb Queue — 自動讀取畫布健康狀態
@@ -846,7 +1121,10 @@ class NativeAgentLoop {
     return (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
   }
 
-  String _buildPerceptionPrompt(String perceptionContext) {
+  String _buildPerceptionPrompt(String perceptionContext,
+      {String? m2Persona,
+      String? dreamLessonsSection,
+      String? skillsSection}) {
     final parts = <String>[];
 
     // [小葵 2026-09-22] KnowledgeIndexer 退役——身份內聯（見 _retiredCoreIdentity）
@@ -855,6 +1133,23 @@ class NativeAgentLoop {
     // 人格 prompt
     final persona = _personaManager.buildPersonaPrompt();
     if (persona != null) parts.add(persona);
+
+    // [總檢2.0 2026-11-26 丙4真接線] M2 語氣層——
+    // 心跳軌的 agent 從此跟聊天軌同一副嗓音（fail-open：null 跳過）
+    if (m2Persona != null && m2Persona.isNotEmpty) {
+      parts.add(m2Persona);
+    }
+
+    // [總檢2.0 2026-11-26 丙4真接線] 夢藥回灌——
+    // 夢裡悟的教訓白天帶著走（同聊天軌語義，fail-open）
+    if (dreamLessonsSection != null && dreamLessonsSection.isNotEmpty) {
+      parts.add(dreamLessonsSection);
+    }
+
+    // [總檢2.0 丙4真接線·補2] skills 精要——按當前感知語意帶技藝上身
+    if (skillsSection != null && skillsSection.isNotEmpty) {
+      parts.add(skillsSection);
+    }
 
     // [Phase 3 2026-07-18] 注入工具描述——讓 Agent 知道有哪些工具可用、如何呼叫
     parts.add(_agentLoop.toolRegistry.toPromptSection());

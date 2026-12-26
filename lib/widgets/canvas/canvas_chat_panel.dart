@@ -38,6 +38,8 @@ import 'package:bridge_app/services/voice/companion_voice_settings.dart';
 import 'package:bridge_app/services/voice/voice_state_machine.dart' show VoiceState;
 import '../../widgets/common/hover_glow_circle_button.dart';
 import '../../widgets/voice/voice_button.dart';
+import '../../services/voice/voice_typing_hotkey.dart'; // [語音打字鈕分離 2026-12-21]
+import '../../widgets/voice/voice_typing_button.dart'; // [語音打字鈕分離 2026-12-21]
 import '../../widgets/voice/voice_status_indicator.dart';
 import '../../widgets/chat/message_context_menu.dart';
 import '../../services/bridge_action_progress.dart';
@@ -177,6 +179,12 @@ class _CanvasChatPanelState extends State<CanvasChatPanel> {
       // [教練 Agent 2026-08-03] 直接寫 ValueNotifier，不 setState 避免 panel 重建
       _micVolume.value = v;
     });
+    // [語音打字鈕分離 2026-12-21 Blue 拍板] 登記本頁給全域快速鍵聽寫（最後登記＝當前頁）
+    VoiceTypingHotkey.instance.bindPage(
+      start: _startVoiceInput,
+      stop: _stopVoiceDictation,
+      duplexActive: () => _voiceEngine.isConversationActive,
+    );
     // [教練 Agent 2026-08-03] 訂閱 STT 即時 partial 文字 → 直接寫入輸入框（像一般打字）
     _partialTextSub = _voiceSpeech.partialTextStream.listen((text) {
       if (!_inputController.text.contains(text) || _draftBeforeVoice.isNotEmpty) {
@@ -268,6 +276,11 @@ class _CanvasChatPanelState extends State<CanvasChatPanel> {
     _voiceEngine.state.removeListener(_onVoiceStateChanged);
     _voiceLive?.dispose();  // [教練 Agent 2026-08-03] 釋放 voice live
     _voiceSpeech.dispose(); // [教練 Agent 2026-07-28] 語音辨識 handler 清理
+    // [語音打字鈕分離 2026-12-21] 快速鍵聽寫除名（只除自己）
+    VoiceTypingHotkey.instance.unbindPage(
+      start: _startVoiceInput,
+      stop: _stopVoiceDictation,
+    );
     _micVolumeSub?.cancel();  // [教練 Agent 2026-08-03] 取消音量訂閱
     _partialTextSub?.cancel();  // [教練 Agent 2026-08-03] 取消 partial 訂閱
     _micVolume.dispose();  // [教練 Agent 2026-08-03] 釋放 ValueNotifier
@@ -454,6 +467,8 @@ class _CanvasChatPanelState extends State<CanvasChatPanel> {
   }
 
   Future<void> _toggleVoiceConversation() async {
+    // [語音打字鈕分離 2026-12-21] 全雙工優先——熱鍵聽寫無條件讓位（先停）
+    VoiceTypingHotkey.instance.yieldToFullDuplex();
     // [教練 Agent 2026-08-03] 雙向溝通模式 — 按一次進入持續對話
     if (_voiceEngine.isConversationActive || _voiceSpeech.isListening) {
       // 正在對話中 → 停止
@@ -500,6 +515,15 @@ class _CanvasChatPanelState extends State<CanvasChatPanel> {
     if (mounted && _inputController.text.trim().isNotEmpty) {
       await _sendMessage();
     }
+    if (mounted) setState(() {});
+  }
+
+  /// [語音打字鈕分離 2026-12-21 Blue 拍板] 熱鍵聽寫專用停止——跟 _stopVoiceInput
+  /// （會自動送出）分開：快速鍵語意＝再按一次停止、文字留框不送出。
+  Future<void> _stopVoiceDictation() async {
+    if (!_voiceSpeech.isListening) return;
+    debugPrint('[CanvasChatPanel] 熱鍵：語音打字停止（不送出）');
+    await _voiceSpeech.stop();
     if (mounted) setState(() {});
   }
 
@@ -1564,8 +1588,12 @@ class _CanvasChatPanelState extends State<CanvasChatPanel> {
                 onPressed: _sendMessage,
               ),
               const SizedBox(width: 4),  // [教練 Agent 2026-08-03] 等距 4px
+              // [語音打字快捷鍵 2026-12-21 Blue 改拍板] 語音打字鈕取消掛載——
+              // 快速鍵設定改到系統設定頁；長按手勢保留在錄音鈕上。
               // [教練 Agent 2026-08-03] VoiceButton 在最右邊，固定位置不跳位
-              // [教練 Agent 2026-08-03] 短按 = 雙向對話，長按 = 語音輸入文字（iMessage 風格）
+              // [語音打字快捷鍵 2026-12-21 Blue 改拍板] 錄音鈕維持雙手勢：
+              // 短按＝全雙工語音聊天、長按＝語音轉文字（放開送出）；
+              // 快速鍵路徑另行註冊於系統設定頁，与此互斥共存。
               VoiceButton(
                 mode: _voiceMode,
                 onToggle: _toggleVoiceConversation,  // 短按

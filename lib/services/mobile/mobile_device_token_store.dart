@@ -142,7 +142,7 @@ class SharedPrefsTokenStore implements DeviceTokenPersistence {
     // host 域 fallback（歷史 token）
     try {
       final proc = await Process.run('defaults', [
-        'read', 'farm.semiwasabi.bridgeApp', 'flutter.$_keyPrefix',
+        'read', '<APP_SUPPORT_DIR>', 'flutter.$_keyPrefix',
       ]);
       final out = proc.stdout.toString().trim();
       if (out.isNotEmpty) {
@@ -214,7 +214,7 @@ class SharedPrefsTokenStore implements DeviceTokenPersistence {
     // [2026-11-13 兩域聯集] host 域 fallback（同 _load——歷史綁定在 host 域）
     try {
       final proc = await Process.run('defaults', [
-        'read', 'farm.semiwasabi.bridgeApp', 'flutter.$_bindingKey',
+        'read', '<APP_SUPPORT_DIR>', 'flutter.$_bindingKey',
       ]);
       final out = proc.stdout.toString().trim();
       if (out.isNotEmpty) {

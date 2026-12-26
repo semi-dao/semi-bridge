@@ -32,7 +32,7 @@ void main() {
   test('pipeline_vector 基準（真 EmbeddingGemma 300M）', () async {
     final home = Platform.environment['HOME']!;
     final modelDir =
-        '$home/Library/Application Support/farm.semiwasabi.bridgeApp/flutter_gemma';
+        '$home/Library/Application Support/<APP_SUPPORT_DIR>/flutter_gemma';
     final modelPath =
         '$modelDir/embeddinggemma-300M_seq512_mixed-precision.tflite';
     final tokenizerPath = '$modelDir/sentencepiece.model';

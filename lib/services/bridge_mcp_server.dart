@@ -56,6 +56,9 @@ import 'package:bridge_app/services/vector_db/agent_memory_backfill_service.dart
 // [小葵 2026-10-13 K1 修復線] K1 頭訓練引導 + 守門員
 import 'package:bridge_app/services/decision/k1_bootstrapper.dart';
 import 'package:bridge_app/services/decision/k1_gatekeeper.dart';
+import 'budget_ledger.dart'; // [急救刀 E4 2026-12-25] loop_vitals——近 60 秒 LLM call 記帳尾數
+import 'conversation_activity_store.dart'; // [急救刀 E4 2026-12-25] loop_vitals——在冊迴路登記表
+import 'paid_action_gate.dart'; // [急救刀 E4 2026-12-25] loop_vitals——PaidActionKind.llm 過濾
 
 /// 畫布 MCP Server — 暴露畫布狀態和操作給 Agent。
 ///
@@ -251,6 +254,20 @@ class BridgeMcpServer {
   /// 回 true＝有活著的 controller 被喊停；false＝本來就沒在跑。
   bool Function()? onStopAgent;
 
+  /// [急救刀 E4 2026-12-25] GET /loop_vitals 診斷面接線（純讀、可 null）——
+  /// UI 端（bridge_desktop_screen 接線區）可登記「受控 controller 即時狀態」
+  /// （isLoading 等），讓 /abort_turn 打空時的 note 與 /loop_vitals 的
+  /// activeChains 有 UI 視角資料源。回傳欄位皆自選（fail-open，缺欄不炸）。
+  Map<String, dynamic> Function()? onGetLoopVitalsExtra;
+
+  /// [急救刀 E5 2026-12-25] 幽靈清場接線——三 controller 全閒置（stopped:false）
+  /// 時，/abort_turn 經此 callback 呼 NativeAgentLoop.abortAllExternalRuns()
+  /// （E3 公開 API：run 註冊表全停＋全域旗標）。回傳被打停的 run 數；
+  /// null＝無處可打（NativeAgentLoop 未啟動），handler 端跳過不附欄。
+  /// callback 本身 null＝未接線，同樣跳過（fail-open，行為同 E4）。與 Esc
+  /// killAll（經 ActivityStore requestStop→E3 stop 鉤子）共用同一中斷機制。
+  int? Function()? onAbortExternalRuns;
+
   /// [T4③ 2026-10-16 編織線] 新開乾淨對話——盲測/評測需要無污染上下文
   Future<bool> Function()? onNewConversation;
 
@@ -325,6 +342,7 @@ class BridgeMcpServer {
     router.post('/send_chat', _handleSendChat);
     router.post('/send_user_message', _handleSendUserMessage); // [教練 Agent 2026-07-19] 模擬使用者打字
     router.post('/abort_turn', _handleAbortTurn); // [abort route 2026-12-04] 遠端斷頭台——掛死無紅鈕時的收場機制
+    router.get('/loop_vitals', _handleLoopVitals); // [急救刀 E4 2026-12-25] 斷頭台診斷面——success:true 卻打空時，指揮官看這裡分辨「真閒置」vs「有迴路在跑但不可控」
     router.post('/new_conversation', _handleNewConversation); // [T4③ 2026-10-16] 盲測乾淨上下文
     router.post('/set_local_only', _handleSetLocalOnly); // [T7④ 2026-10-16] 盲測 localOnly 官方開關——App 內寫入 static 快取+prefs，跳過 plist 讀取謎團
     router.post('/set_chat_mode', _handleSetChatMode); // [聊天模式 B 線 2026-10-21] 模式切換官方通道——UI 側欄與 Agent 共用（分流直通道/輕裝都吃這裡）
@@ -1005,6 +1023,19 @@ Future<Response> _handleInjectEnrich(Request request) async {
       final body = jsonDecode(await request.readAsString()) as Map<String, dynamic>;
       final message = body['message'] as String;
       final role = body['role'] as String?;
+      // [D21 重複入列根治 刀4] 8420 射後不理端點的去重閘：5 秒內同文字重報
+      // ＝發訊方重試（外部看不到送達閉環，超時就重 POST）。第二報直接回
+      // 「已送達（吸收重報）」不再觸發第二輪 sendMessage——防重複入列的
+      // 入口端防線（刀0 同文字閘之外的 role 版）。
+      if (_mcpSendGateDup('chat|$role', message)) {
+        return Response.ok(
+            jsonEncode({
+              'success': true,
+              'deduped': true,
+              'message': 'Duplicate within debounce window (already delivered)'
+            }),
+            headers: _jsonHeaders);
+      }
       // [教練 Agent 2026-08-08] 優先觸發完整 Agent Loop，fallback 到 UI 注入
       if (onSendUserMessage != null) {
         final triggered = onSendUserMessage!(message);
@@ -1026,6 +1057,20 @@ Future<Response> _handleInjectEnrich(Request request) async {
     }
   }
 
+  // [D21 重複入列根治 刀4] 射後不理端點的近接重報閘：同通道同文字 5 秒內
+  // 只放行一次。發訊方（Hermes 測試腳本/教練迴圈）POST 逾時重試是 16 對
+  // 重複中「分鐘級以外」來源的入口；App 端各 controller 內部另有刀0/刀2。
+  static final Map<String, DateTime> _mcpSendGate = {};
+  static bool _mcpSendGateDup(String channel, String text) {
+    final now = DateTime.now();
+    _mcpSendGate.removeWhere(
+        (_, at) => now.difference(at) > const Duration(seconds: 5));
+    final key = '$channel\u0000$text';
+    final prev = _mcpSendGate[key];
+    _mcpSendGate[key] = now;
+    return prev != null && now.difference(prev) < const Duration(seconds: 5);
+  }
+
   // [教練 Agent 2026-07-19] 模擬使用者在聊天框打字
   // 跟 /send_chat 不同：這個觸發完整 sendMessage 流程（IntentSpine → 反問/AgentLoop）
   Future<Response> _handleSendUserMessage(Request request) async {
@@ -1036,6 +1081,16 @@ Future<Response> _handleInjectEnrich(Request request) async {
     try {
       final body = jsonDecode(await request.readAsString()) as Map<String, dynamic>;
       final message = body['message'] as String;
+      // [D21 刀4] 同 /send_chat 去重閘（user 通道）。
+      if (_mcpSendGateDup('user', message)) {
+        return Response.ok(
+            jsonEncode({
+              'success': true,
+              'deduped': true,
+              'message': 'Duplicate within debounce window (already delivered)'
+            }),
+            headers: _jsonHeaders);
+      }
       final triggered = onSendUserMessage!(message);
       if (!triggered) {
         return Response(503, body: jsonEncode({'error': 'Chat controller not ready. Make sure the chat tab is active.'}),
@@ -1052,6 +1107,11 @@ Future<Response> _handleInjectEnrich(Request request) async {
   // [abort route 2026-12-04 Blue 令] 8420 遠端斷頭台——掛死無紅鈕時的收場機制
   // 病例：DGX 長回合掛死吞訊息，畫面停在 home 儀表板＝UI 紅鈕不存在＝斷頭台無從發動。
   // 回 {stopped: true}＝有活著的 controller 被喊停；{stopped: false}＝本來就沒在跑。
+  // [收尾刀 K2 2026-12-26] stopped:false 時的三層清場順序：
+  //   1. 三受控 controller 輪詢（onStopAgent）
+  //   2. NativeAgentLoop run 註冊表全停（onAbortExternalRuns → abortAllExternalRuns）
+  //   3. ConversationActivityStore 在冊條目逐條 requestStop（K2，程序內單例直呼）
+  // 回應欄位 abortedExternalRuns / abortedRegisteredLoops 各自如實回報打中數。
   Future<Response> _handleAbortTurn(Request request) async {
     if (onStopAgent == null) {
       return Response(503, body: jsonEncode({'error': 'stop handler not available'}),
@@ -1059,7 +1119,166 @@ Future<Response> _handleInjectEnrich(Request request) async {
     }
     try {
       final stopped = onStopAgent!();
-      return Response.ok(jsonEncode({'success': true, 'stopped': stopped}),
+      // [急救刀 E4 2026-12-25] stopped:false 自動附診斷 note——把「success:true
+      // 卻打空」的盲訊變成診斷訊：真閒置 vs 有迴路在跑但不可控（幽靈迴路）。
+      // 只加欄位不動語意，三 controller 輪詢邏輯原封。全部 fail-open：
+      // 資料源拿不到就退化成不附欄位，絕不拖垮 abort_turn 本體。
+      final payload = <String, dynamic>{'success': true, 'stopped': stopped};
+      if (!stopped) {
+        // [急救刀 E5 2026-12-25] 幽靈清場——三 controller 輪詢打空不等於沒人在跑：
+        // 無主迴路（native_agent_loop 外部任務路）不在受控冊上但 E3 起有 run
+        // 註冊表可停。經 onAbortExternalRuns callback 呼
+        // NativeAgentLoop.abortAllExternalRuns()（比照 onStopAgent 接線模式，
+        // 未接線 null 跳過 fail-open）。與 Esc killAll 共用同一 stop 鉤子。
+        int? abortedExternalRuns;
+        if (onAbortExternalRuns != null) {
+          try {
+            abortedExternalRuns = onAbortExternalRuns!();
+          } catch (_) {}
+        }
+        if (abortedExternalRuns != null) {
+          payload['abortedExternalRuns'] = abortedExternalRuns;
+        }
+        // [收尾刀 K2 2026-12-26] 第三層——abortAllExternalRuns 只打
+        // NativeAgentLoop 的 run 註冊表； ConversationActivityStore 在冊但
+        // 不在那本冊上的迴路（病例：/abort_turn 回「在冊 1 條」卻停不了）
+        // 改走 store 現成的 requestStop(id)（E3 registerStop 鉤子）。
+        // 順序安全：同 id 先被 abortAllExternalRuns 打過也沒關係——鉤子
+        // 實作皆純翻旗標且有守衛（stopAgent 看 _isLoading、abortRuns 看
+        // _runsCancelled、per-task _ExternalRunCancel.cancel 冪等），重打無副作用。
+        // 全 fail-open：snapshot 讀取炸→欄位缺席；單條 requestStop 炸→跳過續打。
+        int? abortedRegisteredLoops;
+        try {
+          final store = ConversationActivityStore.instance;
+          final snapshot = store.snapshotEntries();
+          var hit = 0;
+          for (final id in snapshot.keys) {
+            try {
+              if (store.requestStop(id)) hit++;
+            } catch (_) {}
+          }
+          abortedRegisteredLoops = hit;
+        } catch (_) {
+          abortedRegisteredLoops = null; // 查不了冊＝不附欄（同 E5 callback 未接線語意）
+        }
+        if (abortedRegisteredLoops != null) {
+          payload['abortedRegisteredLoops'] = abortedRegisteredLoops;
+        }
+        final ghost = abortedExternalRuns != null && abortedExternalRuns > 0;
+        final ghostRegistered = abortedRegisteredLoops != null && abortedRegisteredLoops > 0;
+        try {
+          final (recent, _) = await _ledgerVitals();
+          final note = ghostRegistered
+              ? '已對 $abortedRegisteredLoops 條在冊迴路補發中止（三受控 controller 皆閒置，經 ConversationActivityStore.requestStop）'
+              : ghost
+                  ? '已對 $abortedExternalRuns 條未納管外部迴路補發中止（三受控 controller 皆閒置，幽靈清場經 abortAllExternalRuns）'
+                  : _abortIdleNoteFrom(recent, _registeredLoopEntries());
+          if (note != null) payload['note'] = note;
+        } catch (_) {
+          if (ghostRegistered) {
+            payload['note'] =
+                '已對 $abortedRegisteredLoops 條在冊迴路補發中止（診斷資料源讀取失敗，清場已完成）';
+          } else if (ghost) {
+            payload['note'] =
+                '已對 $abortedExternalRuns 條未納管外部迴路補發中止（診斷資料源讀取失敗，清場已完成）';
+          }
+        }
+      }
+      return Response.ok(jsonEncode(payload), headers: _jsonHeaders);
+    } catch (e) {
+      return Response(500, body: jsonEncode({'error': e.toString()}),
+          headers: _jsonHeaders);
+    }
+  }
+
+  /// [急救刀 E4 2026-12-25] /abort_turn stopped:false 的診斷語——讀記帳本
+  /// 近 60 秒 llm call 筆數：>0＝「無登記迴路但仍在記帳」（可能是未納管迴路）；
+  /// =0 且登記表也空＝「三個受控 controller 皆閒置」。資料源全掛回 null（不附欄）。
+  String? _abortIdleNoteFrom(int? recent, List<Map<String, dynamic>>? registered) {
+    if (recent == null && registered == null) return null;
+    if (recent != null && recent > 0) {
+      return '無登記迴路，但 $recent 筆 LLM call/分鐘仍在記帳（可能是未納管迴路）';
+    }
+    if (registered != null && registered.isNotEmpty) {
+      return '無登記迴路，但 ConversationActivityStore 在冊 ${registered.length} 條（幽靈迴路不在三個受控 controller 冊上）';
+    }
+    return '三個受控 controller 皆閒置';
+  }
+
+  /// ConversationActivityStore 在冊條目清單（stage＋owner 有無）。
+  /// 拿不到回 null（fail-open，讓上層分辨「查過是空」vs「查不了」）。
+  List<Map<String, dynamic>>? _registeredLoopEntries() {
+    try {
+      final snapshot = ConversationActivityStore.instance.snapshotEntries();
+      return [
+        for (final e in snapshot.entries)
+          {
+            'conversationId': e.key,
+            'stage': e.value.stage,
+            'hasOwner': e.value.hasOwner,
+          }
+      ];
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 記帳本近 60 秒 llm call 尾數＋最後一筆時間戳（BudgetLedger tail）。
+  /// snapshot() 非同步（檔案/prefs 載入），一次讀取兩欄共用。
+  /// 回 (筆數, 最後時間戳)；單欄拿不到各自 null（fail-open 不拖垮整包）。
+  Future<(int? recentLlmCalls, String? lastAt)> _ledgerVitals() async {
+    int? recent;
+    String? lastAt;
+    try {
+      final snap = await BudgetLedger.instance.snapshot();
+      final cutoff = DateTime.now().subtract(const Duration(seconds: 60));
+      recent = snap
+          .where((e) => e.kind == PaidActionKind.llm && e.at.isAfter(cutoff))
+          .length;
+      if (snap.isNotEmpty) lastAt = snap.last.at.toIso8601String();
+    } catch (_) {}
+    return (recent, lastAt);
+  }
+
+  /// [急救刀 E4 2026-12-25] GET /loop_vitals——斷頭台診斷面（純讀、零副作用）。
+  /// 病例：/abort_turn 回 {success:true, stopped:false} 時指揮官無法分辨
+  /// 「真閒置」vs「有迴路在跑但不可控」。這裡把三個資料源一次攤開：
+  ///   activeChains      各登記來源的在跑計數（能取得幾個算幾個，拿不到＝null 欄）
+  ///   recentCallsPerMin 近 60 秒 LLM call 筆數（讀 BudgetLedger tail）
+  ///   ledgerLastAt      記帳本最後一筆時間戳（記帳本活不活）
+  ///   registeredLoops   ConversationActivityStore 在冊條目清單（stage＋owner 有無）
+  /// 全部 fail-open：單一資料源掛掉回 null 欄，不拖垮整包。未接線回 503
+  /// （比照 /state 慣例——本端點的資料源是程序內單例，callback 欄位是 UI 追加視角；
+  /// 為與 abort 家族一致，onGetLoopVitalsExtra 未接線且單例資料源全滅時才 503）。
+  Future<Response> _handleLoopVitals(Request request) async {
+    try {
+      final registered = _registeredLoopEntries();
+      final (recent, ledgerLastAt) = await _ledgerVitals();
+      // UI 追加視角（受控 controller isLoading）——未接線＝null，fail-open。
+      Map<String, dynamic>? extra;
+      if (onGetLoopVitalsExtra != null) {
+        try {
+          extra = onGetLoopVitalsExtra!();
+        } catch (_) {}
+      }
+      // 三個資料源全滅（未接線＋單例讀不到）＝診斷面根本不存在 → 503 誠實報。
+      if (registered == null && recent == null && ledgerLastAt == null && extra == null) {
+        return Response(503,
+            body: jsonEncode({'error': 'loop vitals sources not available'}),
+            headers: _jsonHeaders);
+      }
+      final activeChains = <String, dynamic>{
+        'activityStoreRegistered': registered?.length,
+        if (extra != null) ...extra,
+      };
+      return Response.ok(
+          jsonEncode({
+            'success': true,
+            'activeChains': activeChains,
+            'recentCallsPerMin': recent,
+            'ledgerLastAt': ledgerLastAt,
+            'registeredLoops': registered,
+          }),
           headers: _jsonHeaders);
     } catch (e) {
       return Response(500, body: jsonEncode({'error': e.toString()}),
@@ -3567,7 +3786,7 @@ requestAnimationFrame(loop);
 
 /// GET /avatar_engine.js — [小葵 2026-09-24 出道令] 懸浮小葵 WebGL 引擎
   Future<Response> _handleGetAvatarEngine(Request req) async {
-    final f = File('<BRIDGE_APP_ROOT>/morning-tea/avatar_engine.js');
+    final f = File('${Platform.environment['HOME']}/Developer/bridge_app/morning-tea/avatar_engine.js');
     if (!await f.exists()) {
       return Response(404, body: 'avatar_engine.js not found');
     }
@@ -3585,7 +3804,7 @@ requestAnimationFrame(loop);
       return Response(400, body: 'bad name');
     }
     final f = File(
-        '<APP_CONTAINER>/Documents/bridge_media/animations/$name');
+        '${Platform.environment['HOME']}/Library/Containers/<APP_SUPPORT_DIR>/Data/Documents/bridge_media/animations/$name');
     if (!await f.exists()) {
       return Response(404, body: 'not found');
     }
@@ -3601,7 +3820,7 @@ requestAnimationFrame(loop);
         '[hit] t=${DateTime.now().toIso8601String()} ua=${req.headers['user-agent'] ?? '?'}\n',
         mode: FileMode.append);
     try {
-      final f = File('<BRIDGE_APP_ROOT>/assets/galaxy/vendor/three.module.js');
+      final f = File('${Platform.environment['HOME']}/Developer/bridge_app/assets/galaxy/vendor/three.module.js');
       if (!f.existsSync()) return Response(404);
       return Response.ok(f.readAsStringSync(), headers: {
         'Content-Type': 'application/javascript',
@@ -3615,7 +3834,7 @@ requestAnimationFrame(loop);
   /// GET /three.core.js — [v63] three r167+ 的第二個檔案（module 內部 import）
   Future<Response> _handleGetThreeCore(Request req) async {
     try {
-      final f = File('<BRIDGE_APP_ROOT>/assets/galaxy/vendor/three.core.js');
+      final f = File('${Platform.environment['HOME']}/Developer/bridge_app/assets/galaxy/vendor/three.core.js');
       if (!f.existsSync()) return Response(404);
       return Response.ok(f.readAsStringSync(), headers: {
         'Content-Type': 'application/javascript',
@@ -3630,7 +3849,7 @@ requestAnimationFrame(loop);
   /// 頁面 runtime 也帶同一指紋；webview 若載到舊 DOM，兩者不符 → 頁面自動 reload
   // [v232] 星系參數——記憶體+磁碟持久化
   static Map<String, dynamic>? _galaxyParams;
-  static const _galaxyParamsPath = '<APP_SUPPORT>/galaxy_params.json';
+  static const _galaxyParamsPath = '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/galaxy_params.json';
   Map<String, dynamic> _loadGalaxyParams() {
     if (_galaxyParams != null) return _galaxyParams!;
     try {
@@ -3825,7 +4044,7 @@ requestAnimationFrame(loop);
 
   Future<Response> _handleGetGalaxyVersion(Request req) async {
     try {
-      final f = File('<BRIDGE_APP_ROOT>/assets/galaxy/galaxy.html');
+      final f = File('${Platform.environment['HOME']}/Developer/bridge_app/assets/galaxy/galaxy.html');
       if (!f.existsSync()) return Response.ok('{"fp":""}', headers: _jsonHeaders);
       final m = RegExp(r"FINGERPRINT='([^']+)'").firstMatch(f.readAsStringSync());
       return Response.ok('{"fp":"${m?.group(1) ?? ''}"}', headers: _jsonHeaders);

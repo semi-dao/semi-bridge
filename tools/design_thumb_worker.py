@@ -6,7 +6,7 @@
 """
 import sqlite3, subprocess, base64, json, os, struct, sys, time, urllib.request
 
-DB = os.path.expanduser('~/Library/Containers/farm.semiwasabi.bridgeApp/Data/Library/Application Support/farm.semiwasabi.bridgeApp/brain_container.db')
+DB = os.path.expanduser('~/Library/Containers/<APP_SUPPORT_DIR>/Data/Library/Application Support/<APP_SUPPORT_DIR>/brain_container.db')
 LLAMA = 'http://127.0.0.1:18789/v1/chat/completions'
 EXTS = ('.skp', '.skb', '.dwg')
 

@@ -125,7 +125,7 @@ class HermesIncrementalUpdateService {
         Platform.environment['HOME'] ?? '',
         'Library',
         'Application Support',
-        'bridge_app',
+        '<APP_SUPPORT_DIR>',
       );
 
   /// 大搬家入口一鍵「增量更新」：W1（SOUL/記憶/profile）＋ W2（排程重掃）。

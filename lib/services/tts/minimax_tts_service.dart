@@ -24,7 +24,7 @@ class MinimaxTtsService {
     try {
       final result = await Process.run('defaults', [
         'read',
-        'farm.semiwasabi.bridgeApp',
+        '<APP_SUPPORT_DIR>',
         'flutter.api_token_v2_minimax',
       ]);
       final v = (result.stdout as String).trim().replaceAll('"', '');

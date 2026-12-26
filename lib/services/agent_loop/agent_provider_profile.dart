@@ -233,10 +233,13 @@ class ProviderProfile {
       promptNudge: '收到工具結果後，請直接分析並用 patch_source_file 修復，不要先做額外確認。',
     ),
     // [DGX 2026-12-01] DGX vLLM——隧道 18500。q38n 262k context、原生多模態。
+    // [刀D 2026-12-26 Blue 令：dgx 全面功能] tier2→tier1 正名（與
+    // agent_profile_store 'dgx_qwen3.8-flash-next' 種子同步）——q38n 已
+    // 全面化，小模型前提作廢；lite 減重策略保留，配備不得摳。
     'dgx': ProviderProfile(
       provider: 'dgx',
       model: 'qwen3.8-flash-next',
-      tier: ProviderTier.tier2,
+      tier: ProviderTier.tier1,
       apiParams: {'temperature': 0.3},
       suggestedMaxTurns: 20,
       suggestedTaskChunkSize: 7,

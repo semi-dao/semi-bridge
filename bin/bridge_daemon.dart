@@ -13,8 +13,8 @@
 //
 // 編譯: dart compile exe bin/bridge_daemon.dart -o bridge_daemon
 // 安裝: cp bridge_daemon ~/Library/bridge_daemon
-//        安裝 plist: ~/Library/LaunchAgents/farm.semiwasabi.bridgeDaemon.plist
-//        launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/farm.semiwasabi.bridgeDaemon.plist
+//        安裝 plist: ~/Library/LaunchAgents/<BUNDLE_ID>.bridgeDaemon.plist
+//        launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<BUNDLE_ID>.bridgeDaemon.plist
 //
 // 設計參考: Hermes gateway（launchd 託管 + cron scheduler + jobs.json）
 
@@ -136,20 +136,25 @@ class ScheduleJob {
   final String title;
   final String canvasId;
   final Map<String, dynamic> params;
+  /// [J1 2026-11-27] 頂層 enabled（App store 遷入的 job 帶此欄；
+  /// 畫布同步 job 沒有＝null 不攔，維持舊行為）。
+  final bool? topLevelEnabled;
 
   const ScheduleJob({
     required this.id,
     required this.title,
     required this.canvasId,
     required this.params,
+    this.topLevelEnabled,
   });
 
   factory ScheduleJob.fromJson(Map<String, dynamic> json) {
     return ScheduleJob(
       id: json['id'] as String,
-      title: json['title'] as String? ?? '未命名排程',
+      title: json['title'] as String? ?? json['name'] as String? ?? '未命名排程',
       canvasId: json['canvasId'] as String? ?? 'default',
       params: (json['params'] as Map<String, dynamic>?)?.cast<String, dynamic>() ?? const {},
+      topLevelEnabled: json['enabled'] is bool ? json['enabled'] as bool : null,
     );
   }
 }
@@ -171,7 +176,7 @@ class DaemonConfig {
 
   factory DaemonConfig.defaultConfig() {
     final home = Platform.environment['HOME'] ?? '/tmp';
-    final appSupport = '$home/Library/Application Support/farm.semiwasabi.bridgeApp';
+    final appSupport = '$home/Library/Application Support/<APP_SUPPORT_DIR>';
     return DaemonConfig(
       jobsPath: '$appSupport/schedule_jobs.json',
       logPath: '$home/Library/Logs/bridge_daemon.log',
@@ -291,6 +296,35 @@ class BridgeDaemon {
         return false;
       }
       for (final pidStr in pids) {
+        // [小葵 2026-10-30 生殺循環案] 爸媽還活著的一律不碰——
+        // PPID != 1 代表有活著的父進程（App spawn 的引擎，爸媽=bridge_app），
+        // App 自帶完整管家系統（電源開關＋閒置自動卸載＋BrainRevival 看門狗）。
+        // 獵人越權殺它 → 看門狗立刻復活 → 重載 5GB 模型 → 記憶體尖峰 →
+        // 再閒置再殺，無限生殺循環（10-30 實錘：12:04/15:37/18:31/18:48 四輪）。
+        // 獵人只管真孤兒（PPID=1 且非 launchd 託管）。
+        final ppidR = await Process.run('/bin/sh', [
+          '-c',
+          "ps -o ppid= -p $pidStr | tr -d ' '",
+        ]);
+        final ppidVal = ppidR.stdout.toString().trim();
+        if (ppidVal.isNotEmpty && ppidVal != '1' && ppidVal != '0') {
+          _orphanIdleStrikes.remove(pidStr);
+          continue;
+        }
+        // [小葵 2026-10-30 角力案] 跳過 launchd 管理的 llama-server——
+        // eg2（<APP_SUPPORT_DIR>.eg2, KeepAlive=true）被孤兒獵人殺
+        // 後 launchd 立刻重生、重載 300MB 模型，兩邊從 10/21 起全天無限角力
+        // （每天 ~145 次生殺）。判準：launchctl list 第一欄=PID，該 pid 出現
+        // 即為 launchd 託管（KeepAlive 會管它）；App spawn 的孤兒（即使被
+        // 收養成 PPID=1）不會出現在 launchctl list。獵人只管真孤兒。
+        final owned = await Process.run('/bin/sh', [
+          '-c',
+          "launchctl list 2>/dev/null | awk '\$1==\"$pidStr\"' | grep -q . && echo yes || echo no",
+        ]);
+        if (owned.stdout.toString().trim() == 'yes') {
+          _orphanIdleStrikes.remove(pidStr);
+          continue;
+        }
         if (await hasActiveConnection(pidStr)) {
           // 有活躍連線 → 有人用 → 歸零
           _orphanIdleStrikes.remove(pidStr);
@@ -362,6 +396,14 @@ class BridgeDaemon {
   void _scanAndFire() {
     final now = DateTime.now();
     for (final job in _jobs) {
+      // [J1 2026-11-27] paused/enabled 閘——鏡像卡 paused:true 曾只是
+      // UI 標記不攔執行（hermes_task_migration 檔頭標記的未爆彈）。
+      // 現在引擎層硬攔：params.paused、params.enabled=false、
+      // 頂層 enabled=false（App store 遷入 job）三者任一即跳過。
+      final params = job.params;
+      if (params['paused'] == true) continue;
+      if (params['enabled'] == false) continue;
+      if (job.topLevelEnabled == false) continue;
       if (!shouldFire(job.params, now)) continue;
 
       // 防重複
@@ -389,7 +431,7 @@ class BridgeDaemon {
 
     // 寫入 trigger log（給 App 讀取）
     final home = Platform.environment['HOME'] ?? '/tmp';
-    final appSupport = '$home/Library/Application Support/farm.semiwasabi.bridgeApp';
+    final appSupport = '$home/Library/Application Support/<APP_SUPPORT_DIR>';
     final triggerLog = File('$appSupport/schedule_triggers.jsonl');
     try {
       final entry = jsonEncode({
@@ -472,7 +514,7 @@ Future<void> main(List<String> args) async {
       print('用法: bridge_daemon [--jobs <path>] [--interval <seconds>]');
       print('');
       print('選項:');
-      print('  --jobs <path>      排程定義檔路徑（預設: ~/Library/Application Support/farm.semiwasabi.bridgeApp/schedule_jobs.json）');
+      print('  --jobs <path>      排程定義檔路徑（預設: ~/Library/Application Support/<APP_SUPPORT_DIR>/schedule_jobs.json）');
       print('  --interval <sec>   掃描間隔秒數（預設: 60）');
       print('  --help             顯示說明');
       exit(0);

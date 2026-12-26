@@ -30,7 +30,7 @@
 	<true/>
 	<key>com.apple.security.temporary-exception.files.absolute-path.read-write</key>
 	<array>
-		<string>$(PROJECT_DIR)/</string>
+		<string>/Users/semiwasabi/Developer/bridge_app/</string>
 	</array>
 	<key>com.apple.security.keychain-access-groups</key>
 	<array>

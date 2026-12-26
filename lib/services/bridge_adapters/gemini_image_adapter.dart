@@ -14,6 +14,7 @@ import 'package:flutter/foundation.dart';
 import '../../models/bridge_action.dart';
 import '../api_usage_tracker.dart';
 import '../bridge_action_executor.dart';
+import 'local_only_gate.dart'; // [T12-⑤] localOnly 總閘
 import '../background_remover.dart';
 import '../bridge_media_store.dart';
 import '../storage_service.dart';
@@ -42,6 +43,10 @@ class GeminiImageAdapter extends BridgeActionAdapter {
 
   @override
   Future<BridgeActionResult> execute(BridgeAction action) async {
+    // [T12-⑤ 2026-10-17] localOnly 總閘——斷網模式擋雲端（Fable V3 旁路修復）
+    final gated = await localOnlyGate(action, capability: '圖片生成（Gemini）');
+    if (gated != null) return gated;
+
     final token = await StorageService.getToken(provider: id);
     if (token == null || token.isEmpty) {
       return BridgeActionResult.needsProvider(

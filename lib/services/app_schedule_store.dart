@@ -32,8 +32,7 @@ class AppScheduleStore {
   AppScheduleStore._();
   static final AppScheduleStore instance = AppScheduleStore._();
 
-  static String get _hermesJobsPath =>
-      '${Platform.environment['HOME'] ?? ''}/.hermes/cron/jobs.json';
+  static const String _hermesJobsPath = '${Platform.environment['HOME']}/.hermes/cron/jobs.json';
   static const String storeFileName = 'schedule_store.json';
 
   /// 測試注入（照 ScheduleRegistry.jobsPathOverride 模式）——
@@ -50,7 +49,7 @@ class AppScheduleStore {
   // ignore: unused_element
   void resetForTest() => _storePathCached = null;
 
-  /// store 路徑（Application Support／bridge_app）
+  /// store 路徑（Application Support／<APP_SUPPORT_DIR>）
   Future<String> storePath() async {
     if (_storePathCached != null) return _storePathCached!;
     if (storePathOverride != null) {

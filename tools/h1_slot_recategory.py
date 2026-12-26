@@ -6,7 +6,7 @@
 import json, re, shutil, sys
 from pathlib import Path
 
-INDEX = Path('<HOME>/Developer/bridge_app/slots/index.json')
+INDEX = Path('<BRIDGE_APP_ROOT>/slots/index.json')
 # 備份
 bak = Path('/tmp/slots_index_h1_backup.json')
 shutil.copy2(INDEX, bak)

@@ -408,7 +408,7 @@ class HermesTaskMigration {
     );
     try {
       final f = File(_reportPath ??
-          '$_home/Library/Application Support/bridge_app/migration_report_v2.json');
+          '$_home/Library/Application Support/<APP_SUPPORT_DIR>/migration_report_v2.json');
       await f.parent.create(recursive: true);
       await f.writeAsString(
           const JsonEncoder.withIndent('  ').convert(report.toJson()));

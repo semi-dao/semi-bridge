@@ -17,6 +17,7 @@ import '../services/quick_assistant/floating_window_service.dart';
 import '../services/slots/slot_registry.dart';
 import '../services/slots/slot_resource_watchdog.dart';
 import '../services/slots/slot_spirit.dart'; // [插槽行為化 v2] 燈號判定單一真相源
+import '../services/slots/slot_ui_actions.dart'; // [小葵 2026-10-18] 熱鍵後門
 import 'slot_wizard.dart'; // [Blue 決策 2026-10-06] 練夥伴式精靈
 import 'slot_runner_screen.dart'; // [C3] Tier 1 WebView 沙箱執行畫面
 import '../theme/bridge_design_system.dart';
@@ -39,10 +40,24 @@ class _SlotManagementScreenState extends State<SlotManagementScreen> {
   /// 展開的分類（空集合 = 全部收合）
   final Set<String> _expandedCategories = {};
 
-  // [鏡像版] SlotUiActions 熱鍵後門留本尊（開源衛生慣例）——
-  // 展開/摺疊走 UI 正常路徑，不需全域後門。
-  void _registerBackendActions() {}
-  void _unregisterBackendActions() {}
+  /// [小葵 2026-10-18 Blue 拍板] 註冊到全域後門（給熱鍵／agent 觸發）——
+  /// 繞過 InkWell 觸發問題（agent-channel-selector 09-28 滑鼠權限牆）。
+  void _registerBackendActions() {
+    SlotUiActions.instance.register(
+      onExpandOne: (cat) {
+        if (mounted) setState(() => _expandedCategories.add(cat));
+      },
+      onExpandAll: () {
+        if (mounted) {
+          setState(() => _expandedCategories.addAll(_registry.categories));
+        }
+      },
+      onCollapseAll: () {
+        if (mounted) setState(() => _expandedCategories.clear());
+      },
+    );
+  }
+  void _unregisterBackendActions() => SlotUiActions.instance.unregister();
 
   bool _prefillConsumed = false;
 

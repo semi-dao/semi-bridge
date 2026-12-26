@@ -149,4 +149,87 @@ void main() {
       expect(await PluginManifest.parsePluginRoot(pluginRoot.path), isNull);
     });
   });
+
+  group('A線 刀 I2 版本閘門——spec 規範形 vs Cursor 方言（2026-10-29）', () {
+    const specSchema = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json';
+
+    test('規範形 \$schema=1.0.0：最小包裹裝得進，isSpecForm=true', () {
+      final m = PluginManifest.parse(
+          '{"\$schema": "$specSchema", "name": "my-plugin", "version": "1.0.0"}',
+          pluginRoot.path);
+      expect(m, isNotNull);
+      expect(m!.isSpecForm, isTrue);
+      expect(m.schemaUrl, specSchema);
+    });
+
+    test('規範形 \$schema=未來版本（1.1.0）：誠實拒收', () {
+      final m = PluginManifest.parse(
+          '{"\$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json", "name": "my-plugin", "version": "1.0.0"}',
+          pluginRoot.path);
+      expect(m, isNull);
+    });
+
+    test('規範形 name 違 §5.5（大寫）：拒收', () {
+      final m = PluginManifest.parse(
+          '{"\$schema": "$specSchema", "name": "My-Plugin", "version": "1.0.0"}',
+          pluginRoot.path);
+      expect(m, isNull);
+    });
+
+    test('規範形 name 違 §5.5（連續 --）：拒收', () {
+      final m = PluginManifest.parse(
+          '{"\$schema": "$specSchema", "name": "my--plugin", "version": "1.0.0"}',
+          pluginRoot.path);
+      expect(m, isNull);
+    });
+
+    test('規範形 name 違 §5.5（開頭連字號）：拒收', () {
+      final m = PluginManifest.parse(
+          '{"\$schema": "$specSchema", "name": "-plugin", "version": "1.0.0"}',
+          pluginRoot.path);
+      expect(m, isNull);
+    });
+
+    test('Cursor 方言（無 \$schema）：寬容路徑照裝，isSpecForm=false', () {
+      final m = PluginManifest.parse(
+          '{"name": "Any_Name_OK", "version": "2.0.0"}', pluginRoot.path);
+      expect(m, isNotNull);
+      expect(m!.isSpecForm, isFalse);
+      expect(m.schemaUrl, isNull);
+    });
+
+    test('pstack 式佔位 \$schema（example.com）：當方言走寬容', () {
+      final m = PluginManifest.parse(
+          '{"\$schema": "https://example.com/unknown.json", "name": "pstack", "version": "0.15.29"}',
+          pluginRoot.path);
+      expect(m, isNotNull);
+      expect(m!.isSpecForm, isFalse);
+    });
+
+    test('isValidSpecName 合法例：小寫/數字/單連字號/點', () {
+      expect(PluginManifest.isValidSpecName('my-plugin'), isTrue);
+      expect(PluginManifest.isValidSpecName('my.plugin.v2'), isTrue);
+      expect(PluginManifest.isValidSpecName('a1-b.c'), isTrue);
+      expect(PluginManifest.isValidSpecName('My-Plugin'), isFalse);
+      expect(PluginManifest.isValidSpecName('my--plugin'), isFalse);
+      expect(PluginManifest.isValidSpecName('my..plugin'), isFalse);
+      expect(PluginManifest.isValidSpecName('-plugin'), isFalse);
+      expect(PluginManifest.isValidSpecName('plugin-'), isFalse);
+      expect(PluginManifest.isValidSpecName(''), isFalse);
+    });
+
+    test('刀 I1：根目錄 plugin.json（規範形位置）parseFile 判對 root', () async {
+      // 規範形 plugin.json 直接在 root（不在 .cursor-plugin/ 裡）
+      final specRoot = Directory('${tmp.path}/spec-plugin');
+      await specRoot.create(recursive: true);
+      await File('${specRoot.path}/plugin.json').writeAsString(
+          '{"\$schema": "$specSchema", "name": "spec-plugin", "version": "1.0.0", "skills": "./skills/"}');
+      final m = await PluginManifest.parseFile('${specRoot.path}/plugin.json');
+      expect(m, isNotNull);
+      expect(m!.name, 'spec-plugin');
+      expect(m.isSpecForm, isTrue);
+      // root 判定：skills 應 resolve 到 spec-plugin/skills（不是上層）
+      expect(m.skillsDirPath, '${specRoot.path}/skills');
+    });
+  });
 }

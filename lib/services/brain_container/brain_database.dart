@@ -188,6 +188,8 @@ class BrainDatabase {
       _ensureCorrectionEventsTable(); // [T3] 已標 v20 的 live DB 補建表
       _ensureAgentMemoriesEmbedVersion(); // [T6] live DB 補血型欄
       _ensureAgentMemoriesProvenanceSig(); // [小葵 2026-11-11] 出處簽章欄
+      _ensureAgentMemoriesSupersedeColumns(); // [刀4 前置A] 可見性兩欄
+      _ensureAssetGhostColumn(); // [星系治理 切片1] live DB 補 ghost_at
       return;
     }
 
@@ -211,7 +213,21 @@ class BrainDatabase {
     _ensureEmbedModelVersionColumn(); // [小葵 2026-10-15 T0] 冪等確保（見 schema v20 註解）
     _ensureCorrectionEventsTable(); // [T3] 冪等確保
     _ensureAgentMemoriesEmbedVersion(); // [T6] 冪等確保
-    _ensureAgentMemoriesProvenanceSig(); // [小葵 2026-11-11] 出處簽章欄
+    _ensureAgentMemoriesProvenanceSig(); // [小葵 2026-11-11] 冪等確保
+    _ensureAgentMemoriesSupersedeColumns(); // [刀4 前置A] 可見性兩欄（冪等確保）
+    _ensureAssetGhostColumn(); // [星系治理 切片1] 幽靈軟刪欄（冪等確保）
+  }
+
+  /// [星系治理 切片1 2026-12-10] 冪等確保 asset_index.ghost_at 欄——
+  /// live DB 在 v22 前的 DDL 已含此欄時跳過（PRAGMA 檢查式，比照
+  /// _ensureEmbedModelVersionColumn 先例）。migration 路徑與啟動兜底雙路。
+  void _ensureAssetGhostColumn() {
+    final cols = _db!.select('PRAGMA table_info(asset_index)');
+    if (!cols.any((c) => c['name'] == 'ghost_at')) {
+      _db!.execute('ALTER TABLE asset_index ADD COLUMN ghost_at INTEGER');
+      _db!.execute(
+          'CREATE INDEX IF NOT EXISTS idx_asset_ghost ON asset_index(ghost_at)');
+    }
   }
 
   /// [小葵 2026-10-15 T0／Fable V3 斷鏈④] asset_index.embed_model_version
@@ -244,6 +260,23 @@ class BrainDatabase {
       _db!.execute(
           'ALTER TABLE agent_memories ADD COLUMN provenance_sig TEXT');
     }
+  }
+
+  /// [記憶收斂戰線・刀4 前置A 2026-11-26] 冪等確保 agent_memories 可見性
+  /// 兩欄（superseded_by/expires_at，與 memories 表 v18 同軌）。live DB
+  /// 已標 schema_version=20 的走不到 from_v20_to_v21，由此 PRAGMA 檢查式
+  /// 補欄（比照 _ensureAgentMemoriesProvenanceSig 先例）。存量補標由
+  /// MemorySupersedeBackfill.runIfNeeded() 在啟動鏈稍後執行（冪等）。
+  void _ensureAgentMemoriesSupersedeColumns() {
+    final cols = _db!.select('PRAGMA table_info(agent_memories)');
+    if (!cols.any((c) => c['name'] == 'superseded_by')) {
+      _db!.execute('ALTER TABLE agent_memories ADD COLUMN superseded_by TEXT');
+    }
+    if (!cols.any((c) => c['name'] == 'expires_at')) {
+      _db!.execute('ALTER TABLE agent_memories ADD COLUMN expires_at INTEGER');
+    }
+    _db!.execute('CREATE INDEX IF NOT EXISTS idx_agent_memories_superseded '
+        'ON agent_memories(superseded_by)');
   }
 
   /// [小葵 2026-10-15 T3] 冪等確保 correction_events 表——

@@ -80,7 +80,7 @@ def get_booted_simulator():
 
 # ─── Maestro flow 生成 ───
 
-def _maestro_flow(commands, app_id="farm.semiwasabi.bridgeApp"):
+def _maestro_flow(commands, app_id="<APP_SUPPORT_DIR>"):
     """生成 Maestro YAML flow 內容"""
     lines = [f"appId: {app_id}", "---"]
     for cmd in commands:
@@ -119,7 +119,7 @@ def _cliclick(args, timeout=10):
 class BridgeTestController:
     """橋樑 App 測試控制器"""
     
-    APP_ID = "farm.semiwasabi.bridgeApp"
+    APP_ID = "<APP_SUPPORT_DIR>"
     
     def __init__(self):
         self.udid = get_booted_simulator()

@@ -89,11 +89,11 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "farm.semiwasabi" "\0"
+            VALUE "CompanyName", "<BUNDLE_ID>" "\0"
             VALUE "FileDescription", "bridge_app" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "bridge_app" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 farm.semiwasabi. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 <BUNDLE_ID>. All rights reserved." "\0"
             VALUE "OriginalFilename", "bridge_app.exe" "\0"
             VALUE "ProductName", "bridge_app" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"

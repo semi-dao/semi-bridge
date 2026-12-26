@@ -132,7 +132,7 @@ class CompassSelfGauge {
     final home = _home;
     var p = '$home/Library/Application Support/$base/$file';
     if (!File(p).existsSync()) {
-      p = '$home/Library/Application Support/bridge_app/$file';
+      p = '$home/Library/Application Support/<APP_SUPPORT_DIR>/$file';
     }
     return sqlite3.open(p);
   }

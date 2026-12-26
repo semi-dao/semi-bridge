@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 HERMES = Path.home() / '.hermes'
-BRIDGE_DB = Path.home() / 'Library/Application Support/farm.semiwasabi.bridgeApp/brain_container.db'
+BRIDGE_DB = Path.home() / 'Library/Application Support/<APP_SUPPORT_DIR>/brain_container.db'
 
 SOURCES = [
     HERMES / 'memories/MEMORY.md',

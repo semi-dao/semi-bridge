@@ -4,8 +4,8 @@
 // 使用者誤刪 → App 顯示全部消失。
 //
 // 方案：存檔（_confirmCandidate）時把圖複製進 App 容器內的保管庫：
-//   ~/Library/Containers/farm.semiwasabi.bridgeApp/Data/
-//     Library/Application Support/farm.semiwasabi.bridgeApp/
+//   ~/Library/Containers/<APP_SUPPORT_DIR>/Data/
+//     Library/Application Support/<APP_SUPPORT_DIR>/
 //     companion_vault/<companionId>/avatar.png、state_<id>.png
 // 使用者碰不到（macOS Sandbox 容器），不怕誤刪。
 //

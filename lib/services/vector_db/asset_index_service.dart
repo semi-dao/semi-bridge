@@ -514,7 +514,7 @@ class AssetIndexService {
   /// 「尾部檔案級 IO」仍無護甲：
   ///   1. _saveManifest 對 root/.bridge/manifest.json 的 writeAsString
   ///      （open+write+close）——活體 11+ DartWorker 卡 __open 的實錘
-  ///      之一（llbd 記憶體讀證：<HOME>/Documents/bridge_media/
+  ///      之一（llbd 記憶體讀證：${Platform.environment['HOME']}/Documents/bridge_media/
   ///      .bridge/manifest.json）；
   ///   2. _writeRecordsToDb 的搬家偵測 File(oldFull).existsSync() 與
   ///      _computeFileHash 的 readAsBytes（open+read）——活體卡點之二

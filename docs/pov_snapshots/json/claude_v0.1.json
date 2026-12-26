@@ -1,0 +1,45 @@
+{
+  "observer": "claude",
+  "target": "await prefs.setString(tokenKey, token);",
+  "pov_version": "0.1",
+
+  "shape": {
+    "nodes": [
+      {"id": "prefs", "type": "object", "layer": 1},
+      {"id": "tokenKey", "type": "key", "layer": 1},
+      {"id": "token", "type": "value", "layer": 1},
+      {"id": "setString", "type": "function", "layer": 1},
+      {"id": "await", "type": "control", "layer": 1},
+      {"id": "persistent_storage", "type": "container", "layer": 2}
+    ],
+    "edges": [
+      {"from": "prefs", "to": "setString", "type": "data"},
+      {"from": "tokenKey", "to": "setString", "type": "data"},
+      {"from": "token", "to": "setString", "type": "data"},
+      {"from": "setString", "to": "persistent_storage", "type": "data"},
+      {"from": "await", "to": "setString", "type": "control"}
+    ]
+  },
+
+  "flow": {
+    "carrier": "token (string)",
+    "direction": "left_to_right",
+    "path": ["token", "setString", "persistent_storage"],
+    "return_signal": "void (await blocks until complete)"
+  },
+
+  "mutation": {
+    "target": "storage[tokenKey]",
+    "before": "old_value_or_empty",
+    "after": "token",
+    "type": "overwrite"
+  },
+
+  "risk": [
+    {"layer": "security", "severity": "yellow",
+     "point": "plaintext storage, no encryption, no try/catch",
+     "detail": "sensitive credential leak risk, unhandled exception on write failure"}
+  ],
+
+  "resolution_depth": 2
+}

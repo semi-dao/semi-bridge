@@ -21,7 +21,7 @@
 //
 // 落盤：brain_state/void_scout_report_v1.json（冪等覆蓋重建）。路徑比照
 // k1_bootstrapper.dart 約定：$BRIDGE_BRAIN_STATE 覆寫 ??
-// ~/Library/Application Support/bridge_app/brain_state。
+// ~/Library/Application Support/<APP_SUPPORT_DIR>/brain_state。
 //
 // 誠實邊界：
 //   - 掃的是「有向量的列」——無向量列（補嵌排隊中）暫不可判，下輪再驗
@@ -166,7 +166,7 @@ class VoidScoutService {
   /// 報告落盤路徑（brain_state/，比照 k1_bootstrapper 約定）。
   static String get reportPath {
     final dir = Platform.environment['BRIDGE_BRAIN_STATE'] ??
-        '${Platform.environment['HOME']}/Library/Application Support/bridge_app/brain_state';
+        '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/brain_state';
     return '$dir/$reportFileName';
   }
 

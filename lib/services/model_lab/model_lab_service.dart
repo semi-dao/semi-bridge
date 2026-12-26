@@ -115,7 +115,7 @@ class ModelLabService {
 
   Future<Directory> _reportDir() async {
     final home = Platform.environment['BRIDGE_APP_HOME'] ??
-        '${Platform.environment['HOME']}/Library/Application Support/farm.semiwasabi.bridgeApp';
+        '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>';
     final d = Directory('$home/$_reportDirName');
     if (!d.existsSync()) d.createSync(recursive: true);
     return d;
@@ -179,6 +179,7 @@ class ModelLabService {
 class ModelLabReport {
   final String id; // e.g. 2026-09-28_12b-vs-e4b
   final String challengerName; // 挑戰者（新模型）
+  final String? challengerModelId; // [審計修 2026-10-16] 直接存 modelId——取代名稱字串反推
   final String incumbentName; // 現役
   final DateTime createdAt;
   final int photoCount;
@@ -194,6 +195,7 @@ class ModelLabReport {
   ModelLabReport({
     required this.id,
     required this.challengerName,
+    this.challengerModelId,
     required this.incumbentName,
     required this.createdAt,
     required this.photoCount,
@@ -210,6 +212,7 @@ class ModelLabReport {
   Map<String, dynamic> toJson() => {
         'id': id,
         'challengerName': challengerName,
+        'challengerModelId': challengerModelId,
         'incumbentName': incumbentName,
         'createdAt': createdAt.toIso8601String(),
         'photoCount': photoCount,
@@ -226,6 +229,7 @@ class ModelLabReport {
   factory ModelLabReport.fromJson(Map<String, dynamic> j) => ModelLabReport(
         id: j['id'] as String,
         challengerName: j['challengerName'] as String,
+        challengerModelId: j['challengerModelId'] as String?,
         incumbentName: j['incumbentName'] as String? ?? '',
         createdAt: DateTime.parse(j['createdAt'] as String),
         photoCount: j['photoCount'] as int? ?? 0,

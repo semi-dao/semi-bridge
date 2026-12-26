@@ -9,7 +9,7 @@
 // - 任務格式：JSON（task_id/prompt/created_at/status/result）
 //
 // 目錄結構：
-//   ~/Library/Containers/farm.semiwasabi.bridgeApp/Data/agent_tasks/
+//   ~/Library/Containers/<APP_SUPPORT_DIR>/Data/agent_tasks/
 //     ├── pending/      ← 外部寫入，原生 Agent讀取
 //     ├── processing/   ← 原生 Agent正在執行
 //     └── done/         ← 原生 Agent寫入結果，外部讀取

@@ -36,12 +36,18 @@ class EmbeddingService {
   /// [小葵 2026-10-15] EG2 版本標籤——重嵌入跑批後 DB 中的向量以此為 modelVersion
   static const String eg2ModelVersion = 'eg2-300m-v1';
 
-  /// llama-server EG2 端點——獨立埠 18890（launchd 常駐 farm.semiwasabi.bridgeApp.eg2）
+  /// llama-server EG2 端點——獨立埠 18890（launchd 常駐 <APP_SUPPORT_DIR>.eg2）
   /// 不跟 18789 主生產線（E4B 生成）搶 server：EG2 是 300MB 小模型，獨立常駐無壓力。
   /// [小葵 2026-10-15] 18789 只掛一個模型（App 選的主模型），EG2 共用會 probe 到 E4B。
   static const String eg2Endpoint = 'http://127.0.0.1:18890';
 
   static const int vectorDimension = 768;
+
+  /// [刀C 2026-12-26] 嵌入診斷探針的查詢字串——**單一真相源**。
+  /// InjectionPreparer 零候選輪打此探針區分「嵌入掛了」vs「真無記憶」
+  /// （Fable 🟡 空塊率歸因）。定義在此（而非 InjectionPreparer）是為了
+  /// 避開 EmbeddingService↔InjectionPreparer 的循環 import。
+  static const String kEmbedProbeQuery = '探針';
 
   bool _initialized = false;
   EmbeddingModel? _model;
@@ -199,21 +205,90 @@ class EmbeddingService {
   /// （不再 fallback gemma-300M：gemma 查詢向量打 eg2 庫＝跨血型比對，
   /// 距離無意義——Fable 斷鏈④）。呼叫端（HybridSearch._searchSemantic）
   /// 的 catch 會轉全文搜尋（FTS 無血型問題）＝正確降級路徑。
+  ///
+  /// [刀C 2026-12-26 一次檢索] 本方法＝記憶檢索的唯一向量化匯流點
+  /// （S3 ChatInjectionRoute→getFormattedContext→MemoryRetrievalPipeline 與
+  /// S11 InjectionPreparer→HybridSearch 兩條路都收口在此）。同輪同查詢
+  /// 字串的第二次呼叫直接吃 [_TurnEmbedMemo] 快取——不重跑模型推論。
+  /// 病根：S3 與 S11 各檢一次，平均 5.1 秒。
   Future<List<double>> embedQuery(String query) async {
-    if (!_initialized) throw StateError('EmbeddingService 未初始化');
+    // [刀C] 同輪快取命中——零推論回傳（向量不可變，共用安全）。
+    // 快取查詢在 mock 分支**之前**：測試 override 只替換「貴的推論」，
+    // 不繞過快取——否則契約測測不到快取（會假紅）。
+    final cached = _turnMemo.lookup(query);
+    if (cached != null) return cached;
 
-    // EG2 唯一路徑（查詢與文件同量綱）
-    if (_eg2 != null) {
-      final vec = await _eg2!.embedTexts([query]);
-      if (vec != null && vec.isNotEmpty) {
-        return _l2Normalize(vec[0]);
+    _embedQueryRealRuns++;
+    // [刀C] 診斷探針歸類——見 _embedQueryProbeRuns 說明（與檢索分開計數）。
+    if (query == EmbeddingService.kEmbedProbeQuery) _embedQueryProbeRuns++;
+
+    // [刀C] 測試注入點——mock 向量服務時改走此分派（仍計數，讓「一次
+    // 檢索」契約測可斷言真跑次數）。產品路徑永遠 null。
+    // 注：EG2 推論本體刻意**內聯在此方法內**（不抽副函式）——T6-① 原始碼
+    // 鎖抓「embedQuery 區塊必含 throw StateError('EG2'」守血型鐵則，抽走
+    // 會讓鎖失效。改結構前先讀 test/t6_single_space_test.dart。
+    final backend = debugQueryEmbedOverride;
+    final List<double> vec;
+    if (backend != null) {
+      vec = await backend(query);
+    } else {
+      if (!_initialized) throw StateError('EmbeddingService 未初始化');
+      // EG2 唯一路徑（查詢與文件同量綱）
+      if (_eg2 != null) {
+        final v = await _eg2!.embedTexts([query]);
+        if (v != null && v.isNotEmpty) {
+          vec = _l2Normalize(v[0]);
+        } else {
+          // [T6] EG2 失敗＝本輪沒有同血型查詢向量——throw 給上層轉全文
+          throw StateError('EG2 query embed 失敗（T6：不 fallback 異血型）');
+        }
+      } else {
+        throw StateError('EG2 backend 未掛載（T6：查詢不再走 fallback 模型）');
       }
-      // [T6] EG2 失敗＝本輪沒有同血型查詢向量——throw 給上層轉全文
-      throw StateError('EG2 query embed 失敗（T6：不 fallback 異血型）');
     }
-
-    throw StateError('EG2 backend 未掛載（T6：查詢不再走 fallback 模型）');
+    _turnMemo.remember(query, vec);
+    return vec;
   }
+
+  /// [刀C] 真實嵌入次數觀測（測試斷言用；產品路徑純計數不影響行為）。
+  int _embedQueryRealRuns = 0;
+
+  /// [刀C] 「診斷探針」類呼叫的次數——與檢索分開計數。
+  /// 病根說明：InjectionPreparer 在零候選輪會打 `embedQuery('探針')` 區分
+  /// 「嵌入掛了」vs「真無記憶」（Fable 🟡 空塊率歸因）。那是**診斷**不是檢索
+  /// ——若混進檢索計數，「一輪一次檢索」契約測會在零候選輪假紅。
+  /// 判定方式： InjectionPreparer 探針字串常數（同檔單一真相源）。
+  int _embedQueryProbeRuns = 0;
+
+  /// [刀C] 本輪真實嵌入次數——測試用重置＋讀取。
+  @visibleForTesting
+  int get embedQueryRealRunsForTest => _embedQueryRealRuns;
+
+  /// [刀C] 本輪「檢索」嵌入次數（總數扣掉診斷探針）。
+  @visibleForTesting
+  int get embedQueryRetrievalRunsForTest =>
+      _embedQueryRealRuns - _embedQueryProbeRuns;
+
+  @visibleForTesting
+  void resetEmbedQueryRunsForTest() {
+    _embedQueryRealRuns = 0;
+    _embedQueryProbeRuns = 0;
+    _turnMemo.clear();
+  }
+
+  /// [刀C] 測試用 mock 後端——非 null 時 embedQuery 完全改走此函式
+  /// （仍計數，讓「一次檢索」契約測可斷言呼叫次數）。
+  ///
+  /// 連帶解鎖兩道產品閘：`isModelAvailable` 與 `_initialized` 在 override
+  /// 在場時一律回 true——否則上游（HybridSearch._searchSemantic、
+  /// MemoryRetrievalPipeline）在呼叫 embedQuery **之前**就因閘門降級走
+  /// FTS/空結果，永遠到不了計數點（測試會假綠）。此解鎖僅測試可見
+  /// （override 是 @visibleForTesting static），產品路徑恆 null＝閘門原樣。
+  @visibleForTesting
+  static Future<List<double>> Function(String query)? debugQueryEmbedOverride;
+
+  /// [刀C] 同輪查詢向量快取——上界＋TTL 雙保險，防跨輪幽靈命中。
+  final _TurnEmbedMemo _turnMemo = _TurnEmbedMemo();
 
   /// 對向量做 L2 正規化。
   ///
@@ -239,7 +314,9 @@ class EmbeddingService {
   }
 
   /// 目前是否使用真實模型（非 fallback）。
-  bool get isModelAvailable => _eg2 != null || _model != null;
+  /// [刀C] 測試 override 在場時回 true（見 debugQueryEmbedOverride 說明）。
+  bool get isModelAvailable =>
+      debugQueryEmbedOverride != null || _eg2 != null || _model != null;
 
   /// 目前生效的模型版本標籤（EG2 優先）——UI 顯示用。
   String get activeModelVersion =>
@@ -248,6 +325,60 @@ class EmbeddingService {
 
 /// [小葵 2026-10-15] EG2 探測/接線紀錄（filter 開發觀察用）
 void debugLogEG2(String msg) => debugPrint('[EG2] $msg');
+
+/// [刀C 2026-12-26 一次檢索] 同輪查詢向量快取。
+///
+/// 設計：**上界＋TTL 雙保險**，不是顯式 begin/end turn——因為兩個呼叫端
+/// （S3 ChatInjectionRoute 在 chat_controller、S11 InjectionPreparer 在
+/// agent_loop）分屬不同凍結域，無法在不動凍結檔的前提下傳遞 turnId。
+/// 改以「短時間窗內同一查詢字串＝同一輪」近似：
+///   · [_maxEntries] 上界＝FIFO 淘汰，防長對話累積（記憶體上界保證）
+///   · [_ttl] TTL＝逾期自動作廢，防跨輪幽靈命中（同句重問也只慢一次）
+/// 聊天是循序管線（一輪內 S3→S11），實務上 TTL 窗內必為同輪；跨輪重複
+/// 同句的代價僅「多省一次嵌入」，不是錯答案（查詢向量是純函數，與輪次無關）。
+class _TurnEmbedMemo {
+  _TurnEmbedMemo();
+
+  /// 快取條目上界（FIFO）——同輪最多 2-3 個不同查詢字串，32 綽綽有餘。
+  static const int _maxEntries = 32;
+
+  /// TTL——聊天輪次間隔遠大於此值；涵蓋 S3→S11 之間的 K1 推論與 DB 查詢。
+  static const Duration _ttl = Duration(seconds: 10);
+
+  final Map<String, List<double>> _vectors = {};
+  final Map<String, DateTime> _at = {};
+
+  List<double>? lookup(String query) {
+    final v = _vectors[query];
+    if (v == null) return null;
+    final at = _at[query];
+    if (at == null || DateTime.now().difference(at) > _ttl) {
+      // 逾期＝作廢（順手清，避免幽靈條目佔位）
+      _vectors.remove(query);
+      _at.remove(query);
+      return null;
+    }
+    return v;
+  }
+
+  void remember(String query, List<double> vector) {
+    if (vector.isEmpty) return; // 零向量不快取——呼叫端要自己走降級路
+    while (_vectors.length >= _maxEntries) {
+      _vectors.remove(_vectors.keys.first);
+      _at.remove(_at.keys.first);
+    }
+    _vectors[query] = vector;
+    _at[query] = DateTime.now();
+  }
+
+  void clear() {
+    _vectors.clear();
+    _at.clear();
+  }
+
+  /// 快取命中次數（觀測用——刀C 驗收看「省了幾次嵌入」）。
+  int get length => _vectors.length;
+}
 
 /// 嵌入結果。
 class EmbeddingResult {

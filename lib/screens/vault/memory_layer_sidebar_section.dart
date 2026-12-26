@@ -75,10 +75,19 @@ class _MemoryLayerSidebarSectionState extends State<MemoryLayerSidebarSection> {
                       style: TierStyle.of(context, Tier.cardHeroTitle)
                           .toTextStyle()),
                   const SizedBox(width: 6),
-                  Text('$total 條',
+                  // [小葵 2026-10-14 Blue 報案] 這列在視窗 900px 下向右溢位 11px
+                  // （黃黑警示條）——層碼徽章（如 L7）+ 展開箭頭把列塞爆。
+                  // 修：條數包 Flexible 溢出時省略，徽章永不擠壓。
+                  Flexible(
+                    child: Text(
+                      '$total 條',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TierStyle.of(context, Tier.cardCaption)
                           .toTextStyle()
-                          .copyWith(color: ds.textMuted)),
+                          .copyWith(color: ds.textMuted),
+                    ),
+                  ),
                   const Spacer(),
                   if (widget.selectedLayer != null && !_expanded) ...[
                     Container(

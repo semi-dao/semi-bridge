@@ -7,7 +7,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-DB = Path.home() / 'Library/Application Support/farm.semiwasabi.bridgeApp/brain_container.db'
+DB = Path.home() / 'Library/Application Support/<APP_SUPPORT_DIR>/brain_container.db'
 XIAOKUI_ID = 'cmp_1789262474022_ext'  # 夥伴館小葵（agent-import.v1）
 
 apply = '--apply' in sys.argv

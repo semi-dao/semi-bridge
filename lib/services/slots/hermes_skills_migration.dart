@@ -17,7 +17,6 @@
 
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import '../../core/dev_paths.dart';
 import 'slot_registry.dart';
 import '../skills/skill.dart';
 import '../skills/skill_store.dart';
@@ -28,7 +27,7 @@ class HermesSkillsMigration {
   HermesSkillsMigration._();
   static final instance = HermesSkillsMigration._();
 
-  static final String hermesSkillsHome = resolveDevPath('~/.hermes');
+  static const String hermesSkillsHome = '${Platform.environment['HOME']}/.hermes';
   static const String migrationCategory = 'Hermes 移民';
 
   /// 搬移（冪等）——[Blue 令 2026-10-06] 先安檢再入境：只有 GREEN 放行。

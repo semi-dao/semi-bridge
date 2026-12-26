@@ -34,7 +34,7 @@ class AssetSandbox {
   /// 預設排除的目錄名稱（系統目錄、開發快取等）
   ///
   /// [小葵 2026-10-30 暴衝案] 加入 '04-備份'——10-29 主碟清查把 12G 模型＋
-  /// App 備份搬進 /Volumes/DATA/橋樑計劃/04-備份/，素材索引器遞迴全掃把
+  /// App 備份搬進 /data/橋樑計劃/04-備份/，素材索引器遞迴全掃把
   /// Chrome 快取/模型檔等 62,726 筆垃圾吃進 asset_index（brain_container.db
   /// 膨脹到 2.4GB），embedding 循環累積 → Dart heap 暴衝 83GB → jetsam 連環
   /// 殺 App。備份區對素材索引零價值，一體排除（指紋計算與掃描同源此清單）。
@@ -73,7 +73,7 @@ class AssetSandbox {
   /// - `._*`：AppleDouble 檔（macOS 在非 HFS+ 碟上的資源 fork 殘骸）
   /// - `Icon\r`：macOS 資料夾自訂圖示的資源檔（**2026-10-30 修正**——舊註解
   ///   寫「0B 幽靈」是錯的：本體 0 byte 但掛 163,057B `com.apple.ResourceFork`，
-  ///   是真圖示不是垃圾。兇手＝Google Drive for desktop 把 /Volumes/DATA 當
+  ///   是真圖示不是垃圾。兇手＝Google Drive for desktop 把 /data 當
   ///   可串流碟並掛兩個 mirror root，開機後約 1 分鐘重物化 1,171 個。
   ///   行為維持不變（不索引是安全的），但絕不可寫「刪 DATA 上所有 junk 檔」
   ///   的清理腳本——那會刪掉 Blue 農場資料庫 1,171 個資料夾的圖示。
@@ -198,7 +198,7 @@ class AssetSandbox {
     // fallback：host 域（NSUserDefaults 直接讀，無需特權）
     try {
       final proc = await Process.run('defaults', [
-        'read', 'farm.semiwasabi.bridgeApp', 'flutter.$_prefsKey',
+        'read', '<APP_SUPPORT_DIR>', 'flutter.$_prefsKey',
       ]);
       final out = proc.stdout.toString().trim();
       if (out.isNotEmpty) {

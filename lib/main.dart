@@ -10,9 +10,11 @@ import 'app.dart';
 import 'quick_assistant_window.dart' as qa_window; // [無限插槽 C1 2026-10-06 移植]
 import 'package:path_provider/path_provider.dart' show getApplicationSupportDirectory; // [小葵 2026-10-18] SlotRegistry 接線
 import 'services/slots/slot_registry.dart' show SlotRegistry; // [小葵 2026-10-18] 根路徑注入
+import 'services/slots/slot_ui_actions.dart' show SlotUiActions; // [小葵 2026-10-18] 展開熱鍵後門
 import 'services/local_model_scheduler.dart'; // [小葵 2026-10-01] 離合器
 import 'services/agent_loop/app_log_buffer.dart';
 import 'services/sovereignty/trace_scrubber.dart';
+import 'services/voice/voice_typing_hotkey.dart'; // [語音打字快捷鍵 2026-12-21] 冷啟動重掛
 import 'services/computer_use/cu_e2e_test.dart';
 import 'services/system/tray_service.dart';
 import 'services/api_usage_tracker.dart'; // [小葵 2026-09-21 收尾驗收] token 歷史載入
@@ -24,9 +26,12 @@ import 'services/quick_assistant/floating_window_service.dart'; // [無限插槽
 import 'services/chat_modes.dart'; // [聊天模式 B 線 2026-10-20 Blue 拍板]
 import 'services/system/crash_guard.dart'; // [小葵 2026-10-31 Safe Mode] 崩潰迴圈守門員
 import 'services/system/diagnostic_box.dart'; // [小葵 2026-10-31 黑盒子合流] 啟動早期 init＋事件橋
+import 'services/voice/voice_typing_hotkey.dart'; // [語音打字快捷鍵 2026-12-21] 冷啟動重掛
+import 'services/life_tree/global_notice_channel.dart'; // [語音打字快捷鍵] 互斥提示走全域通知
+import 'services/vector_db/ingest_circuit_breaker.dart' show DiagnosticBoxHook; // [星系治理二期 刀三] 熔斷事件進黑盒子
 
 /// [2026-11-13] 手機版 build 標記——配對頁 footer 顯示（辨識新舊 App）
-const String kMobileBuildStamp = '1121.1955';
+const String kMobileBuildStamp = '1226.1530';
 
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -106,16 +111,26 @@ void main(List<String> args) async {
   if (!kIsWeb && (Platform.isMacOS || Platform.isWindows || Platform.isLinux)) {
     await windowManager.ensureInitialized();
     WindowOptions windowOptions = const WindowOptions(
-      size: Size(1440, 900),
-      // [教練 Agent 2026-08-14] 最小寬度 1280，防止頂部按鈕被擠壓產生黃黑警示條
-      minimumSize: Size(1280, 720),
+      // [Blue 12-12 二十刷令] 預設視窗＝Blue 現行視窗（AX frame 1620×907）。
+      // window_manager size 與 AX frame 差 32（實測校準：907 設定→875 實得），
+      // 欲得 907 → 設 939。原 1612×916（12-09 令）退役。
+      size: Size(1620, 939),
+      // [Blue 12-13 解鎖令] 視窗可自由縮放——12-12 鎖死令退役。
+      // 最小值護底（報紙牆排版別被拉到碎裂），最大值不限。
+      minimumSize: Size(1200, 700),
       titleBarStyle: TitleBarStyle.normal,
       skipTaskbar: false,
     );
     await windowManager.waitUntilReadyToShow(windowOptions, () async {
       await windowManager.show();
       await windowManager.focus();
+      // [Blue 12-13 解鎖令] 視窗可自由縮放——setResizable(false) 退役，
+      // 邊緣拖曳 resize 交還系統原生手勢（12-12 二十刷鎖死令同日作廢）。
+      await windowManager.setResizable(true);
     });
+    // 註：視窗外框全黑（Blue 12-12 令）由 Swift 端 MainFlutterWindow 套用——
+    // window_manager 插件在 waitUntilReadyToShow 會把 titlebarAppearsTransparent
+    // 打回 false，Swift 端已用 asyncAfter 在插件之後重申（見 MainFlutterWindow）。
 
     // 啟動系統列圖示（桌面限定）
     await TrayService().init();
@@ -148,6 +163,16 @@ void main(List<String> args) async {
       debugPrint('[QuickAssistant] 全域熱鍵/懸浮窗初始化失敗（fallback overlay）: $e');
     }
 
+    // [語音打字快捷鍵 2026-12-21 Blue 改拍板] 冷啟動重掛使用者設定的聽寫快速鍵
+    // （未設定＝no-op；設定入口在系統設定頁。失敗只記 log 不擋啟動）。
+    try {
+      VoiceTypingHotkey.notice = (message) => GlobalNoticeChannel.instance.push(
+          title: '語音打字', body: message, kind: 'voice_typing');
+      await VoiceTypingHotkey.instance.restore();
+    } catch (e) {
+      debugPrint('[VoiceTyping] 快速鍵重掛失敗（不影響長按聽寫）: $e');
+    }
+
     // [小葵 2026-10-18 Blue 拍板除錯] 插槽頁展開熱鍵 Cmd+Shift+A——
     // 走 key event path 繞過 Hermes 終端進程的滑鼠 Input Monitoring 權限牆
     // （agent-channel-selector 09-28 紀錄）。按一次展開所有分類、再按一次收合；
@@ -166,7 +191,7 @@ void main(List<String> args) async {
           // 簡化：toggle——未展開就展開、已展開就收合
           // (狀態查詢在 UI 端的 State，hotkey 只能觸發動作)
           // 用一個簡單的 static bool 切換（在 SlotUiActions 內部記上次狀態）
-          debugPrint('[SlotsMgmt] expand-all hotkey trigger (no-op in open-source build)');
+          SlotUiActions.instance.toggle();
         },
       );
       debugPrint('[SlotsMgmt] hotkey Cmd+Shift+A registered (toggle expand)');
@@ -211,6 +236,10 @@ void main(List<String> args) async {
       await DiagnosticBox.instance.init();
       DiagnosticBoxBridge.onCrashGuardEvent = (kind, detail) =>
           DiagnosticBox.instance.log('safe_mode', '[$kind] $detail');
+      // [星系治理二期 刀三 2026-12-10] 熔斷事件也進黑盒子（毒根降級/
+      // 半開復原/熔斷重置全留痕）。
+      DiagnosticBoxHook.onCircuitEvent = (msg) =>
+          DiagnosticBox.instance.log('circuit', msg);
       await CrashGuard.instance.markLaunched();
     } catch (e) {
       // fail-open：守門員掛了不能反過來擋 App 啟動
@@ -238,10 +267,16 @@ void main(List<String> args) async {
   // 載入角色設定＋定時評估（閒置+有待辨識 → 自動切辨識模式）
   // [小葵 2026-10-31 Safe Mode 刀一] Safe Mode 下不自動掛——本地模型
   // 自動排程降為手動（使用者可從系統頁手動開），先活著再談修。
+  // [小葵 2026-12-10 星系治理二期刀二] 跳過自啟必留痕（三路：
+  // 黑盒子事件＋brain_meta safe_mode_skip＋做夢議程可查）。
   if (!CrashGuard.instance.safeMode) {
     LocalModelScheduler.instance.start();
   } else {
     debugPrint('[SafeMode] 🟡 跳過 LocalModelScheduler.start()——本地模型自動排程已暫停（手動模式）');
+    unawaited(CrashGuard.instance.noteSafeModeSkip(
+      service: '本地模型自動排程（LocalModelScheduler）',
+      reason: '安全模式下不自動掛載，可從系統頁手動開啟',
+    ));
   }
 }
 

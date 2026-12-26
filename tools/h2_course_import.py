@@ -3,7 +3,7 @@
 import sqlite3, re, uuid
 from datetime import datetime, timezone
 
-DB = '<HOME>/Library/Application Support/farm.semiwasabi.bridgeApp/brain_container.db'
+DB = '<HOME>/Library/Application Support/<APP_SUPPORT_DIR>/brain_container.db'
 REPO = 'https://github.com/microsoft/generative-ai-for-beginners'
 
 # ── A 級：人工執筆精華卡（zh-TW 課文消化後 3-5 條核心觀念＋橋樑視角＋實作線索）──

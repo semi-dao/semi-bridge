@@ -77,7 +77,7 @@ class DreamScheduler {
         metrics: metrics,
         regrets: regrets,
         pendingWounds: const [],
-        dreamers: const ['companion'],
+        dreamers: const ['semiwasabi'],
       );
       debugPrint('[DreamScheduler] 淺眠夢完成（${result.sessionId}，'
           '${result.conclusions} 卡）');

@@ -10,6 +10,8 @@ import '../services/app_retina.dart'; // [P1 誠信刀 2026-12-03] 點擊前後�
 import '../services/window_autofit_service.dart'; // [Blue 令 2026-10-05] 視窗自動適裝
 import '../services/local_model_runtime_service.dart';
 import '../services/conversation_activity_store.dart'; // [切對話思考狀態 2026-11-27]
+import '../services/companion_state_lexicon.dart'; // [夥伴七狀態詞表 2026-12-22]
+import '../services/confirm_countdown_service.dart'; // [confirm 倒數膠囊 2026-12-22]
 
 import 'dart:async';
 import 'dart:convert';
@@ -32,7 +34,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../controllers/chat_controller.dart';
 import '../models/brain_container/brain_room.dart';
-import '../models/entity_graph/open_canvas_node.dart' show ActualSizeCache; // [教練 Agent 2026-08-22] 渲染層視網膜
+import '../models/entity_graph/open_canvas_node.dart'
+    show ActualSizeCache; // [教練 Agent 2026-08-22] 渲染層視網膜
 import '../models/canvas/canvas_metadata.dart';
 import '../widgets/adaptive_scaffold.dart';
 import '../models/conversation.dart';
@@ -167,6 +170,8 @@ import 'album_screen.dart'; // [時間感 L4 2026-09-13] 相簿視圖——按�
 import '../widgets/trust/agent_glyph.dart'; // [小葵 2026-09-15] 參與者指紋章（刀 2 D2.5 接線桌面側欄）
 import '../widgets/presence/agent_presence_overlay.dart'; // [共視游標 Layer A 2026-12-18]
 import '../services/presence_action.dart'; // [共視游標 Layer B 2026-12-18] 事件 owner＋讓位＋帳本咽喉點
+import '../services/voice/voice_typing_hotkey.dart'; // [語音打字快捷鍵 2026-12-21] 設定卡
+import '../widgets/voice/voice_typing_button.dart'; // [語音打字快捷鍵 2026-12-21] 快速鍵彈窗
 // [教練 Agent 2026-08-11] FloatingCompanion 已改為 NSPanel 桌面懸浮窗
 
 class BridgeDesktopScreen extends StatefulWidget {
@@ -330,11 +335,11 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
   // [Blue 拍板 2026-09-12] 訓練AI夥伴——唯一入口在首頁
   bool _isTrainingPage = false;
 
-
   // [教練 Agent 2026-08-04 Phase E+] 夥伴館內子頁面狀態（不切出去，全在 BridgeDesktop 內）
   // null = 在夥伴館列表
   String? _activeCompanionId; // 當前選中的角色 ID
-  String? _activeCompanionSubPage; // null = 列表; 'control', 'soul', 'appearance', 'voice', 'create', 'achievements', 'semi-dao'
+  String?
+  _activeCompanionSubPage; // null = 列表; 'control', 'soul', 'appearance', 'voice', 'create', 'achievements', 'semi-dao'
   final List<String> _companionPageStack = []; // 返回堆疊
 
   // --- 系統頁面 ---
@@ -514,14 +519,19 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     // （?saver=1 純淨模式+30 秒重抓 galaxy_data——大腦長新東西螢幕就長新星）
     _enableGalaxySaver();
     // [D002 2026-08-10] 安全確認——使用全域 Overlay，不依賴 widget context
+    // [confirm 倒數膠囊 2026-12-22] 先掛膠囊倒數（沉默＝拒絕，超時自動 deny
+    // ＋對話流系統記錄）；膠囊無法歸屬對話時 fallback 舊 D002 彈窗。
     _persistentChatController.onToolConfirmation =
         ({required toolName, required args}) async {
-          final needsConfirm = AgentSafetyConstraints.needsToolConfirmation(
-            toolName,
-            args,
+          // [confirm 倒數膠囊 2026-12-22] conversationId 走 loop 歸屬 fallback
+          // （currentLoopConversationId）——不動 chat_controller 凍結區的
+          // setter 簽名（其形態只有 toolName/args）。
+          return askWithCountdown(
+            toolName: toolName,
+            args: args,
+            legacyDialog: () =>
+                showD002ConfirmationDialog(toolName: toolName, args: args),
           );
-          if (!needsConfirm) return true;
-          return showD002ConfirmationDialog(toolName: toolName, args: args);
         };
     // [教練 Agent 2026-07-25] 移除 _onApiInputChanged listener（回歸 7/12 簡潔邏輯）
     _initializeDesktop();
@@ -886,7 +896,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     if (snap.active) {
       switch (snap.stage) {
         case AgentActivityStage.understanding:
-          stateId = snap.mood == AgentCompanionMood.curious ? 'wandering' : 'reading';
+          stateId = snap.mood == AgentCompanionMood.curious
+              ? 'wandering'
+              : 'reading';
           break;
         case AgentActivityStage.context:
           stateId = 'reading';
@@ -1047,16 +1059,26 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
   /// [教練 Agent 2026-08-11] 狀態 ID → 中文標籤
   static String spec_labelFor(String stateId) {
     switch (stateId) {
-      case 'idle': return '待機';
-      case 'reading': return '閱讀';
-      case 'writing': return '編寫中';
-      case 'pointing': return '指路';
-      case 'bridging': return '橋接';
-      case 'idea': return '有好點子';
-      case 'wandering': return '漫遊';
-      case 'celebrating': return '慶祝';
-      case 'stuck': return '卡住了';
-      default: return stateId;
+      case 'idle':
+        return '待機';
+      case 'reading':
+        return '閱讀';
+      case 'writing':
+        return '編寫中';
+      case 'pointing':
+        return '指路';
+      case 'bridging':
+        return '橋接';
+      case 'idea':
+        return '有好點子';
+      case 'wandering':
+        return '漫遊';
+      case 'celebrating':
+        return '慶祝';
+      case 'stuck':
+        return '卡住了';
+      default:
+        return stateId;
     }
   }
 
@@ -1316,6 +1338,26 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       return stopped;
     };
 
+    // [急救刀 E4 2026-12-25] /loop_vitals 診斷面 UI 追加視角——三個受控
+    // controller 的 isLoading（純讀，比照 onStopAgent 區塊，零副作用）。
+    mcp.onGetLoopVitalsExtra = () => {
+          'desktopChatIsLoading': _desktopChatController?.isLoading ?? false,
+          'canvasChatIsLoading': _canvasChatController?.isLoading ?? false,
+          'persistentChatIsLoading': _persistentChatController.isLoading,
+        };
+
+    // [急救刀 E5 2026-12-25] 幽靈清場接線——/abort_turn 三 controller 全閒置時
+    // 經此打 NativeAgentLoop.abortAllExternalRuns()（E3 公開 API：run 註冊表
+    // 全停）。_nativeAgentLoop 未啟動 → 回 null（handler 端跳過，fail-open，
+    // 語意同 callback 未接線）。零副作用路徑之外僅翻中斷旗標，比照
+    // onStopAgent 區塊。
+    mcp.onAbortExternalRuns = () =>
+        _nativeAgentLoop?.abortAllExternalRuns(); // null（未啟動）→ handler 跳過
+    // [收尾刀 K2 2026-12-26] 第三層在冊迴路中止——handler 直接呼
+    // ConversationActivityStore.instance.requestStop(id)（程序內單例，同
+    // E4 snapshotEntries 直讀），UI 側無物可接；三個受控 controller 的
+    // stopAgent 已由 chat_controller._activityStart 經 registerStop 掛進 store。
+
     // [教練 Agent 2026-07-19] 派任務到畫布對話框——人機共視的正確入口
     // 打到 CanvasChatPanel 的 ChatController，讓原生 Agent在畫布當下環境工作
     mcp.onSendCanvasMessage = (message) {
@@ -1366,7 +1408,8 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             _isCompanionHall = false;
             _isTrainingPage = false; // [Blue 抓包] 幽靈疊層
             _onTabChanged(4);
-            _activeSystemPage = sub; // model | pairing | files | settings | null
+            _activeSystemPage =
+                sub; // model | pairing | files | settings | null
             break;
         }
       });
@@ -1386,12 +1429,24 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           // [小葵 2026-10-15 修正] 5-tab 時代映射（v262 大腦 tab 已除）：
           // 0對話 1畫布 2專案 3向量資料庫 4系統。舊映射 case3=brain/case4=vault
           // 是 6-tab 遺留——API 回報 page=brain 時其實人在 vault（誤導自動化）。
-          case 0: page = 'chat'; break;
-          case 1: page = 'canvas'; break;
-          case 2: page = 'project'; break;
-          case 3: page = 'vault'; break;
-          case 4: page = 'system'; break;
-          default: page = 'unknown'; break;
+          case 0:
+            page = 'chat';
+            break;
+          case 1:
+            page = 'canvas';
+            break;
+          case 2:
+            page = 'project';
+            break;
+          case 3:
+            page = 'vault';
+            break;
+          case 4:
+            page = 'system';
+            break;
+          default:
+            page = 'unknown';
+            break;
         }
       }
       return {
@@ -1577,6 +1632,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
               // 這一層已卸載——靜默往上層
             }
           }
+
           // [A線 1022 修] 掃描根＝App 根 element（rootElement）——
           // 走訪整棵 widget 樹，含：其他路由的 screen（/slots 插槽管理頁）、
           // dialog/popup（插槽精靈）、popup menu（模式下拉）。
@@ -1605,11 +1661,17 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             Map<String, dynamic>? best;
             for (final c in candidates) {
               final off = c['offset'] as Offset;
-              if (best == null) { best = c; continue; }
+              if (best == null) {
+                best = c;
+                continue;
+              }
               final bOff = best!['offset'] as Offset;
               final cVis = off.dy >= 0 && off.dy <= winH;
               final bVis = bOff.dy >= 0 && bOff.dy <= winH;
-              if (cVis != bVis) { if (cVis) best = c; continue; }
+              if (cVis != bVis) {
+                if (cVis) best = c;
+                continue;
+              }
               final cText = (c['text'] as String).length;
               final bText = (best!['text'] as String).length;
               if (cText < bText) best = c;
@@ -1624,7 +1686,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         if (target == null) {
           return {
             'success': false,
-            'message': selector != null ? '找不到「$selector」可點元件' : '需提供 selector 或 x/y',
+            'message': selector != null
+                ? '找不到「$selector」可點元件'
+                : '需提供 selector 或 x/y',
           };
         }
         if (!confirm) {
@@ -1819,7 +1883,8 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         // [10-23 demo 慘案修復] 直接寫 controller.value 只改值不觸發 onChanged——
         // vault 搜尋框「字有進框、搜尋不動」的元凶。改走 EditableTextState
         // .updateEditingValue（平台鍵盤同款入口），onChanged/listener 全鏈正常觸發。
-        final editableState = focused.context?.findAncestorStateOfType<EditableTextState>();
+        final editableState = focused.context
+            ?.findAncestorStateOfType<EditableTextState>();
         if (editableState != null) {
           editableState.updateEditingValue(newValue);
           return {
@@ -1869,6 +1934,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             collect(child);
           });
         }
+
         rootCtx.visitChildElements(collect);
         if (candidates.isNotEmpty) {
           final seen = <ScrollPosition>{};
@@ -1979,7 +2045,10 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
             if (up == null) break;
             pickedCtx = '$pickedCtx <- $up';
             Element? next;
-            c?.visitAncestorElements((a) { next = a; return false; });
+            c?.visitAncestorElements((a) {
+              next = a;
+              return false;
+            });
             c = next;
           }
         }
@@ -2013,7 +2082,8 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
           'success': true,
           'position': target!.position.pixels,
           'maxScrollExtent': target!.position.maxScrollExtent,
-          'reachedBottom': target!.position.pixels >= target!.position.maxScrollExtent - 1,
+          'reachedBottom':
+              target!.position.pixels >= target!.position.maxScrollExtent - 1,
           'picked': '$pickedType @$pickedCtx',
         };
       } catch (e) {
@@ -2222,14 +2292,16 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
 
       // [D002 2026-08-10] 安全確認——NativeAgentLoop 的 AgentLoop 也要掛上
       // 這是畫布頁面原生 Agent跑的 AgentLoop，之前漏掛導致 canvas_remove 直接跳過確認
+      // [confirm 倒數膠囊 2026-12-22] 同 persistent controller：膠囊倒數優先
       agentLoop.onToolConfirmation =
-          ({required toolName, required args}) async {
-            final needsConfirm = AgentSafetyConstraints.needsToolConfirmation(
-              toolName,
-              args,
+          ({required toolName, required args, conversationId}) async {
+            return askWithCountdown(
+              toolName: toolName,
+              args: args,
+              conversationId: conversationId,
+              legacyDialog: () =>
+                  showD002ConfirmationDialog(toolName: toolName, args: args),
             );
-            if (!needsConfirm) return true;
-            return showD002ConfirmationDialog(toolName: toolName, args: args);
           };
 
       _nativeAgentLoop = NativeAgentLoop(
@@ -2338,7 +2410,8 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
 
     final contract = pairingService.buildContract(
       config: config ?? const DesktopCompanionShellConfig(),
-      environmentReport: envReport ??
+      environmentReport:
+          envReport ??
           const DesktopShellEnvironmentReport(
             items: [],
             summary: 'Desktop environment ready',
@@ -2464,14 +2537,18 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     // [S4 2026-11-10] 手機對話層第一步——最近對話摘要隨快照帶回
     // （角色＋內容前 200 字；深層對話視圖之後走獨立訊息，快照先讓窗活起來）
     final recent = <Map<String, String>>[];
-    final conv = BridgeDesktopScreen.activeChatController.value?.currentConversation;
+    final conv =
+        BridgeDesktopScreen.activeChatController.value?.currentConversation;
     if (conv != null) {
-      for (final m in conv.messages.length > 6
-          ? conv.messages.sublist(conv.messages.length - 6)
-          : conv.messages) {
+      for (final m
+          in conv.messages.length > 6
+              ? conv.messages.sublist(conv.messages.length - 6)
+              : conv.messages) {
         recent.add({
           'role': m.speakerId != null ? 'assistant' : m.role,
-          'text': m.content.length > 200 ? '${m.content.substring(0, 200)}…' : m.content,
+          'text': m.content.length > 200
+              ? '${m.content.substring(0, 200)}…'
+              : m.content,
         });
       }
     }
@@ -2507,10 +2584,11 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     try {
       final convs = await ConversationStore.getAll();
       final currentId = await ConversationStore.getCurrentId();
-      if (mounted) setState(() {
-        _conversations = convs;
-        _currentConversationId = currentId;
-      });
+      if (mounted)
+        setState(() {
+          _conversations = convs;
+          _currentConversationId = currentId;
+        });
     } catch (e) {
       debugPrint('載入對話失敗: $e');
     }
@@ -2821,7 +2899,8 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
 
     // [教練 Agent 2026-08-16 使用者要求 2] agent 忙線時切畫布＝中斷任務——
     // 必須明確確認，不能讓使用者不小心停掉還以為它在背景跑。
-    if (_canvasChatController?.isLoading == true && _activeCanvasId != canvasId) {
+    if (_canvasChatController?.isLoading == true &&
+        _activeCanvasId != canvasId) {
       final confirmed = await _confirmInterruptAgent();
       if (!confirmed) return;
     }
@@ -3148,9 +3227,13 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     }
 
     // 組裝執行指令，透過 ChatController 發送
-    final plan = stepTitles.asMap().entries.map((e) {
-      return '${e.key + 1}. ${e.value}';
-    }).join('\n');
+    final plan = stepTitles
+        .asMap()
+        .entries
+        .map((e) {
+          return '${e.key + 1}. ${e.value}';
+        })
+        .join('\n');
 
     final message = '請執行以下畫布計畫，依序完成每個步驟，完成後回報結果：\n\n$plan';
 
@@ -3379,6 +3462,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
 
     _addLog('已匯入到新畫布「$title」', _LogType.system);
   }
+
   void _showExistingCanvasPicker(Conversation sourceConv) {
     showDialog(
       context: context,
@@ -3495,7 +3579,8 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         agent: 'canvas_import',
         tags: ['canvas_import', 'project_canvas'],
         importance: 4,
-        speaker: MemorySpeaker.agent, // [出處戳] AI 摘要匯入=agent 產出（內容雖源自對話，摘要本身非使用者原話）
+        speaker:
+            MemorySpeaker.agent, // [出處戳] AI 摘要匯入=agent 產出（內容雖源自對話，摘要本身非使用者原話）
       );
 
       // 查最新記憶拿 ID → 放到畫布
@@ -3671,7 +3756,7 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
 
   /// P4-r2: 重新命名對話（彈出 dialog，BridgeDS 暗色風格）
   void _showRenameDialog(String id, String currentTitle) {
-     final controller = TextEditingController(text: currentTitle);
+    final controller = TextEditingController(text: currentTitle);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -3688,7 +3773,9 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         content: TextField(
           controller: controller,
           autofocus: true,
-          style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: BridgeDSColors.of(context).textPrimary,),
+          style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(
+            color: BridgeDSColors.of(context).textPrimary,
+          ),
           decoration: InputDecoration(
             hintText: '輸入新標題',
             hintStyle: TextStyle(color: BridgeDSColors.of(context).textMuted),
@@ -3809,7 +3896,8 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
       if (mounted) {
         setState(() {
           _agentLoopEnabled = prefs.getBool('agent_loop_enabled') ?? true;
-          _screenCaptureEnabled = prefs.getBool('screen_capture_enabled') ?? false;
+          _screenCaptureEnabled =
+              prefs.getBool('screen_capture_enabled') ?? false;
         });
       }
     } catch (_) {}
@@ -3847,13 +3935,20 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
         // Local helper for default URLs
         String defaultUrl(String provider) {
           switch (provider) {
-            case 'openai': return 'https://api.openai.com/v1';
-            case 'kimi': return 'https://api.moonshot.cn/v1';
-            case 'minimax': return 'https://api.minimax.io/v1';
-            case 'claude': return 'https://api.anthropic.com/v1';
-            case 'gemini': return 'https://generativelanguage.googleapis.com/v1beta/openai';
-            case 'glm': return 'https://open.bigmodel.cn/api/paas/v4';
-            default: return '';
+            case 'openai':
+              return 'https://api.openai.com/v1';
+            case 'kimi':
+              return 'https://api.moonshot.cn/v1';
+            case 'minimax':
+              return 'https://api.minimax.io/v1';
+            case 'claude':
+              return 'https://api.anthropic.com/v1';
+            case 'gemini':
+              return 'https://generativelanguage.googleapis.com/v1beta/openai';
+            case 'glm':
+              return 'https://open.bigmodel.cn/api/paas/v4';
+            default:
+              return '';
           }
         }
 
@@ -4332,7 +4427,11 @@ class _BridgeDesktopScreenState extends State<BridgeDesktopScreen> {
     // 而 workspace（index==1 才掛）永遠不存在 → 舊邏輯每幀排 postFrame setState
     // → root dirty → rebuild → 又 ws==null → 377 BUILD/s 風暴（~13 萬 widget
     // builds/s，CPU 65-100%）。非畫布頁直接啞火，零行為改變（畫面上本來就看不到）。
-    final canvasTabActive = !_isHomepage && !_isCompanionHall && !_isTrainingPage && _activeCanvasIndex == 1;
+    final canvasTabActive =
+        !_isHomepage &&
+        !_isCompanionHall &&
+        !_isTrainingPage &&
+        _activeCanvasIndex == 1;
     if (ws == null) {
       if (canvasTabActive) {
         // schedule rebuild for next frame
@@ -5268,7 +5367,8 @@ label: '主題',
                 : GridView.builder(
                     padding: const EdgeInsets.all(BridgeDS.spaceMD),
                     gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                      maxCrossAxisExtent: 560, // [教練 Agent 2026-08-04 Phase E+] 280 → 560（放大兩倍）
+                      maxCrossAxisExtent:
+                          560, // [教練 Agent 2026-08-04 Phase E+] 280 → 560（放大兩倍）
                       childAspectRatio: 1.0,
                       crossAxisSpacing: BridgeDS.spaceMD,
                       mainAxisSpacing: BridgeDS.spaceMD,
@@ -5309,7 +5409,8 @@ label: '主題',
             hideAppBar: true,
             // [教練 Agent 2026-08-04 Phase E+] 內嵌模式用 callback，不用 context.go
             onBack: _handleCompanionSubPageBack,
-            onNavigateTo: (page) => _navigateToCompanionSubPage(page, companionId: id),
+            onNavigateTo: (page) =>
+                _navigateToCompanionSubPage(page, companionId: id),
           ),
         );
       case 'soul':
@@ -5320,7 +5421,8 @@ label: '主題',
             returnTo: null,
             hideAppBar: true,
             onBack: _handleCompanionSubPageBack,
-            onNavigateTo: (page) => _navigateToCompanionSubPage(page, companionId: id),
+            onNavigateTo: (page) =>
+                _navigateToCompanionSubPage(page, companionId: id),
           ),
         );
       case 'appearance':
@@ -5331,7 +5433,8 @@ label: '主題',
             returnTo: null,
             hideAppBar: true,
             onBack: _handleCompanionSubPageBack,
-            onNavigateTo: (page) => _navigateToCompanionSubPage(page, companionId: id),
+            onNavigateTo: (page) =>
+                _navigateToCompanionSubPage(page, companionId: id),
           ),
         );
       case 'voice':
@@ -5620,7 +5723,9 @@ label: '主題',
       child: Center(
         child: Text(
           c.name.isNotEmpty ? c.name.characters.first : '?',
-          style: TierStyle.of(context, Tier.appDisplayLarge).toTextStyle().copyWith(color: BridgeDSColors.of(context).accentPurple),
+          style: TierStyle.of(context, Tier.appDisplayLarge)
+              .toTextStyle()
+              .copyWith(color: BridgeDSColors.of(context).accentPurple),
         ),
       ),
     );
@@ -5786,7 +5891,8 @@ label: '主題',
     // [v262] 大腦 tab 已除
     // [W3.5 2026-10-09 Blue 令] 專案 tab（index 2）不顯示通用 sidebar——
     // 任務清單欄由主區 TaskListSidebar 提供，外層再畫一欄會多出空白欄＋夥伴選項
-    if (_activeCanvasIndex == 4 || _activeCanvasIndex == 3 ||
+    if (_activeCanvasIndex == 4 ||
+        _activeCanvasIndex == 3 ||
         _activeCanvasIndex == 2) {
       return const SizedBox.shrink();
     }
@@ -5798,7 +5904,9 @@ label: '主題',
 
     return Container(
       // [W4.7] 對話頁 sidebar 寬度可拖曳調整（drag handle 在 _buildChatTabLayout）
-      width: _activeCanvasIndex == 0 ? _chatSidebarWidth : BridgeDS.sidebarWidth,
+      width: _activeCanvasIndex == 0
+          ? _chatSidebarWidth
+          : BridgeDS.sidebarWidth,
       color: BridgeDSColors.of(context).canvas,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -6130,20 +6238,31 @@ label: '主題',
               final depth = ConversationTree.depthOf(c, generalConvs);
               // [切對話思考狀態 2026-11-27 Blue 抓包] 運行中燈號：該對話
               // 的 AgentLoop 在跑（真相源 ConversationActivityStore 直读，
-              // 反映真實 loop 生命週期非裝飾）→ 標題後「思考中」（真值語意，
-              // 與 squad 狀態燈同 statusSuffix 軌，色走 textTertiary 同款小字）。
+              // 反映真實 loop 生命週期非裝飾）→ 標題後狀態小字。
+              // [夥伴七狀態詞表 2026-12-22] 小字改走七態詞表（閒置/聆聽中/
+              // 思考中/執行中/暫停中/等待你/出錯了）——stage 對映純邏輯在
+              // companion_state_lexicon，waiting 由 confirm 倒數閘供源。
               final runningHere = ConversationActivityStore.instance.isRunning(
                 c.id,
               );
-              // [intent-ack 2026-12-05 規格 §三] 黃燈字樣——閘門自動續跑中
-              // （stage 直讀真相源，非裝飾）。措辭「尚未執行」不說「停住」。
-              final intentAckHere =
-                  runningHere &&
-                  ConversationActivityStore.instance.stageOf(c.id) ==
-                      'intent_ack';
+              final confirmWaitingHere =
+                  ConfirmCountdownService.instance.pendingOf(c.id) != null;
+              final companionStateHere = companionStateFor(
+                c.id,
+                store: ConversationActivityStore.instance,
+                confirmPendingProvider: (id) =>
+                    ConfirmCountdownService.instance.pendingOf(id) != null,
+              );
+              // 閒置態不佔字（詞表有態、清單無噪音——比照舊行為：不在跑就無後綴）
+              final showStateHere =
+                  runningHere || confirmWaitingHere;
               final statusSuffix = [
                 ConversationTree.squadStatus(c),
-                if (runningHere) intentAckHere ? '尚未執行' : '思考中',
+                if (showStateHere && companionStateHere != null)
+                  companionStateVisual(context, companionStateHere,
+                          rawStage: ConversationActivityStore.instance
+                              .stageOf(c.id))
+                      .label,
               ].where((s) => s.isNotEmpty).join('·');
               final item = _sidebarItem(
                 depth > 0
@@ -6812,7 +6931,9 @@ label: '主題',
                         type: _gatewayRunning
                             ? BridgeButtonType.ghost
                             : BridgeButtonType.accent,
-                        onPressed: _gatewayRunning ? _stopGateway : _startGateway,
+                        onPressed: _gatewayRunning
+                            ? _stopGateway
+                            : _startGateway,
                       ),
                       SizedBox(width: 16),
                       BridgePillButton(
@@ -6920,7 +7041,8 @@ label: '主題',
       // [v204 畫布失蹤終章] X 光實錘：workspace State 被 GlobalKey 保活但
       // element 沒掛回樹（切頁動畫競態的犧牲者）——State 活著畫面卻沒有。
       // 修：State 存在但 context 沒了=幽靈→棄用舊 State，換新 key 重建。
-      final ghost = _workspaceKey.currentState != null &&
+      final ghost =
+          _workspaceKey.currentState != null &&
           _workspaceKey.currentContext == null;
       if (ghost) {
         debugPrint('[v204] 🚨 幽靈 workspace State 偵測——重建（舊 State 釋放）');
@@ -6929,7 +7051,9 @@ label: '主題',
       // 切回畫布 tab 時，如果 workspace state 存在但 canvasId 未設定，自動恢復
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final ws = _workspaceKey.currentState;
-        if (ws != null && _activeCanvasId != null && ws.canvasId != _activeCanvasId) {
+        if (ws != null &&
+            _activeCanvasId != null &&
+            ws.canvasId != _activeCanvasId) {
           ws.loadCanvasById(_activeCanvasId!);
         }
       });
@@ -6941,7 +7065,8 @@ label: '主題',
         onChatWidthChanged: (w) => setState(() => _canvasChatWidth = w),
         // [教練 Agent 2026-08-16 使用者 提案] 右側對話框折疊收右
         chatCollapsed: _canvasChatCollapsed,
-        onChatCollapseToggle: () => setState(() => _canvasChatCollapsed = !_canvasChatCollapsed),
+        onChatCollapseToggle: () =>
+            setState(() => _canvasChatCollapsed = !_canvasChatCollapsed),
         onExecutePlan: (stepTitles) => _executeCanvasPlan(stepTitles),
         onChatControllerReady: (controller) {
           _canvasChatController = controller as ChatController;
@@ -6968,7 +7093,8 @@ label: '主題',
             }
           });
         },
-        showToolbar: true, // [教練 Agent 2026-07-22] 修復：工具列必須顯示，否則刪除/塗鴉/連線/新增按鈕全消失
+        showToolbar:
+            true, // [教練 Agent 2026-07-22] 修復：工具列必須顯示，否則刪除/塗鴉/連線/新增按鈕全消失
         onToolChanged: (tool) => setState(() => _canvasTool = tool),
         onDoodleVisibleChanged: (visible) =>
             setState(() => _canvasDoodleVisible = visible),
@@ -7105,20 +7231,20 @@ label: '主題',
   }
 
   String _canvasTitle() => switch (_activeCanvasIndex) {
-        0 => '對話',
-        1 => '畫布',
-        2 => '任務面板', // [2026-11-12 Blue 令]
-        3 => '向量資料庫',
-        _ => '',
-      };
+    0 => '對話',
+    1 => '畫布',
+    2 => '任務面板', // [2026-11-12 Blue 令]
+    3 => '向量資料庫',
+    _ => '',
+  };
 
   String _canvasSubtitle() => switch (_activeCanvasIndex) {
-        0 => 'macOS · ${_conversations.length} 個對話',
-        1 => 'macOS · 無限畫布工作區',
-        2 => 'macOS · 任務面板與水流追蹤',
-        3 => 'macOS · 向量資料庫 — 檔案索引與搜尋',
-        _ => '',
-      };
+    0 => 'macOS · ${_conversations.length} 個對話',
+    1 => 'macOS · 無限畫布工作區',
+    2 => 'macOS · 任務面板與水流追蹤',
+    3 => 'macOS · 向量資料庫 — 檔案索引與搜尋',
+    _ => '',
+  };
 
   // [v262 Blue 重構令] 開大腦圖譜網頁版（Chrome App 視窗——絲滑保證）
   // [v265 Blue 唯一視窗令] 已有開啟 → 浮到最上層（不重開）；
@@ -7128,14 +7254,17 @@ label: '主題',
   Future<void> _openBrainGalaxyWindow({String? focusAssetId}) async {
     String? token;
     try {
-      final f = File('<APP_SUPPORT>/mcp_token');
+      final f = File(
+        '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/mcp_token',
+      );
       if (f.existsSync()) token = f.readAsStringSync().trim();
     } catch (_) {}
     var url = 'http://localhost:8420/galaxy?token=$token';
     if (focusAssetId != null && focusAssetId.isNotEmpty) {
       // [S2 快取真兒修] focus 跳轉必帶 cache-buster——Chrome 快取舊 galaxy.html
       // 會讓 RC3b 新行為（開卡+圓心自轉）不生效（Blue 實測抓包）
-      url += '&focus=${Uri.encodeComponent(focusAssetId)}'
+      url +=
+          '&focus=${Uri.encodeComponent(focusAssetId)}'
           '&_cb=${DateTime.now().millisecondsSinceEpoch}';
     }
 
@@ -7194,12 +7323,18 @@ label: '主題',
   /// 視窗標題含「大腦圖譜」就算（galaxy.html title=橋樑大腦圖譜）。
   bool _focusExistingGalaxyWindow() {
     const apps = [
-      'Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Arc', 'Dia',
+      'Google Chrome',
+      'Microsoft Edge',
+      'Brave Browser',
+      'Arc',
+      'Dia',
     ];
     for (final a in apps) {
       try {
         // 檢查該 App 是否在跑+有沒有星系視窗
-        final check = Process.runSync('osascript', ['-e', '''
+        final check = Process.runSync('osascript', [
+          '-e',
+          '''
           tell application "System Events"
             set _p to (name of processes) contains "$a"
           end tell
@@ -7323,6 +7458,10 @@ label: '主題',
         // Gateway 設定
         _buildGatewayCard(),
         const SizedBox(height: BridgeDS.spaceMD),
+        // [語音打字快捷鍵 2026-12-21 Blue 改拍板] 語音轉文字快速鍵設定——
+        // 按一個鍵即完成；全域生效（按住快速鍵＝開始聽寫，放開＝出字進輸入框）。
+        _buildVoiceTypingHotkeyCard(),
+        const SizedBox(height: BridgeDS.spaceMD),
         // Gateway 控制按鈕
         Row(
           children: [
@@ -7417,10 +7556,10 @@ label: '主題',
     String hostParam(String h) => h.contains(':') ? '[$h]' : h;
     final qrPayload = (hosts.isNotEmpty && _pairingCode.isNotEmpty)
         ? 'bridge://pair?host=${hostParam(hosts.first)}'
-            '&port=${_gatewayPort ?? 8790}'
-            '&code=$_pairingCode'
-            '${hosts.length > 1 ? '&alts=${hosts.skip(1).map(hostParam).join(',')}' : ''}'
-            '${_desktopDid.isNotEmpty ? '&did=$_desktopDid' : ''}'
+              '&port=${_gatewayPort ?? 8790}'
+              '&code=$_pairingCode'
+              '${hosts.length > 1 ? '&alts=${hosts.skip(1).map(hostParam).join(',')}' : ''}'
+              '${_desktopDid.isNotEmpty ? '&did=$_desktopDid' : ''}'
         : '';
 
     return BridgeCard(
@@ -7633,7 +7772,8 @@ label: '主題',
     final removed = await SharedPrefsTokenStore().revokeToken(token);
     if (!mounted) return;
     _addLog(
-      removed ? '已刪除手機憑證（…${token.substring(token.length - 4)}）——該手機需重新掃 QR 配對'
+      removed
+          ? '已刪除手機憑證（…${token.substring(token.length - 4)}）——該手機需重新掃 QR 配對'
           : '刪除失敗：找不到該憑證',
       _LogType.system,
     );
@@ -7688,6 +7828,113 @@ label: '主題',
           ),
         ],
       ),
+    );
+  }
+
+  // [語音打字快捷鍵 2026-12-21] imports（卡片＋彈窗）
+  /// [語音打字快捷鍵 2026-12-21 Blue 改拍板] 語音轉文字快速鍵卡——
+  /// 顯示目前快速鍵（未設定＝「尚未設定」），點「設定」開彈窗按一個鍵即完成。
+  Widget _buildVoiceTypingHotkeyCard() {
+    return ListenableBuilder(
+      listenable: VoiceTypingHotkey.instance,
+      builder: (context, _) {
+        final ds = BridgeDSColors.of(context);
+        final hotkey = VoiceTypingHotkey.instance;
+        return BridgeCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.keyboard_voice_rounded,
+                      color: ds.accentGreen, size: 20),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '語音轉文字快速鍵',
+                      style: TierStyle.of(context, Tier.cardTitle)
+                          .toTextStyle()
+                          .copyWith(
+                            fontWeight: FontWeight.w900,
+                            color: ds.textPrimary,
+                          ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '設定後在任何頁面按住這個鍵開始語音聽寫，放開後辨識文字貼進輸入框（不自動送出）。',
+                style: TierStyle.of(context, Tier.cardCaption)
+                    .toTextStyle()
+                    .copyWith(color: ds.textSecondary),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Text(
+                    '目前快速鍵',
+                    style: TierStyle.of(context, Tier.cardCaption)
+                        .toTextStyle()
+                        .copyWith(color: ds.textMuted),
+                  ),
+                  const SizedBox(width: 10),
+                  // 鍵名 chip：定寬慣例，maxWidth 防長組合鍵撐條
+                  Container(
+                    constraints: const BoxConstraints(maxWidth: 160),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: hotkey.isSet
+                          ? ds.accentGreen.withValues(alpha: 0.15)
+                          : ds.surfaceElevated,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: hotkey.isSet
+                            ? ds.accentGreen.withValues(alpha: 0.5)
+                            : ds.borderDefault,
+                      ),
+                    ),
+                    child: Text(
+                      hotkey.isSet ? (hotkey.label ?? '尚未設定') : '尚未設定',
+                      overflow: TextOverflow.ellipsis,
+                      style: TierStyle.of(context, Tier.cardCaption)
+                          .toTextStyle()
+                          .copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: hotkey.isSet
+                                ? ds.accentGreen
+                                : ds.textMuted,
+                          ),
+                    ),
+                  ),
+                  const Spacer(),
+                  BridgePillButton(
+                    label: hotkey.isSet ? '變更' : '設定',
+                    icon: Icons.tune,
+                    type: BridgeButtonType.accent,
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (_) =>
+                          const VoiceTypingHotkeyDialog(),
+                    ),
+                  ),
+                  if (hotkey.isSet) ...[
+                    const SizedBox(width: 12),
+                    BridgePillButton(
+                      label: '清除',
+                      icon: Icons.backspace_outlined,
+                      type: BridgeButtonType.ghost,
+                      onPressed: () =>
+                          VoiceTypingHotkey.instance.clearHotkey(),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -8011,17 +8258,23 @@ label: '主題',
         children: [
           SizedBox(
             width: 64,
-            child: SelectableText(label, style: BridgeDSColors.of(context).small.copyWith(
-              fontSize: 14,
-              color: BridgeDSColors.of(context).textMuted,
-              fontFamily: BridgeDS.fontDisplay,
-            )),
+            child: SelectableText(
+              label,
+              style: BridgeDSColors.of(context).small.copyWith(
+                fontSize: 14,
+                color: BridgeDSColors.of(context).textMuted,
+                fontFamily: BridgeDS.fontDisplay,
+              ),
+            ),
           ),
           Expanded(
-            child: SelectableText(value, style: BridgeDSColors.of(context).small.copyWith(
-              fontSize: 14,
-              color: BridgeDSColors.of(context).textSecondary,
-            )),
+            child: SelectableText(
+              value,
+              style: BridgeDSColors.of(context).small.copyWith(
+                fontSize: 14,
+                color: BridgeDSColors.of(context).textSecondary,
+              ),
+            ),
           ),
         ],
       ),
@@ -8042,7 +8295,8 @@ label: '主題',
       initialData: BrainRevivalService.instance.lifecycle,
       builder: (context, snap) {
         // 實際運行狀態：alive/restarting = 開；dead/off = 關（休眠）
-        final on = snap.data?.phase == BrainPhase.alive ||
+        final on =
+            snap.data?.phase == BrainPhase.alive ||
             snap.data?.phase == BrainPhase.restarting;
         final svc = BrainRevivalService.instance;
         return GestureDetector(
@@ -8477,7 +8731,8 @@ class _DesktopMcpCanvasExecutor implements McpCanvasExecutor {
   @override
   Future<Map<String, dynamic>> inspectWorkflow() async {
     final ctrl = reg.controller;
-    if (ctrl == null) return {'hasSevereWarnings': false, 'warnings': [], 'briefing': ''};
+    if (ctrl == null)
+      return {'hasSevereWarnings': false, 'warnings': [], 'briefing': ''};
 
     final nodes = ctrl.state.nodes;
     final edges = <String>[];
@@ -8589,7 +8844,8 @@ class _DesktopMcpCanvasExecutor implements McpCanvasExecutor {
       final msg = Message(
         id: 'handoff-${now.microsecondsSinceEpoch}',
         role: 'assistant',
-        content: '［任務移交］我在對話頁幫你於畫布「$canvasTitle」建立了 '
+        content:
+            '［任務移交］我在對話頁幫你於畫布「$canvasTitle」建立了 '
             '$nodeType 節點（ID: $nodeId）。切到畫布頁可以看到它。'
             '要繼續這個任務直接跟我說，我接著做。',
         timestamp: now,
@@ -8996,15 +9252,22 @@ class _DesktopUiActionExecutor implements UiActionExecutor {
         final controller = _screen._desktopChatController;
         final conv = controller?.currentConversation;
         if (conv != null) {
-          final recent = conv.messages.reversed.take(5).toList().reversed.toList();
-          final msgLines = recent.map((m) {
-            final role = m.role == 'user' ? '使用者' : 'Agent';
-            final content = m.content.length > 100
-                ? '${m.content.substring(0, 100)}...'
-                : m.content;
-            return '  [$role] $content';
-          }).join('\n');
-          details = '對話標題: ${conv.title}\n'
+          final recent = conv.messages.reversed
+              .take(5)
+              .toList()
+              .reversed
+              .toList();
+          final msgLines = recent
+              .map((m) {
+                final role = m.role == 'user' ? '使用者' : 'Agent';
+                final content = m.content.length > 100
+                    ? '${m.content.substring(0, 100)}...'
+                    : m.content;
+                return '  [$role] $content';
+              })
+              .join('\n');
+          details =
+              '對話標題: ${conv.title}\n'
               '訊息總數: ${conv.messages.length}\n'
               '最近 5 則:\n$msgLines';
         } else {
@@ -9015,7 +9278,8 @@ class _DesktopUiActionExecutor implements UiActionExecutor {
       case 'system':
         final subPage = _screen._activeSystemPage;
         if (subPage == 'settings') {
-          details = '系統設定頁\n'
+          details =
+              '系統設定頁\n'
               '注意：API Token 和金鑰內容已隱藏，Agent 無法讀取。\n'
               '可查看：provider 配置狀態、Gateway URL、模型設定。';
         } else if (subPage == 'model') {
@@ -9028,12 +9292,14 @@ class _DesktopUiActionExecutor implements UiActionExecutor {
         break;
 
       case 'brain':
-        details = '大腦圖譜（3D 星系獨立視窗）\n'
+        details =
+            '大腦圖譜（3D 星系獨立視窗）\n'
             '用 ui_tap("大腦圖譜") 開啟獨立視窗';
         break;
 
       case 'vault':
-        details = '向量資料庫頁面\n'
+        details =
+            '向量資料庫頁面\n'
             '使用 ui_get_state 查看可點擊元素';
         break;
 
@@ -9197,7 +9463,8 @@ class _DesktopUiActionExecutor implements UiActionExecutor {
 
 class _CapabilityCenterContent extends StatefulWidget {
   @override
-  State<_CapabilityCenterContent> createState() => _CapabilityCenterContentState();
+  State<_CapabilityCenterContent> createState() =>
+      _CapabilityCenterContentState();
 }
 
 class _CapabilityCenterContentState extends State<_CapabilityCenterContent> {
@@ -9217,10 +9484,12 @@ class _CapabilityCenterContentState extends State<_CapabilityCenterContent> {
   @override
   Widget build(BuildContext context) {
     if (!_initialized) {
-      return const Center(child: Padding(
-        padding: EdgeInsets.all(40),
-        child: CircularProgressIndicator(),
-      ));
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(40),
+          child: CircularProgressIndicator(),
+        ),
+      );
     }
 
     final groups = ServiceRegistry.instance.capabilityGroups;
@@ -9232,10 +9501,12 @@ class _CapabilityCenterContentState extends State<_CapabilityCenterContent> {
         const BrainApiConfigCard(),
         const SizedBox(height: 16),
         // 能力分類卡片
-        ...groups.map((group) => Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: _CapabilityCard(group: group),
-        )),
+        ...groups.map(
+          (group) => Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: _CapabilityCard(group: group),
+          ),
+        ),
       ],
     );
   }
@@ -9467,7 +9738,8 @@ class _ServiceTileState extends State<_ServiceTile> {
       child: Row(
         children: [
           Container(
-            width: 6, height: 6,
+            width: 6,
+            height: 6,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: _hasKey ? ds.accentGreen : ds.textMuted,
@@ -10181,12 +10453,14 @@ class _ShadowMeasureState extends State<_ShadowMeasure> {
           final l = ps!.offset.dx;
           final r2 = l + child.size.width;
           if (gl == null) {
-            gl = l; gr = r2;
+            gl = l;
+            gr = r2;
           } else if (l - prevRight < 300) {
             gr = r2 > gr! ? r2 : gr; // 同組延伸
           } else {
             spans.add(gr! - gl!);
-            gl = l; gr = r2;
+            gl = l;
+            gr = r2;
           }
           prevRight = r2;
         }

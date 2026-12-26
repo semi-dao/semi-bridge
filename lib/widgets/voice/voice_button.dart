@@ -146,7 +146,10 @@ class _VoiceButtonState extends State<VoiceButton>
     final baseSize = isActive ? 36.0 : 32.0;
     final scaledSize = baseSize * volumeScale;
 
-    return MouseRegion(
+    // [語音打字快捷鍵 2026-12-21 Blue 拍板] hover 顯示兩種手勢說明
+    return Tooltip(
+      message: '短按一次，語音聊天\n長按說話，語音轉文字',
+      child: MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() {
@@ -257,6 +260,7 @@ class _VoiceButtonState extends State<VoiceButton>
           },
         ),
       ),
+    ), // Tooltip 收口（語音打字快捷鍵 hover 說明）
     );
   }
 

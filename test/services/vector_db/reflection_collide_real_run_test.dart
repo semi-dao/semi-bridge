@@ -27,7 +27,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _RealDirPathProvider extends PathProviderPlatform {
   // 沙箱外直跑（flutter test）：path_provider 無 plugin——直接給標準路徑
   static String get _homeAppSupport =>
-      '${Platform.environment['HOME']}/Library/Application Support/bridge_app';
+      '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>';
 
   @override
   Future<String?> getApplicationDocumentsPath() async => _homeAppSupport;

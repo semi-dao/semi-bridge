@@ -1,7 +1,7 @@
 // 插槽註冊表回歸測試 — 無限插槽系統 C2（2026-10-06）
 //
 // 隔離鐵則：一律用 SlotRegistry.test(臨時目錄)，絕不碰真實
-// ~/Library/Application Support/farm.semiwasabi.bridgeApp/。
+// ~/Library/Application Support/<APP_SUPPORT_DIR>/。
 // 環境變數 BRIDGE_APP_HOME 覆寫路徑也一併驗證（spec「資料與信任」段）。
 
 import 'dart:convert';

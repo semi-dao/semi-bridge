@@ -11,6 +11,7 @@ import '../bridge_action_executor.dart';
 import '../bridge_media_store.dart';
 import '../storage_service.dart';
 import 'bridge_action_adapter.dart';
+import 'local_only_gate.dart'; // [T12-⑤] localOnly 總閘
 
 class OpenAiImageAdapter extends BridgeActionAdapter {
   OpenAiImageAdapter({Dio? dio}) : _dio = dio ?? Dio();
@@ -28,6 +29,10 @@ class OpenAiImageAdapter extends BridgeActionAdapter {
 
   @override
   Future<BridgeActionResult> execute(BridgeAction action) async {
+    // [T12-⑤ 2026-10-17] localOnly 總閘——斷網模式擋雲端（Fable V3 旁路修復）
+    final gated = await localOnlyGate(action, capability: '圖片生成');
+    if (gated != null) return gated;
+
     final model = _resolveImageModel(action);
     final quality = _resolveImageQuality(action);
     final token = await StorageService.getToken(provider: id);
@@ -55,13 +60,19 @@ class OpenAiImageAdapter extends BridgeActionAdapter {
       final imageUrl = first?['url']?.toString();
 
       if (b64Json != null && b64Json.isNotEmpty) {
-        // [教練 Agent 2026-08-12] 去背 v3：同時移除純白 + 純黑背景
+        // [小葵 2026-12-18 Blue 令·綠幕原生] 去背改 chroma key：
+        // 綠幕原圖先另存為 *_green.png（H3 動圖產線永久母版），再 keying+despill 出透明版
         var finalB64 = b64Json;
+        var greenMasterPath = <String, String?>{};
         if (model == 'gpt-image-2') {
-          final rawBytes = base64Decode(b64Json);
-          final cleanedBytes = BackgroundRemover.removeWhiteBackground(
-            Uint8List.fromList(rawBytes),
+          final rawBytes = Uint8List.fromList(base64Decode(b64Json));
+          final greenMaster = await BridgeMediaStore.persistImageBytes(
+            rawBytes,
+            prompt: action.prompt,
+            filenameSuffix: '_green',
           );
+          greenMasterPath['greenMasterPath'] = greenMaster;
+          final cleanedBytes = BackgroundRemover.removeGreenBackground(rawBytes);
           if (cleanedBytes != null) {
             finalB64 = base64Encode(cleanedBytes);
           }
@@ -96,6 +107,7 @@ class OpenAiImageAdapter extends BridgeActionAdapter {
             'storage': mediaPath.startsWith('data:image/')
                 ? 'inline'
                 : 'local_file',
+            ...greenMasterPath,
           },
         );
       }
@@ -186,9 +198,10 @@ class OpenAiImageAdapter extends BridgeActionAdapter {
   }) {
     // [教練 Agent 2026-06-29] gpt-image-2 標準 1024x1024（伺服器最佳化，比非標準尺寸快）
     final size = model == 'gpt-image-2' ? '1024x1024' : '1024x1024';
-    // [教練 Agent 2026-06-29] gpt-image-2 要求純白背景，事後用 BackgroundRemover 去除
+    // [小葵 2026-12-18 Blue 令·綠幕原生] gpt-image-2 追加 chroma green 綠幕背景
+    //（取代舊 plain white background——主形象管線已全面改綠幕+keying 去背）
     final prompt = model == 'gpt-image-2'
-        ? '${action.prompt} plain white background'
+        ? '${action.prompt} solid flat pure chroma-key green screen background (RGB 0,255,0)'
         : action.prompt;
     return _dio.post(
       'https://api.openai.com/v1/images/generations',
@@ -233,9 +246,9 @@ class OpenAiImageAdapter extends BridgeActionAdapter {
     }
     // [教練 Agent 2026-06-29] gpt-image-2 標準 1024x1024
     final size = model == 'gpt-image-2' ? '1024x1024' : '1024x1024';
-    // [教練 Agent 2026-06-29] gpt-image-2 要求純白背景，事後用 BackgroundRemover 去除
+    // [小葵 2026-12-18 Blue 令·綠幕原生] gpt-image-2 追加 chroma green 綠幕背景
     final prompt = model == 'gpt-image-2'
-        ? '${action.prompt} plain white background'
+        ? '${action.prompt} solid flat pure chroma-key green screen background (RGB 0,255,0)'
         : action.prompt;
     final formMap = <String, dynamic>{
       'model': model,

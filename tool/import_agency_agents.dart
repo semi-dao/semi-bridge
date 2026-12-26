@@ -21,8 +21,8 @@ import 'package:bridge_app/services/skills/skill_agency_importer.dart';
 import 'package:bridge_app/services/skills/skill_catalog.dart';
 import 'package:bridge_app/services/slots/slot_registry.dart';
 
-final String defaultSource =
-    Platform.environment['AGENCY_AGENTS_JSON'] ?? Platform.environment['HOME']! + '/.hermes/plugins/agency-agents-router/data/agents.json';
+const String defaultSource =
+    '<HOME>/.hermes/plugins/agency-agents-router/data/agents.json';
 
 Future<void> main(List<String> args) async {
   final dryRun = args.contains('--dry-run');

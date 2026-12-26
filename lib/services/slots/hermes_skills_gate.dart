@@ -128,7 +128,7 @@ class HermesSkillsGate {
     }
     // RED：內部絕對路徑
     final internalPath =
-        RegExp(r'/Users/[a-z]+/|/Volumes/[^\s/]+', caseSensitive: false);
+        RegExp(r'/Users/[a-z]+/|/Volumes/[^\s/]+|${Platform.environment['HOME']}', caseSensitive: false);
     if (internalPath.hasMatch(content)) {
       findings.add('含內部絕對路徑（/Users 或 /Volumes）');
       red = true;

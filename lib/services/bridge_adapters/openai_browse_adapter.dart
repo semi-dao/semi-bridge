@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 
 import '../../models/bridge_action.dart';
 import '../bridge_action_executor.dart';
+import 'local_only_gate.dart'; // [T12-⑤] localOnly 總閘
 import '../storage_service.dart';
 import 'bridge_action_adapter.dart';
 
@@ -28,6 +29,10 @@ class OpenAiBrowseAdapter extends BridgeActionAdapter {
 
   @override
   Future<BridgeActionResult> execute(BridgeAction action) async {
+    // [T12-⑤ 2026-10-17] localOnly 總閘——斷網模式擋雲端（Fable V3 旁路修復）
+    final gated = await localOnlyGate(action, capability: '網頁搜尋');
+    if (gated != null) return gated;
+
     final token = await StorageService.getToken(provider: id);
     if (token == null || token.trim().isEmpty) {
       return BridgeActionResult.needsProvider(

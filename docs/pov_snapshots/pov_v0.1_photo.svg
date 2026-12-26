@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="856" height="786" viewBox="0 0 856 786" style="background:#0d1117">
+
+    <defs>
+        <marker id="arr-confirmed" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,0 L10,5 L0,10 z" fill="#3fb950"/>
+        </marker>
+        <marker id="arr-partial" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,0 L10,5 L0,10 z" fill="#d29922"/>
+        </marker>
+    </defs>
+<rect width="856" height="786" fill="#0d1117"/>
+
+    <rect x="0" y="0" width="856" height="80" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <text x="28" y="32" fill="#3fb950" font-size="18" font-weight="bold" font-family="monospace">PoV Snapshot v0.1</text>
+    <text x="28" y="52" fill="#8b949e" font-size="11" font-family="monospace">3 Independent Observers: xiaokui, chatgpt, claude</text>
+    <text x="28" y="70" fill="#e6edf3" font-size="12" font-family="monospace">Target: await prefs.setString(tokenKey, token);</text>
+<path d="M148,273 C168.0,273 168.0,238 188,238" fill="none" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr-confirmed)"/>
+<path d="M148,343 C168.0,343 168.0,238 188,238" fill="none" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr-confirmed)"/>
+<path d="M308,238 C328.0,238 328.0,273 348,273" fill="none" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr-confirmed)"/>
+<path d="M468,273 C488.0,273 488.0,238 508,238" fill="none" stroke="#d29922" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr-partial)"/>
+<path d="M628,238 C648.0,238 648.0,238 668,238" fill="none" stroke="#d29922" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr-partial)"/>
+<path d="M148,133 C168.0,133 168.0,238 188,238" fill="none" stroke="#d29922" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr-partial)"/>
+<path d="M148,203 C168.0,203 168.0,238 188,238" fill="none" stroke="#d29922" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr-partial)"/>
+<path d="M308,238 C328.0,238 328.0,203 348,203" fill="none" stroke="#d29922" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr-partial)"/>
+<rect x="28" y="108" width="120" height="50" rx="8" fill="#d2992222" stroke="#d29922" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="88" y="130" text-anchor="middle" fill="#d29922" font-size="12" font-family="monospace">async_flow</text>
+<text x="88" y="146" text-anchor="middle" fill="#8b949e" font-size="9" font-family="monospace">2/3</text>
+<rect x="28" y="178" width="120" height="50" rx="8" fill="#d2992222" stroke="#d29922" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="88" y="200" text-anchor="middle" fill="#d29922" font-size="12" font-family="monospace">prefs</text>
+<text x="88" y="216" text-anchor="middle" fill="#8b949e" font-size="9" font-family="monospace">2/3</text>
+<rect x="28" y="248" width="120" height="50" rx="8" fill="#3fb95022" stroke="#3fb950" stroke-width="1.5"/>
+<text x="88" y="270" text-anchor="middle" fill="#3fb950" font-size="12" font-family="monospace">token</text>
+<text x="88" y="286" text-anchor="middle" fill="#8b949e" font-size="9" font-family="monospace">3/3</text>
+<rect x="28" y="318" width="120" height="50" rx="8" fill="#3fb95022" stroke="#3fb950" stroke-width="1.5"/>
+<text x="88" y="340" text-anchor="middle" fill="#3fb950" font-size="12" font-family="monospace">tokenKey</text>
+<text x="88" y="356" text-anchor="middle" fill="#8b949e" font-size="9" font-family="monospace">3/3</text>
+<rect x="188" y="213" width="120" height="50" rx="8" fill="#3fb95022" stroke="#3fb950" stroke-width="1.5"/>
+<text x="248" y="235" text-anchor="middle" fill="#3fb950" font-size="12" font-family="monospace">setString</text>
+<text x="248" y="251" text-anchor="middle" fill="#8b949e" font-size="9" font-family="monospace">3/3</text>
+<rect x="348" y="178" width="120" height="50" rx="8" fill="#d2992222" stroke="#d29922" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="408" y="200" text-anchor="middle" fill="#d29922" font-size="12" font-family="monospace">future_result</text>
+<text x="408" y="216" text-anchor="middle" fill="#8b949e" font-size="9" font-family="monospace">1/3</text>
+<rect x="348" y="248" width="120" height="50" rx="8" fill="#3fb95022" stroke="#3fb950" stroke-width="1.5"/>
+<text x="408" y="270" text-anchor="middle" fill="#3fb950" font-size="12" font-family="monospace">memory_map</text>
+<text x="408" y="286" text-anchor="middle" fill="#8b949e" font-size="9" font-family="monospace">3/3</text>
+<rect x="508" y="213" width="120" height="50" rx="8" fill="#d2992222" stroke="#d29922" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="568" y="235" text-anchor="middle" fill="#d29922" font-size="12" font-family="monospace">cfprefsd</text>
+<text x="568" y="251" text-anchor="middle" fill="#8b949e" font-size="9" font-family="monospace">1/3</text>
+<rect x="668" y="213" width="120" height="50" rx="8" fill="#d2992222" stroke="#d29922" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="728" y="235" text-anchor="middle" fill="#d29922" font-size="12" font-family="monospace">plist</text>
+<text x="728" y="251" text-anchor="middle" fill="#8b949e" font-size="9" font-family="monospace">1/3</text>
+<line x1="0" y1="426" x2="856" y2="426" stroke="#30363d"/>
+<text x="28" y="450" fill="#e6edf3" font-size="13" font-weight="bold" font-family="monospace">Mutation (3/3 ✅)</text>
+<text x="28" y="474" fill="#8b949e" font-size="11" font-family="monospace">Before: null_or_old           →  After: token</text>
+<text x="28" y="492" fill="#3fb950" font-size="10" font-family="monospace">✓ All observers agree: overwrite write</text>
+<line x1="0" y1="526" x2="856" y2="526" stroke="#30363d"/>
+<text x="28" y="550" fill="#e6edf3" font-size="13" font-weight="bold" font-family="monospace">Risk Heatmap (complementary ✅)</text>
+<rect x="28" y="562" width="258" height="100" rx="8" fill="#f8514908" stroke="#f8514940" stroke-width="1"/>
+<text x="40" y="584" fill="#f85149" font-size="12" font-weight="bold" font-family="monospace">🔴 xiaokui</text>
+<text x="40" y="602" fill="#8b949e" font-size="10" font-family="monospace">SYSTEM</text>
+<text x="40" y="620" fill="#e6edf3" font-size="10" font-family="monospace">memory_map → cfprefsd</text>
+<text x="40" y="634" fill="#e6edf3" font-size="10" font-family="monospace">pipeline breaks in macOS</text>
+<text x="40" y="648" fill="#e6edf3" font-size="10" font-family="monospace">san...</text>
+<rect x="294" y="562" width="258" height="100" rx="8" fill="#ffa65708" stroke="#ffa65740" stroke-width="1"/>
+<text x="306" y="584" fill="#ffa657" font-size="12" font-weight="bold" font-family="monospace">🟠 chatgpt</text>
+<text x="306" y="602" fill="#8b949e" font-size="10" font-family="monospace">API</text>
+<text x="306" y="620" fill="#e6edf3" font-size="10" font-family="monospace">prefs unavailable, type</text>
+<text x="306" y="634" fill="#e6edf3" font-size="10" font-family="monospace">mismatch, setString</text>
+<text x="306" y="648" fill="#e6edf3" font-size="10" font-family="monospace">return...</text>
+<rect x="560" y="562" width="258" height="100" rx="8" fill="#d2992208" stroke="#d2992240" stroke-width="1"/>
+<text x="572" y="584" fill="#d29922" font-size="12" font-weight="bold" font-family="monospace">🟡 claude</text>
+<text x="572" y="602" fill="#8b949e" font-size="10" font-family="monospace">SECURITY</text>
+<text x="572" y="620" fill="#e6edf3" font-size="10" font-family="monospace">plaintext storage, no</text>
+<text x="572" y="634" fill="#e6edf3" font-size="10" font-family="monospace">encryption, no try/catch</text>
+<rect x="0" y="736" width="856" height="50" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+<line x1="0" y1="736" x2="856" y2="736" stroke="#30363d"/>
+<text x="28" y="764" fill="#3fb950" font-size="12" font-family="monospace">✓ xiaokui</text>
+<text x="128" y="764" fill="#3fb950" font-size="12" font-family="monospace">✓ chatgpt</text>
+<text x="228" y="764" fill="#3fb950" font-size="12" font-family="monospace">✓ claude</text>
+<text x="828" y="764" text-anchor="end" fill="#8b949e" font-size="10" font-family="monospace">Structure CONFIRMED · Risks COMPLEMENTARY</text>
+</svg>

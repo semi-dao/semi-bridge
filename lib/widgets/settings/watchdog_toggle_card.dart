@@ -10,11 +10,11 @@ import '../../theme/tier_style.dart';
 /// 自我喚醒（防崩潰看門狗）開關卡片——Watchdog v3 搭檔
 ///
 /// 單一真相源：sentinel 檔
-/// `~/Library/Application Support/farm.semiwasabi.bridgeApp/watchdog_disabled.flag`
+/// `~/Library/Application Support/<APP_SUPPORT_DIR>/watchdog_disabled.flag`
 /// - 檔案存在 = 自我喚醒關閉（看門狗不拉起，關掉的 App 就真的關掉）
 /// - 檔案不存在 = 自我喚醒開啟（App 崩潰/被殺後 30 秒內自動復活，預設）
 ///
-/// 系統層 watchdog（launchd farm.semiwasabi.bridgeApp.watchdog）每 30 秒輪詢此檔。
+/// 系統層 watchdog（launchd <APP_SUPPORT_DIR>.watchdog）每 30 秒輪詢此檔。
 /// App 端只寫這個檔，不直接控制 launchd——單向契約、無反向依賴。
 class WatchdogToggleCard extends StatefulWidget {
   const WatchdogToggleCard({super.key});
@@ -34,7 +34,7 @@ class _WatchdogToggleCardState extends State<WatchdogToggleCard> {
   }
 
   String get _sentinel =>
-      '${Platform.environment['HOME']}/Library/Application Support/farm.semiwasabi.bridgeApp/watchdog_disabled.flag';
+      '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/watchdog_disabled.flag';
 
   Future<void> _loadState() async {
     bool disabled = false;

@@ -29,6 +29,7 @@ class AppScrollSenseTool extends AgentTool {
         const AgentToolParamSpec(
           name: 'pixels',
           description: '捲動像素量（up/down 用，預設 600）',
+          type: 'number',
         ),
       ];
 
@@ -66,8 +67,8 @@ class AppTapSenseTool extends AgentTool {
           name: 'selector',
           description: '按鈕上的文字（語意選擇器）',
         ),
-        const AgentToolParamSpec(name: 'x', description: '座標後門 x'),
-        const AgentToolParamSpec(name: 'y', description: '座標後門 y'),
+        const AgentToolParamSpec(name: 'x', description: '座標後門 x', type: 'number'),
+        const AgentToolParamSpec(name: 'y', description: '座標後門 y', type: 'number'),
         const AgentToolParamSpec(
           name: 'confirm',
           description: 'true=執行真點擊（預設 false 只定位）',
@@ -112,6 +113,7 @@ class AppLookSenseTool extends AgentTool {
         const AgentToolParamSpec(
           name: 'pixelRatio',
           description: '解析度倍率（預設 1.0）',
+          type: 'number',
         ),
       ];
 

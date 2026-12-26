@@ -88,6 +88,7 @@ import '../../services/voice/companion_voice_settings_store.dart';
 import 'chat/handlers/voice_speech_handler.dart'; // [教練 Agent 2026-07-28] Voice AI 語音辨識
 import '../services/voice/voice_state_machine.dart' show VoiceState;
 import '../widgets/voice/voice_button.dart';
+import '../services/voice/voice_typing_hotkey.dart'; // [語音打字鈕分離 2026-12-21]
 import '../widgets/voice/voice_status_indicator.dart';
 import '../widgets/policy_confirm_dialog.dart'; // [教練 Agent 2026-07-30 Phase 4]
 import '../theme/tier.dart';
@@ -296,6 +297,12 @@ class _ChatScreenState extends State<ChatScreen> {
       // [教練 Agent 2026-08-03] 直接寫 ValueNotifier，不 setState 避免 panel 重建
       _micVolume.value = v;
     });
+    // [語音打字鈕分離 2026-12-21 Blue 拍板] 登記本頁給全域快速鍵聽寫（最後登記＝當前頁）
+    VoiceTypingHotkey.instance.bindPage(
+      start: _startVoiceInput,
+      stop: _stopVoiceDictation,
+      duplexActive: () => _voiceEngine.isConversationActive,
+    );
     // [教練 Agent 2026-08-03] 訂閱 STT 即時 partial 文字 → 直接寫入輸入框
     _partialTextSub = _voiceSpeech.partialTextStream.listen((text) {
       _messageController.text = _draftBeforeVoice.isEmpty
@@ -822,6 +829,8 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _toggleVoiceConversation() async {
+    // [語音打字鈕分離 2026-12-21] 全雙工優先——熱鍵聽寫無條件讓位（先停）
+    VoiceTypingHotkey.instance.yieldToFullDuplex();
     // [教練 Agent 2026-08-03] 雙向溝通模式
     if (_voiceEngine.isConversationActive || _voiceSpeech.isListening) {
       await _voiceLive?.stop();
@@ -847,10 +856,20 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   // [教練 Agent 2026-08-03] 長按 = 語音輸入文字（iMessage 風格）
+  // [語音打字鈕分離 2026-12-21] 不再掛長按手勢，保留給快速鍵路徑呼叫。
   Future<void> _startVoiceInput() async {
     if (_voiceEngine.isConversationActive || _voiceSpeech.isListening) return;
     debugPrint('[ChatScreen] 長按：語音輸入模式開始');
     await _voiceSpeech.start();
+    if (mounted) setState(() {});
+  }
+
+  /// [語音打字鈕分離 2026-12-21 Blue 拍板] 熱鍵聽寫專用停止——跟 _stopVoiceInput
+  /// （會自動送出）分開：快速鍵語意＝再按一次停止、文字留框不送出。
+  Future<void> _stopVoiceDictation() async {
+    if (!_voiceSpeech.isListening) return;
+    debugPrint('[ChatScreen] 熱鍵：語音打字停止（不送出）');
+    await _voiceSpeech.stop();
     if (mounted) setState(() {});
   }
 
@@ -1656,6 +1675,8 @@ class _ChatScreenState extends State<ChatScreen> {
                                 onToggle: _toggleVoiceConversation,  // 短按
                                 onLongPressStart: _startVoiceInput,  // 長按開始
                                 onLongPressEnd: _stopVoiceInput,    // 長按結束
+                                // [語音打字快捷鍵 2026-12-21 Blue 改拍板] 雙手勢保留：
+                                // 短按全雙工、長按語音轉文字；快速鍵於系統設定頁配置。
                                 volume: _micVolume,  // [教練 Agent 2026-08-03] 傳 ValueNotifier（不重建 panel）
                               ),
                             ),
@@ -1715,6 +1736,8 @@ class _ChatScreenState extends State<ChatScreen> {
                       },
                       onPickImage: _pickImage,
                       onClearDraft: _clearMessageDraft,
+                      // [語音打字快捷鍵 2026-12-21 Blue 改拍板] 語音打字鈕取消——
+                      // 快速鍵設定改到系統設定頁。
                       onNewConversation: () => _controller.createNewConversation(),
                       // [隊友訊息流 C3] 派工鈕——輸入框有字才派
                       onDispatchTask: () {
@@ -2040,6 +2063,11 @@ class _ChatScreenState extends State<ChatScreen> {
     _voiceEngine.state.removeListener(_onVoiceStateChanged);
     _voiceLive?.dispose();  // [教練 Agent 2026-08-03] 釋放 voice live
     _voiceSpeech.dispose();
+    // [語音打字鈕分離 2026-12-21] 快速鍵聽寫除名（只除自己）
+    VoiceTypingHotkey.instance.unbindPage(
+      start: _startVoiceInput,
+      stop: _stopVoiceDictation,
+    );
     _micVolumeSub?.cancel();  // [教練 Agent 2026-08-03] 取消音量訂閱
     _partialTextSub?.cancel();  // [教練 Agent 2026-08-03] 取消 partial 訂閱
     _micVolume.dispose();  // [教練 Agent 2026-08-03] 釋放 ValueNotifier

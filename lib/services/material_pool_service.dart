@@ -159,7 +159,7 @@ class MaterialPoolService extends ChangeNotifier {
     final home = Platform.environment['HOME'];
     if (home == null) return null;
     return File(
-        '$home/Library/Application Support/bridge_app/bridge_state/$_fileName');
+        '$home/Library/Application Support/<APP_SUPPORT_DIR>/bridge_state/$_fileName');
   }
 
   // ── 載入/持久化 ─────────────────────────────────────────

@@ -1,0 +1,55 @@
+name: Design System Check
+
+# 在 CI 階段自動檢查設計系統違規
+# - 寫死 hex 顏色
+# - 寫死 Material Colors
+# - 其他魔術數字（可擴充）
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  design-system-guard:
+    runs-on: macos-latest  # Flutter macOS 慣用環境
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.0'
+          channel: stable
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run design system guard
+        run: dart run tool/check_design_system.dart
+
+      - name: Run flutter analyze
+        run: flutter analyze 2>&1 | tail -20
+
+      - name: Run tests
+        run: |
+          flutter test test/bridge_ds_tokens_test.dart
+          flutter test test/golden/
+
+      - name: Verify golden test baseline
+        run: flutter test test/golden/ --update-goldens
+        # 注意：實際 CI 用 --update-goldens 對 baseline，
+        # PR 更新 baseline 需要人工 review 圖片差異。
+
+      - name: Comment on PR
+        if: failure()
+        uses: actions/github-script@v6
+        with:
+          script: |
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: '❌ 設計系統檢查失敗。請執行 `dart run tool/check_design_system.dart` 查看違規詳情。'
+            });

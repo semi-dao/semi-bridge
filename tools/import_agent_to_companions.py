@@ -27,8 +27,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-PLIST = Path.home() / ('Library/Containers/farm.semiwasabi.bridgeApp/Data/'
-                       'Library/Preferences/farm.semiwasabi.bridgeApp.plist')
+PLIST = Path.home() / ('Library/Containers/<APP_SUPPORT_DIR>/Data/'
+                       'Library/Preferences/<APP_SUPPORT_DIR>.plist')
 KEY = 'flutter.bridge_companions_v1'
 
 

@@ -23,6 +23,16 @@ class VectorSketchService {
   VectorSketchService._();
   static final VectorSketchService instance = VectorSketchService._();
 
+  // [小葵 2026-10-30 暴衝案刀4-H3] 單飛閘——run() 含 LLM 蒸餾可跑數十分鐘，
+  // 觸發點三處（autoIngest 每輪 unawaited fire / identity_reembed /
+  // MCP tool）皆可重入。無閘時 N 個並發 run × 各自全表結構疊加（獵人報告
+  // H3：GC ConcurrentMarkTask 追不上的直接推手）。同款慣例：backfill 家族
+  // 全帶 _running 閘，本件是唯一漏網。
+  bool _running = false;
+
+  /// 是否正在跑（UI/MCP 可見性）
+  bool get isRunning => _running;
+
   // ═════════════════════════════════════════════════════════
   // [小葵 2026-10-14 Blue 拍板「素描浪費修復」] 反重複工四問——
   // 「輸入沒變跳過」的兩個純邏輯件（可測、無 DB 依賴）。
@@ -49,7 +59,9 @@ class VectorSketchService {
     // （自己的 repo build/ 也是 junk 但 vault roots 不含 repo，這裡從寬）。
     final lower = folderPath.toLowerCase();
     if (lower.contains('/build/macos/') || lower.startsWith('build/macos/') ||
-        lower.contains('build/products/')) return true;
+        lower.contains('build/products/')) {
+      return true;
+    }
     return false;
   }
 
@@ -62,11 +74,25 @@ class VectorSketchService {
     return crypto.sha1.convert(bytes).toString();
   }
 
-  static const _sketchPath =
-      '06_AI協作與知識庫/向量資料素描.md'; // 寫到知識庫根（記憶區）
+  // [小葵 2026-10-30 死代碼清理] _sketchPath 已刪——素描寫回路徑
+  // 改由呼叫端傳入後此常量成孤兒（analyze unused_field）。
 
   /// 執行素描。回傳 MD 全文。
   Future<String> run({bool writeBack = true}) async {
+    // [小葵 2026-10-30 刀4-H3] 單飛閘——已在跑就跳過（防並發堆疊）
+    if (_running) {
+      debugPrint('[VectorSketch] 已在執行中，跳過（H3 單飛閘）');
+      return '';
+    }
+    _running = true;
+    try {
+      return await _run(writeBack: writeBack);
+    } finally {
+      _running = false;
+    }
+  }
+
+  Future<String> _run({bool writeBack = true}) async {
     final db = BrainDatabase.instance.db;
     final rows = db.select('''
       SELECT file_path, folder_root, file_ext, file_name, audience,
@@ -176,7 +202,7 @@ class VectorSketchService {
       debugPrint('[VectorSketch] memories 寫入失敗: $e');
     }
     try {
-      final f = File('<HOME>/Developer/bridge_app/docs/向量資料素描.md');
+      final f = File('${Platform.environment['HOME']}/Developer/bridge_app/docs/向量資料素描.md');
       await f.writeAsString(md);
       debugPrint('[VectorSketch] ✅ 素描寫檔 ${f.path}');
     } catch (e) {

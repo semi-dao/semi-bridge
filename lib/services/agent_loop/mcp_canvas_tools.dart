@@ -387,12 +387,14 @@ class CanvasAddNodeTool extends AgentTool {
       description: '世界座標 X（預設 300）',
       required: false,
       defaultValue: '300',
+      type: 'number',
     ),
     const AgentToolParamSpec(
       name: 'y',
       description: '世界座標 Y（預設 200）',
       required: false,
       defaultValue: '200',
+      type: 'number',
     ),
     // [教練 Agent 2026-08-21] 自律——生成型節點必帶 prompt（防盲裝）
     const AgentToolParamSpec(
@@ -558,11 +560,13 @@ class CanvasAddDiagramTool extends AgentTool {
           name: 'x',
           description: '世界座標 X（不傳自動排位）',
           required: false,
+          type: 'number',
         ),
         const AgentToolParamSpec(
           name: 'y',
           description: '世界座標 Y（不傳自動排位）',
           required: false,
+          type: 'number',
         ),
       ];
 
@@ -1577,8 +1581,8 @@ class CanvasMoveNodeTool extends AgentTool {
   @override
   List<AgentToolParamSpec> get paramSpecs => [
     const AgentToolParamSpec(name: 'node_id', description: '要移動的節點 ID', required: true),
-    const AgentToolParamSpec(name: 'x', description: '新的 x 座標', required: true),
-    const AgentToolParamSpec(name: 'y', description: '新的 y 座標', required: true),
+    const AgentToolParamSpec(name: 'x', description: '新的 x 座標', required: true, type: 'number'),
+    const AgentToolParamSpec(name: 'y', description: '新的 y 座標', required: true, type: 'number'),
   ];
 
   @override

@@ -28,7 +28,7 @@ void main() {
   test('匯入器', () async {
     final live = Platform.environment['AGENCY_IMPORT_LIVE'] == '1';
     final source = Platform.environment['AGENCY_IMPORT_SOURCE'] ??
-        '/Users/semiwasabi/.hermes/plugins/agency-agents-router/data/agents.json';
+        '${Platform.environment['HOME']}/.hermes/plugins/agency-agents-router/data/agents.json';
 
     final registry = SlotRegistry.test(Directory('$home/slots'));
     await registry.ensureLoaded();

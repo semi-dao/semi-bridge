@@ -156,7 +156,7 @@ void main() {
 
     test('query 搜尋命中', () async {
       final s = ContextStore();
-      s.archive('user', '路徑：/Users/alice/Developer/bridge_app/lib/x.dart');
+      s.archive('user', '路徑：<BRIDGE_APP_ROOT>/lib/x.dart');
       s.archive('user', '別的訊息');
       final tool = ContextRecallTool(s);
       final r = await tool.execute({'query': 'bridge_app'});

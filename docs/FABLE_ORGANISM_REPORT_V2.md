@@ -110,7 +110,7 @@
 2. 搜尋不按模型過濾 (`hybrid_search_service.dart:733-745, :840-853, :878-893`)：維度同為 768 不會炸，但 EG2 query 對 300M rows 的 cosine 無意義。per-call fallback 讓新 300M 向量持續寫入。
 3. `asset_index_service.dart:1544-1553` 不檢查 `mock-fallback`，零向量入庫無標記。
 4. EG2 query 無 task prefix (`embedding_service.dart:178-181`)，300M 有 `retrievalQuery` (`:189`)；兩空間連 prefix 慣例都不同。
-5. 18890 的 launchd 啟動器不在 repo（註解稱 `farm.semiwasabi.bridgeApp.eg2`，`:38-41`）；App 先起、EG2 後起則整個 session 用 300M。
+5. 18890 的 launchd 啟動器不在 repo（註解稱 `<APP_SUPPORT_DIR>.eg2`，`:38-41`）；App 先起、EG2 後起則整個 session 用 300M。
 
 ## 7. 器官六：8420 HTTP 服務
 

@@ -202,7 +202,7 @@ void main() {
 
   // ═══════════ E. jobs.json 唯讀鐵則（真檔快照對照） ═══════════
   test('E1 全流程跑完——真 jobs.json 一字未動（複製不是剪貼）', () async {
-    final real = File('<HOME>/.hermes/cron/jobs.json');
+    final real = File('${Platform.environment['HOME']}/.hermes/cron/jobs.json');
     if (!real.existsSync()) return; // 無真檔環境：誠實略過
     final before = real.readAsStringSync();
     await svc().runAll();

@@ -29,8 +29,8 @@
   - 基準：24 處 / 17 檔（2026-09-17）
   - 重掃：`grep -rn '<HOME>' lib --include='*.dart' | wc -l`
   - 熱點：`galaxy_settings_panel.dart`(4)、`bridge_mcp_server.dart`(4)、`restart_app_tool.dart`(2)
-- [ ] **兩條 Application Support 路徑統一**（`bridge_app/` vs `farm.semiwasabi.bridgeApp/`，後者 14 檔前者 1 檔）。歷史教訓：驗 DB 前要先 grep 服務寫哪條（09-12、09-14 踩過兩次）。
-  - 重掃：`grep -rln "bridge_app/'" lib | wc -l` + `grep -rln 'farm.semiwasabi' lib | wc -l`
+- [ ] **兩條 Application Support 路徑統一**（`bridge_app/` vs `<APP_SUPPORT_DIR>/`，後者 14 檔前者 1 檔）。歷史教訓：驗 DB 前要先 grep 服務寫哪條（09-12、09-14 踩過兩次）。
+  - 重掃：`grep -rln "bridge_app/'" lib | wc -l` + `grep -rln '<BUNDLE_ID>' lib | wc -l`
 - [ ] **掃描 git 歷史中的 secrets** — 目前工作樹無 inline key ✓，但**歷史 commits 可能藏過**。用 `gitleaks` 或 `trufflehog` 全史掃描。若命中：rotate key + `git filter-repo` 洗史（破壞性，Blue 拍板才做）。
   - 工作樹重掃：`grep -rn 'sk-[A-Za-z0-9]\{20,\}' lib scripts -r | wc -l`
 - [ ] **內部域名/服務端點盤點** — `api.z.ai`、`localhost:8420` 等寫進 provider 政策表（本来就是主權賣點，公開是加分）。

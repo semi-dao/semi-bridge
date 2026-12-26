@@ -64,7 +64,7 @@ void main() {
       redFlags: ['未結案傷口 5 筆堆積——同工具反覆撞牆沒長出藥'],
       metrics: metrics(judgments: 20, need: 12, escalated: 3),
       regrets: store.unrevisitedBranches(),
-      dreamers: ['companion'],
+      dreamers: ['semiwasabi'],
     );
 
     expect(result.conclusions, greaterThanOrEqualTo(3),

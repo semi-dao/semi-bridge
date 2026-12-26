@@ -15,6 +15,9 @@ import 'package:bridge_app/services/paired_desktop_store.dart';
 
 import 'app_retina.dart';
 import 'desktop_bridge_gateway_protocol.dart';
+import 'mobile/connection/classified_backoff.dart'; // [2026-12-26 斷線刀③] 分類 backoff
+import 'mobile/connection/connection_error_classifier.dart'; // [2026-12-26 斷線刀④] 錯誤→人話
+import 'mobile/connection/probe_before_abort.dart'; // [2026-12-26 斷線刀①] 探活前置
 import 'mobile/sticky_endpoint_memory.dart'; // [2026-11-20 sticky 端點直攻]
 
 /// 連線狀態
@@ -113,6 +116,18 @@ class MobileBridgeClient with ChangeNotifier {
   /// 目前連線狀態
   BridgeConnectionState get state => _state;
   String? get lastError => _lastError;
+
+  /// [2026-12-26 斷線刀④] 給人看的錯誤說法（人話，不含裸 exception）。
+  ///
+  /// UI 層顯示錯誤一律讀這個；[lastError] 保留原始技術訊息給除錯。
+  /// 成功訊息覆蓋 lastError 的情況（「已連線到…」）回 null——不噴紅字。
+  String? get lastErrorUserMessage {
+    final raw = _lastError;
+    if (raw == null) return null;
+    final c = classifyConnectionError(raw);
+    if (c.isSuccessMessage) return null;
+    return c.userMessage;
+  }
   String? get connectedEndpoint => _connectedEndpoint;
   bool get isConnected =>
       _state == BridgeConnectionState.ready ||
@@ -355,6 +370,34 @@ class MobileBridgeClient with ChangeNotifier {
       }
       _socket = null;
       _socketSub = null;
+      // [2026-12-26 斷線刀①] 探活前置（probe-before-abort）：直連路先對目標
+      // 發 1.5s 低價 HTTP probe——探不通（refused/silent）就不吃 8s connect
+      // 逾時，直接丟例外走既有 catch（errno 51/60 分類、輪替、sticky 計帳
+      // 一絲不動）。探得通（gateway 426/404＝活）才開 WS。省下的是「死候選
+      // ×8s」排隊時間（lan→v6→tailscale 輪替直擊痛點）。
+      // ⚠️ 只在「測試注入點為 null」時 probe——既有 connectorOverrideForTest
+      // 測試用假 connector，不該被真網路 probe 擋下。中繼路不 probe（relay
+      // 是 Cloudflare Worker，probe 語意不同）。
+      if (!_viaRelay && connectorOverrideForTest == null) {
+        final probe = await probeGateway(_host!, _port!);
+        if (!probe.isAlive) {
+          final kind = probe.kind ?? ProbeFailureKind.unknown;
+          debugPrint('[MobileBridge] probe 不通（$kind）→ 跳過 WS connect：$_host');
+          throw SocketException(
+            kind == ProbeFailureKind.refused
+                ? 'Connection refused（probe 先驗）'
+                : 'Operation timed out（probe 先驗）',
+            osError: OSError(
+              kind == ProbeFailureKind.refused
+                  ? 'Connection refused'
+                  : 'Operation timed out',
+              kind == ProbeFailureKind.refused ? 61 : 60,
+            ),
+            port: _port,
+          );
+        }
+        debugPrint('[MobileBridge] probe 通（${probe.status}）→ 開 WS：$_host');
+      }
       // [11-16 輪替] connect 8s 硬逾時——iOS 對不可達位址的系統級 timeout 長達 75s，
       // 沒有自己的逾時的話 LAN IP 卡一次就把輪替鎖死（Blue 4G 實測 errno 60 卡死）。
       _socket = await (connectorOverrideForTest?.call(endpoint, headers: relayHeaders) ??
@@ -1058,7 +1101,13 @@ class MobileBridgeClient with ChangeNotifier {
 
     _reconnectAttempts++;
     // [11-16 輪替] 2s/4s/4s... 封頂——多候選輪替要快（v6 在後面排隊）
-    final delay = Duration(seconds: _reconnectAttempts == 1 ? 2 : 4);
+    // [2026-12-26 斷線刀③] 分類 backoff（借鑑 OpenCode worker.rs:40-45）：
+    //   傳輸層（逾時/socket/errno/關閉）→ flat 1s（原 2s/4s 再快一點——
+    //     NAT 抖動一發就回、多候選輪替更快，死候選另有刀① probe 先驗擋 8s）
+    //   認證類（token 被拒/配對碼錯/401/403）→ 5→15→30→60s 階梯封頂——
+    //     重試不遮蓋認證問題：對「token 真的失效」1 發/秒毫無幫助，只洗電。
+    // 分類依據＝最近一次斷線原因（_lastError，_onDisconnect/_setError 寫入）。
+    final delay = backoffFor(classifyBackoffClass(_lastError), _reconnectAttempts);
     debugPrint('[MobileBridge] ${delay.inSeconds}s 後重連（第 $_reconnectAttempts 次）');
 
     _reconnectTimer?.cancel();
@@ -1084,6 +1133,18 @@ class MobileBridgeClient with ChangeNotifier {
     _slowRetryArmed = false;
     _reconnectTimer?.cancel();
     _scheduleReconnect();
+  }
+
+  /// [2026-12-26 斷線刀①] 對「目前目標端點」發一次低價 HTTP probe（1.5s）。
+  ///
+  /// 給回前台雙閾值掛點（mobile_home_screen）用：resume 離場 3–20s 帶先驗
+  /// 再決定要不要砍流重連——探得通＝gateway 活著，線多半自己會回，不殺。
+  /// 無目標（尚未配對）→ 回 null（呼叫端當「探不通」處理，走重連）。
+  /// 中繼路不 probe（relay 是 Worker，probe 語意不同）→ 回 null。
+  Future<ProbeResult?> probeCurrentEndpoint() async {
+    if (_host == null || _port == null) return null;
+    if (_viaRelay) return null;
+    return probeGateway(_host!, _port!);
   }
 
   // [11-16 出門直連] 候選位址（含 IPv6）——host 連不上時輪替。

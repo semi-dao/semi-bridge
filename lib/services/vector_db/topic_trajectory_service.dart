@@ -28,7 +28,7 @@
 //
 // 落盤：brain_state/trajectory_report_v1.json（冪等覆蓋重建，先 .tmp 再
 // rename）。路徑比照 void_scout_service 約定：$BRIDGE_BRAIN_STATE 覆寫 ??
-// ~/Library/Application Support/bridge_app/brain_state。
+// ~/Library/Application Support/<APP_SUPPORT_DIR>/brain_state。
 //
 // 誠實邊界：
 //   - 只算「有向量且已歸屬具名 cluster」的列（solo/NULL/幽靈列不進軌跡）
@@ -230,7 +230,7 @@ class TopicTrajectoryService {
   static String get reportPath {
     final dir = instance.testReportDir ??
         Platform.environment['BRIDGE_BRAIN_STATE'] ??
-        '${Platform.environment['HOME']}/Library/Application Support/bridge_app/brain_state';
+        '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/brain_state';
     return '$dir/$reportFileName';
   }
 

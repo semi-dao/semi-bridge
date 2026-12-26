@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 
 HERMES_SKILLS = Path.home() / '.hermes/skills'
-BRIDGE_DB = Path.home() / 'Library/Application Support/farm.semiwasabi.bridgeApp/brain_container.db'
+BRIDGE_DB = Path.home() / 'Library/Application Support/<APP_SUPPORT_DIR>/brain_container.db'
 MAX_CONTENT = 8192
 
 

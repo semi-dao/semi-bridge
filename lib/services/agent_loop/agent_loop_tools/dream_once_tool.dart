@@ -87,7 +87,7 @@ class DreamOnceTool extends AgentTool {
           if (ok) healedCount.add('#${w.pitfallId}（${w.toolName}）');
           return ok;
         },
-        dreamers: const ['companion'],
+        dreamers: const ['semiwasabi'],
         // [A4 修訂版 2026-12-09 議程 4] 招式體檢——store 全部招式入夢：
         // shadow 對帳主機空檔自走，diverged 的進夢境報告。
         // 呼叫端組裝制：這裡注真實數據（shadowCompare 不注＝
@@ -180,7 +180,7 @@ class DreamOnceTool extends AgentTool {
                   '題材 ${topics.length} 群（向量選材）',
                   'token ~${deep.tokensIn}（預算 ${DreamReflection.kTokenBudget}）',
                 ],
-                companionIds: const ['companion'],
+                companionIds: const ['semiwasabi'],
                 modelUsed: deep.modelUsed,
                 createdAt: DateTime.now(),
               ));

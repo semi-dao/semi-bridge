@@ -390,7 +390,7 @@ class _HermesMigrationScreenState extends State<HermesMigrationScreen> {
                 ),
               const SizedBox(height: 12),
               SelectableText(
-                '完整報告：~/Library/Application Support/bridge_app/migration_report.json',
+                '完整報告：~/Library/Application Support/<APP_SUPPORT_DIR>/migration_report.json',
                 style: ds.caption.copyWith(color: ds.textMuted, fontSize: 11),
               ),
               const SizedBox(height: 12),
@@ -515,7 +515,7 @@ class _HermesMigrationScreenState extends State<HermesMigrationScreen> {
           ],
           const SizedBox(height: 6),
           SelectableText(
-            '排程處置清單：~/Library/Application Support/bridge_app/migration_pending_schedules.json（v2，v1 自動備份）',
+            '排程處置清單：~/Library/Application Support/<APP_SUPPORT_DIR>/migration_pending_schedules.json（v2，v1 自動備份）',
             style: ds.caption.copyWith(color: ds.textMuted, fontSize: 11),
           ),
         ],
@@ -709,7 +709,7 @@ class _HermesMigrationScreenState extends State<HermesMigrationScreen> {
                 Text(row.note, maxLines: 2, overflow: TextOverflow.ellipsis),
           ),
         SelectableText(
-          '完整報告：~/Library/Application Support/bridge_app/migration_report_v2.json'
+          '完整報告：~/Library/Application Support/<APP_SUPPORT_DIR>/migration_report_v2.json'
           '\n鏡像畫布：$kTaskMirrorCanvasTitle（系統設定→大搬家→鏡像卡→畫布共視）',
           style: ds.caption.copyWith(color: ds.textMuted, fontSize: 11),
         ),

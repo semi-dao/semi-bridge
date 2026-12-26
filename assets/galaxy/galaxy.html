@@ -1,5 +1,15 @@
 <!DOCTYPE html>
-<html lang="zh-Hant"><head><meta charset="utf-8"><title>橋樑大腦圖譜 — 3D 星系版</title>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="color-scheme" content="dark"><title>橋樑大腦圖譜 — 3D 星系版</title>
+<script>
+// [12-17 白閃修·源頭刀①] WKWebView 首次合成（HTML 解析前）用 OS 預設白底——
+// 首頁「白閃」真兇。這段 head 最早期同步腳本在任何渲染前直接把 html/body
+// 釘成深色（!important 壓過 v326 淡入設的 style.opacity，不衝突）。
+// ⚠️ 位置鐵律：必須留在 <style> 之前——全檔唯一白閃窗口就是這一段解析期。
+document.documentElement.style.cssText +=
+  ';background:#060a10 !important;color-scheme:dark';
+if(document.body) document.body.style.background='#060a10';
+else addEventListener('DOMContentLoaded',()=>{document.body.style.background='#060a10';},{once:true});
+</script>
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:#060a10;font-family:'PingFang TC','Noto Sans TC',sans-serif}
 canvas{display:block}
@@ -33,6 +43,50 @@ if(new URLSearchParams(location.search).get('saver')==='1'){
 if(new URLSearchParams(location.search).get('clean')==='1'){
   window.__CLEAN__=true;
   ['ui','hint'].forEach(id=>{const el=document.getElementById(id); if(el) el.style.display='none';});
+}
+// [v326 首頁宇宙背景模式] ?bg=1 → 背景層三件套（Blue 12-11 拍板 2+3+4）：
+// ③呼吸級慢轉（animate 內乘 0.35）②場景就緒淡入（先全黑，首幀渲染後 1.4s 漸顯，
+//   消滅「啪」一聲跳出）④滑鼠視差（相機隨滑鼠微反向平移→深度感）。
+// 旗標進源頭法同 clean：各觸發點自檢 window.__BG。
+if(new URLSearchParams(location.search).get('bg')==='1'){
+  window.__BG=true;
+  document.documentElement.style.opacity='0';            // 淡入起點
+  document.documentElement.style.transition='opacity 1.4s ease-out';
+  let bgmx=0,bgmy=0; window.__bgT={x:0,y:0};             // 視差目標/平滑值
+  // [v330 Blue 12-16 背景層獨立顯示設定] 背景層=純視覺：①預設靜音（獨立頁
+  // 的 audioOn 設定不帶入首頁背景——兩處各自獨立）②光點/光球/檔案不可被選中
+  // （點擊=無選取無鎖定無飛行）③hover 不顯示 tooltip 預覽小窗。
+  // [v332 病根修] 原本這裡直接寫 window.GPARAMS.audioOn=false——但 GPARAMS
+  // 在後面第 ~179 行才定義，此處執行=TypeError，把後面的 __BG_NO_PICK 一起
+  // 炸掉（Blue 12-17「三件套沒生效」病根）。旗標宣告移此處，實際賦值移到
+  // GPARAMS 定義後。
+  window.__BG_MUTE=true;                                 // ①靜音（延後賦值）
+  window.__BG_NO_PICK=true;                              // ②③點擊拾取與 tooltip 雙閘
+  addEventListener('pointermove',e=>{
+    window.__bgT.x=(e.clientX/innerWidth)*2-1;
+    window.__bgT.y=-(e.clientY/innerHeight)*2+1;
+  },{passive:true});
+  window.__bgHover=function(x,y){                        // Dart MouseRegion 注入橋（同 v242 橋法）
+    window.__bgT.x=(x/innerWidth)*2-1;
+    window.__bgT.y=-(y/innerHeight)*2+1;
+  };
+}
+// [12-17 淺色宇宙刀·A 方案白紙星圖] ?light=1 → 白底宇宙（Blue 拍板 A：
+// 白紙星圖水墨感，不是霓虹）。旗標進源頭法同 clean/bg：HTML 立即換裝＋
+// 場景端（renderer 建立後 __LIGHT_APPLY）統一 NormalBlending＋深墨色票。
+// ⚠️ 白閃修·源頭刀②：light 模式起始色改暖白（HTML 解析期就是白底，
+//    深→淺重載不會先閃一幀黑）。淺色只在「bg=1＋App 傳 light=1」出現，
+//    獨立星系頁/螢幕保護者零影響。
+if(new URLSearchParams(location.search).get('light')==='1'){
+  window.__LIGHT=true;
+  document.documentElement.style.cssText +=
+    ';background:#f5f7fa !important;color-scheme:light';
+  addEventListener('DOMContentLoaded',()=>{document.body.style.background='#f5f7fa';},{once:true});
+  // [白紙星圖色票·light 模式常數] 線=深紫墨、五類星點加深（白底可見優先）
+  Object.assign(window.GPARAMS,{
+    colImg:'#B8860B', colDoc:'#2E8B57', colCode:'#6A3FBF', colData:'#1F7A8C', colOther:'#CC5522',
+    colThread:'#7A5FD4', colUI:'#5B3FB8', colGold:'#8A6D1A',
+  });
 }
 </script>
 <div id="lockBox" style="position:fixed;display:none;pointer-events:none;z-index:9;width:120px;height:120px;--lk:26px">
@@ -127,6 +181,9 @@ const renderer = new THREE.WebGLRenderer({antialias:true, powerPreference:'high-
 // 36 個可調參數+全彩 RGB 色盤。Dart 設定窗經 galaxy_set_params 端點
 // 寫入 → 頁面每幀讀取應用（即時預覽零延遲）。
 window.GPARAMS = {
+  // [v332] 背景層靜音鐵閘——GPARAMS 定義完成後立即降臨（bg=1 時 __BG_MUTE
+  // 已在前置區設好；獨立頁無 __BG_MUTE，音訊照舊跟隨設定）。
+  ...(window.__BG_MUTE ? {audioOn:false} : {}),
   // A 星系整體
   spinSpeed: 0.05, spinOn: true, initDist: 1900, pixelRatio: 1.25,
   // B 縫線（弦）
@@ -139,7 +196,7 @@ window.GPARAMS = {
   // （重撥不吵）、freqLo/Hi 110-880→315-1500（音域上移更空靈）、starVol
   // 0.12→0.23（星音主唱）、detuneCents 3→0（純律）。重置即定版樣子。
   pluckVol: 0.05, pluckDur: 3.4, repluckMs: 2800, freqLo: 315, freqHi: 1500,
-  starVol: 0.23, starCoolS: 3, detuneCents: 0, audioOn: true,
+  starVol: 0.23, starCoolS: 3, detuneCents: 0, audioOn: !window.__BG_MUTE, // [v333] 背景層永遠 false（物件字面量後鍵覆蓋前鍵——v332 展開寫在前被這行蓋掉，Blue 12-17 聲音仍在的病根）
   // E 顏色（hex 字串——全彩 RGB）
   colImg: '#F0CE5E', colDoc: '#7FD894', colCode: '#B98AFF', colData: '#5FD8E8', colOther: '#FF9E6B',
   colThread: '#B28DFF', colUI: '#F0CE5E', colGold: '#F0CE5E',
@@ -486,6 +543,7 @@ window.__rebuildColors = function(){
         const edit=window.__editing||{};
         for(const k in j.params){
           if(edit[k] && now-edit[k] < 2500) continue;
+          if(window.__BG && k==='audioOn') continue; // [v331] 背景層靜音鐵閘——獨立頁參數不得經輪詢灌回背景層（Blue 12-17 聲音復發病根）
           window.GPARAMS[k]=j.params[k];
         }
         try{ window.__gparamApply(); }catch(e){}
@@ -952,6 +1010,52 @@ assets.forEach((a,i)=>{
 });
 computeStarDensity(); // [v233] 密度計算（音高用）
 window.__sceneReady=true;
+// ═══ [12-17 淺色宇宙刀·場景端換裝] ═══
+// AdditiveBlending 在白底加色=全隱形（白+任何色=白）→ light 模式全場景
+// 材質統一改 NormalBlending；光球/光暈貼圖中心偏白（白膜效應）→ 深墨化；
+// 星點尺寸微調大、未著色線材 opacity 下補償。旗標進源頭：animate() 每幀
+// 自檢 __lightTried 一次（極低成本），失敗自試一次（場景未建完=不殺 animate）。
+window.__LIGHT_APPLY=function(){
+  if(!window.__LIGHT) return true;
+  const DARK='#1E2430'; // [light 模式] 金球/光暈深墨化目標（白紙上的墨點，非霓虹）
+  const FOGC=0xf5f7fa;  // [light 模式] 白紙色（clear/fog/淡出三處同源）
+  try{
+    renderer.setClearColor(FOGC,1);                       // [light 模式] 畫布底＝暖白（alpha:false 合成不透明）
+    scene.fog = new THREE.FogExp2(FOGC, scene.fog ? scene.fog.density : 0.00009); // 霧融入白紙（遠處=淡入紙面）
+    // [防雙重灰化] SpriteMaterial 的 .color 是乘色（貼圖 rgb × color）——
+    // 金球/光暈/hub 泡泡貼圖中心偏白（白膜效應），改深墨乘色（×~0.3=白紙墨點）
+    for(const sp of (hubSprites||[]))
+      if(sp.material && sp.material.color && sp.material.map) sp.material.color.multiplyScalar(0.3);
+    const deep=(m,f)=>{ if(m.color&&m.color.isColor) m.color.lerp(dk,f||0.55); };
+    const walk=(o)=>{
+      const ms=Array.isArray(o.material)?o.material:(o.material?[o.material]:[]);
+      for(const m of ms){
+        if(!m) continue;
+        if(m.blending===THREE.AdditiveBlending) m.blending=THREE.NormalBlending; // 加色→正常（白底可見）
+        if(m.blending===THREE.SubtractiveBlending) m.blending=THREE.NormalBlending;
+        if(m.uniforms && m.uniforms.uOpacity && !m.uniforms.__ltOp){ // ribbon 線材：opacity 0.8 下補償（Normal 化後白底更實）
+          m.uniforms.uOpacity.value*=0.8; m.uniforms.__ltOp=true;
+        }
+        if(m.isSprite) continue; // 精靈材質上面已精準深墨化（不再 lerp，防雙重灰化）
+        if(m.map && (m.blending===THREE.NormalBlending||m.blending===THREE.NoBlending)) deep(m); // 其餘帶貼圖材質深墨化
+      }
+      o.children.forEach(walk);
+    };
+    walk(scene);
+    if(stars.material.blending===THREE.NormalBlending) stars.material.blending=THREE.CustomBlending
+      , stars.material.blendEquation=THREE.AdditiveEquation
+      , stars.material.blendSrc=THREE.SrcAlphaFactor
+      , stars.material.blendDst=THREE.ZeroFactor
+      , stars.material.blendSrcAlpha=null, stars.material.blendDstAlpha=null, stars.material.blendEquationAlpha=null;
+    stars.material.size*=1.15;                             // 星點微調大（白紙星圖顆粒感）
+    if(typeof structMat!=='undefined') structMat.uniforms.uTint.value.multiplyScalar(0.55); // 未著色結構線深墨化（著色線走 colThread 已深）
+    if(typeof causalMat!=='undefined') causalMat.uniforms.uTint.value.set(0x35507a);       // 因果線白紙版深藍墨（原橘在紙上搶戲）
+    if(typeof taskMat!=='undefined')   taskMat.uniforms.uTint.value.multiplyScalar(0.5);
+    if(typeof threadMat!=='undefined') threadMat.uniforms.uTint.value.multiplyScalar(0.55); // 縫線白紙版深紫（乘色壓暗）
+    window.__lightTried=true;
+    return true;
+  }catch(e){ if(!window.__lightTried) window.__lightTried=true; else console.warn('[LIGHT_APPLY]',e); return false; }
+};
 // ═══ [收據搜尋 RC3 2026-09-08] ?focus=<assetId> —— 搜尋結果跳轉的空間座標落地 ═══
 // [RC3b Blue 回饋] 不要聚光——飛到該星旁+以它為圓心自轉+開預覽卡。
 // 做法：startFly 飛行（1.2s）→ 投影該星到螢幕 → 模擬一次真實 click
@@ -1355,7 +1459,7 @@ if(res.mem_asset_links && res.mem_asset_links.length){
 }
 
 // ── 檔案 hover：主題星團名浮籤 ──
-const TOPIC_CN = {'daily-reflection':'每日反思','photo-vision':'視覺判讀','web-search':'網路搜尋','code-review':'程式碼審查','weekly-report':'週報'};
+const TOPIC_CN = {'巡查紀錄':'巡查紀錄','生成圖像':'生成圖像','晨間拾穗':'晨間拾穗','以利沙農務判讀':'農務判讀','photo-vision':'photo-vision','以西結稽核':'以西結稽核','daily-reflection':'每日反思','農場日記':'農場日記','晨間拾穗_IG':'晨間拾穗IG','策劃室日更':'策劃室日更'};
 let topicLabel = null;
 function showTopic(text){
   removeTopic();
@@ -1579,6 +1683,8 @@ function fullPickNow(){
   return {star:_best, hover:nh};
 }
 renderer.domElement.addEventListener('click',()=>{
+  // [v327 拖曳後 click 抑制]
+  if(window.__BG_NO_PICK) return; // [v330] 背景層禁選取——點星/光球/檔案一律無鎖定無飛行無聚光
   // [v276 Bug1 修] 拖曳後的 click（放開點恰好落在星上）=不觸發任何選取/飛行
   { const _dx=(window.__lastUpX??-999)-(window.__downX0??-999), _dy=(window.__lastUpY??-999)-(window.__downY0??-999);
     if(Math.hypot(_dx,_dy)>4) return; }
@@ -1675,15 +1781,18 @@ renderer.domElement.addEventListener('click',()=>{
     const mb=(a.s/1048576).toFixed(1);
     const born=a.m? new Date(a.m).toLocaleDateString('zh-TW'):'—';
     // [Blue 簡介窗口令 v14] 檔案星：基本資料+內文局部+雙擊開檔提示
-    const isImg=['.jpg','.jpeg','.png','.heic','.gif','.webp'].includes((a.e||'').toLowerCase());
+    const isImg=['.jpg','.jpeg','.png','.heic','.gif','.webp','.avif','.bmp'].includes((a.e||'').toLowerCase());
     const _q=new URLSearchParams(location.search);
     const thumbUrl=isImg&&a.id?`/galaxy_thumb?id=${encodeURIComponent(a.id)}&token=${encodeURIComponent(_q.get('token')||window.__tk||'')}`:null;
     window.olog&&window.olog('select',{id:a.id,n:a.n});
     // [v72 Blue 可點令] hint 變按鈕——單擊即開檔；400ms 節流=單擊/雙擊都只開一次
     const _tgArr=(a.tg||[]);
+    // [星系治理 切片1 2026-12-10] 幽靈星誠實顯示——gh=1（ghost_at 有值）
+    // 的檔星：副標標幽靈、不請縮圖、開檔/資料夾鈕換成誠實提示樣式。
+    const _gh=!!a.gh;
     card.innerHTML=`<h4 id="cardTitle" style="cursor:text" title="點擊改名">${EXT_ICON[a.e]||'📦'} ${a.n||'(未命名)'}</h4>
-      <div class="sub">${a.t==='solo'?'未歸主題':a.t} · ${mb} MB · ${a.e} · 誕生 ${born}</div>
-      ${thumbUrl?`<img class="thumb" src="${thumbUrl}" loading="lazy">`:''}
+      <div class="sub"${_gh?' style="color:#c58f8f"':''}>${a.t==='solo'?'未歸主題':a.t} · ${mb} MB · ${a.e} · 誕生 ${born}${_gh?' · <span title="碟上已不存在，等待同步器復活或清理">👻 幽靈</span>':''}</div>
+      ${thumbUrl&&!_gh?`<img class="thumb" src="${thumbUrl}" loading="lazy">`:''}
       ${a.c?`<div class="cbody">${a.c}</div>`:''}
       <div style="margin:6px 0;display:flex;align-items:center;gap:4px;flex-wrap:wrap">
         <span id="cardIcon" style="font-size:18px;cursor:pointer;border:1px solid rgba(255,211,102,.4);border-radius:6px;padding:1px 6px" title="點擊換圖示/尺寸/顏色">🎯</span>
@@ -1702,6 +1811,7 @@ renderer.domElement.addEventListener('click',()=>{
       let lastOpen=0;
       btn.addEventListener('click',(ev)=>{
         ev.stopPropagation();
+        if(window.__BG_NO_PICK) return; // [v333] 背景層卡片開檔按鈕也閘（卡片在背景層根本不該出現，保險絲）
         const now=Date.now();
         if(now-lastOpen<400) return; // 節流：雙擊=第二擊被擋
         lastOpen=now;
@@ -1781,11 +1891,14 @@ function wireCardEdits(){
     iconPicker.querySelector('div:nth-child(3)').addEventListener('click',e=>{ if(e.target.dataset.cl){ sel.color=e.target.dataset.cl; apply(); } });
   };
   if(delBtn) delBtn.onclick=async()=>{ if(!confirm('確定刪除？')) return; const j=await galaxyEdit('delete'); if(j.ok){ lockClear(); card.style.display='none'; } };
-  if(revealBtn) revealBtn.onclick=async()=>{ await galaxyEdit('reveal'); };
+  // [星系治理 切片1] reveal 失敗時誠實顯示錯誤（原本 await 完全靜默——
+  // Blue「開資料夾沒反應」的直接原因之一）；幽靈列後端回「檔案已不在碟上」。
+  if(revealBtn) revealBtn.onclick=async()=>{ const j=await galaxyEdit('reveal'); if(j&&j.error) tip.textContent='⚠ '+j.error; };
 }
 });
 
 renderer.domElement.addEventListener('dblclick',()=>{
+  if(window.__BG_NO_PICK) return; // [v333] 背景層禁雙擊——停轉+飛行+開檔全閘（Blue 12-17：雙擊仍飛過去開檔的病根）
   fullPickNow(); // [v192] 雙擊同步拾取
   // [v276 Blue 統一令] 雙擊=停轉+獨立開檔+鏡頭飛向它+圓心=絕對座標。
   // 座標一律轉世界（galaxy 在轉，本地座標會偏——「圓心只對到大概」真兇）
@@ -2094,6 +2207,18 @@ function updateCam(){
     target.x+dist*Math.cos(rotX)*Math.sin(rotY),
     target.y+dist*Math.sin(rotX),
     target.z+dist*Math.cos(rotX)*Math.cos(rotY));
+  // [v326 視差] 背景模式：相機隨滑鼠微反向平移（反平行差=深度感）。
+  // 沿相機 right/up 軸偏移，lookAt 不变→注視點不動、畫面微微「peek」。
+  if(window.__BG){
+    const T=window.__bgT||{x:0,y:0};
+    const P=(window.__bgP=window.__bgP||{x:0,y:0});
+    P.x+=(T.x-P.x)*0.06; P.y+=(T.y-P.y)*0.06; // 平滑追隨（0.06=惰性濾波）
+    const k=dist*0.028; // 幅度隨縮放等比（遠看近看都是「一丟丟」）
+    const fwd=new THREE.Vector3().subVectors(target,camera.position).normalize();
+    const right=new THREE.Vector3().crossVectors(fwd,camera.up).normalize();
+    const up=new THREE.Vector3().crossVectors(right,fwd).normalize();
+    camera.position.addScaledVector(right,-P.x*k).addScaledVector(up,-P.y*k);
+  }
   camera.lookAt(target);
 }
 updateCam();
@@ -2101,7 +2226,7 @@ updateCam();
 // ── FPS 儀表 ──
 // [v52 快取自癒] webview 可能殘留舊版 DOM——載入後對指紋，不符即重載（最多 3 次）
 (function(){
-  const FINGERPRINT='v325-diagfix-20260927';
+  const FINGERPRINT='v331-light-20261217'; // [12-17 三刀] 舊快取頁（無 light/白閃修）自動重載换新
   let tries=0;
   const check=()=>{
     fetch('/galaxy_version?'+Math.random(),{cache:'no-store'})
@@ -3160,6 +3285,7 @@ window.__plucks=[]; // {lineId, hitU, t0}
 function pluckString(lineId, hitU){
   // [v260 Blue 令] 視窗失焦/滑鼠不在視窗內 → 不觸發感應音
   if(window.__uiActive === false) return;
+  if(window.__BG_NO_PICK) return; // [v330] 背景層靜音——撥弦也吞（音訊全源頭閘）
   if(VIZ.mode==='river') return; // river 用 color 通道（時間敘事優先）
   const P=window.__plucks;
   // [v227] 停留重撥：冷卻 1.1s（殘響 3.5s 繼續衰減，音可疊）
@@ -3313,7 +3439,10 @@ function animate(){
   const t=clock.getElapsedTime();
   const _now=performance.now();
   const dt=Math.min(0.05,(_now-(animate._last||_now))/1000); animate._last=_now;
-  if(mode===null && spin.on){ rotY+=spin.vy*dt; rotX+=spin.vx*dt; } // 慣性自轉
+  if(mode===null && spin.on){
+    const _bk=(window.__BG?0.35:1); // [v326] 背景模式=呼吸級慢轉
+    rotY+=spin.vy*dt*_bk; rotX+=spin.vx*dt*_bk;
+  } // 慣性自轉
   sun.intensity = 2.0 + Math.sin(t*0.7)*0.5;    // 呼吸
   // hover 拾取（記憶球優先，再檔案星）
   // [v115 頓挫令] 滑鼠沒動+自轉中→跳過 raycast（6.5k 星遍歷省下）；
@@ -3410,7 +3539,8 @@ function animate(){
       tipExtra=`  ·  🌊潮汐 ${nRef+nCau}`;
     }
     tip.textContent=`${EXT_ICON[a.e]||'📦'} ${a.n||'(未命名)'}  ·  ${a.t==='solo'?'未歸主題':a.t}${tipExtra}`;
-    tip.style.display='block';
+    if(window.__BG_NO_PICK) tip.style.display='none'; // [v330] 背景層不顯示預覽小窗
+    else { tip.style.display='block'; }
     tip.style.left=(mouseClient.x+14)+'px';
     tip.style.top=(mouseClient.y-34)+'px';
   } else {
@@ -3437,7 +3567,8 @@ function animate(){
       const sub=SUB_NAMES[nm.sub]||nm.sub||'記憶';
       const txt=(nm.txt||'').slice(0,42);
       tip.textContent=`💭 ${sub} · ${nm.links||0} 條引用　${txt}`;
-      tip.style.display='block';
+      if(window.__BG_NO_PICK) tip.style.display='none'; // [v330] 背景層不顯示預覽小窗（記憶球同閘）
+      else { tip.style.display='block'; }
       tip.style.left=(mouseClient.x+14)+'px';
       tip.style.top=(mouseClient.y-34)+'px';
     }
@@ -3644,9 +3775,16 @@ const el=(performance.now()-window.__spotT0)/1000;
     if(el>=1) window.__rAnim=null;
   }
   try{ lightAuthority(t); }catch(e){ if(!window.__laErr){window.__laErr=e; console.warn('[lightAuthority]',e);} } // [v285] 權威掛 try——單幀錯誤不得殺 animate（pulse 無反應教訓）
+  // [12-17 淺色宇宙刀] 一次性換裝自檢（失敗自試一次後不再擾幀）；霧色每幀保鮮
+  // ——防 lightAuthority/設定窗把 fog.color 寫回深色（白紙上黑霧=灰霾）。零成本守門。
+  if(window.__LIGHT && !window.__lightTried){ try{ window.__LIGHT_APPLY(); }catch(e){} }
+  if(window.__LIGHT && scene.fog && scene.fog.color.getHex()!==0xf5f7fa) scene.fog.color.set(0xf5f7fa);
   // [v47] 樞紐靠攏已移除——拖曳中 target 繞樞紐剛體旋轉（pointermove 內即時算），零飄移
   updateCam();
   renderer.render(scene,camera);
+  // [v326 淡入] 背景模式：首幀真的畫出來了才點亮（1.4s 漸顯）——
+  // 消滅黑→星系「啪」跳出；場景就緒前的 1~2 秒由 Dart 端 canvas 保險絲接住
+  if(window.__BG && !window.__bgLit){ window.__bgLit=true; document.documentElement.style.opacity='1'; }
 }
 animate();
 // ═══ [TRIO M5a 2026-09-23] 蜂群戰爭層掛點 ═══

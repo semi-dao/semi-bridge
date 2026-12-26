@@ -246,7 +246,7 @@ class _AgentModelSelectorState extends State<AgentModelSelector> {
     try {
       final log = io.File(
           '${io.Platform.environment['HOME']}/Library/Application Support/'
-          'bridge_app/probe_diagnostics.log');
+          '<APP_SUPPORT_DIR>/probe_diagnostics.log');
       log.writeAsStringSync(
         '${DateTime.now().toIso8601String()} localRunning=$localRunning '
         'dgxRunning=$dgxRunning mounted=$mounted '

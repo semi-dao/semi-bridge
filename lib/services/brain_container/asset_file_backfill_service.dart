@@ -61,7 +61,7 @@ class AssetFileBackfillService {
     final extList = _textExts.map((e) => "'$e'").join(',');
     final total = db.select('''
       SELECT COUNT(*) AS n FROM asset_index
-      WHERE COALESCE(embed_source,'') != 'content'
+      WHERE COALESCE(embed_source,'') NOT IN ('content', 'identity', 'unreadable')
         AND LOWER(COALESCE(file_ext,'')) IN ($extList)
     ''').first['n'] as int;
 
@@ -77,10 +77,15 @@ class AssetFileBackfillService {
     const batchSize = 20;
 
     while (true) {
+      // [小葵 2026-10-30 暴衝案刀4] 排除 identity/unreadable——
+      // 舊條件 '!= content' 會選出 identity 列（trg_identity_guard 終態，
+      // UPDATE 必 1811 ABORT 回滾整批）→ 檔案都在磁碟 → 每輪重選同一批
+      // 無限循環（實測 progress 37680/24938，繞 600+ 圈）。identity 是
+      // 路徑身分嵌入（與 content 互斥的終態），本來就不該進 backfill。
       final rows = db.select('''
         SELECT id, file_path, folder_root, file_name, display_title
         FROM asset_index
-        WHERE COALESCE(embed_source,'') != 'content'
+        WHERE COALESCE(embed_source,'') NOT IN ('content', 'identity', 'unreadable')
           AND LOWER(COALESCE(file_ext,'')) IN ($extList)
         LIMIT ?
       ''', [batchSize]);
@@ -129,11 +134,22 @@ class AssetFileBackfillService {
         try {
           for (var i = 0; i < batch.length; i++) {
             db.execute(
+              // [小葵 2026-12-11 blade7 狀態機修復] 嵌入成功 → index_status
+              // 一併轉 indexed。舊 UPDATE 只寫 embedding/content_text/
+              // embed_source——pending 列被本服務補嵌後「有向量但卡
+              // pending」（12-11 星系二期定讞：探針 1211D-I 全中，搜尋/
+              // 歸屬查詢全過濾 ='indexed' → 有向量等於隱形）。FileBackfill
+              // 對象本來就非 indexed（embed_source 守門），轉態是「補嵌
+              // 完成」的如實宣告，不是手改資料。identity 終態守門照舊
+              // （WHERE 條件——撞 trg_identity_guard 的列冪等跳過）。
               "UPDATE asset_index SET embedding = ?, content_text = ?, "
-              "embed_source = 'content' WHERE id = ?",
+              "embed_source = 'content', "
+              "index_status = 'indexed', indexed_at = ? "
+              "WHERE id = ? AND COALESCE(embed_source, '') != 'identity'",
               [
                 _vecToBlob(results[i].vector),
                 batch[i]['text'],
+                DateTime.now().millisecondsSinceEpoch,
                 batch[i]['id'],
               ],
             );

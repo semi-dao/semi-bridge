@@ -154,10 +154,10 @@ void main() {
   group('敏感過濾（資料主權紅線）', () {
     test('路徑消毒：絕對路徑只留根目錄層', () {
       final s = DiagnosticBox.sanitize(
-          '掃描 <BRIDGE_APP_ROOT>/lib 失敗');
+          '掃描 ${Platform.environment['HOME']}/Developer/bridge_app/lib 失敗');
       expect(s, isNot(contains('bridge_app')));
       expect(s, isNot(contains('semiwasabi/Developer/bridge_app')));
-      expect(s, contains('<HOME>/…'));
+      expect(s, contains('${Platform.environment['HOME']}/…'));
     });
 
     test('/Volumes 路徑同樣消毒', () {
@@ -177,14 +177,14 @@ void main() {
 
     test('寫入黑盒子的事件一律先消毒（防禦縱深）', () {
       final box = DiagnosticBox.forTest(tmpDir.path);
-      box.log('lifecycle', '路徑 <HOME>/secret/notes.md 有事');
+      box.log('lifecycle', '路徑 ${Platform.environment['HOME']}/secret/notes.md 有事');
       final detail = box.events.last['detail']!;
       expect(detail, isNot(contains('secret')));
     });
 
     test('匯出報告全文不含未消毒的深層路徑', () {
       final box = DiagnosticBox.forTest(tmpDir.path);
-      box.log('crash_log_tail', '檔案 <HOME>/Library/Preferences/app.plist 損');
+      box.log('crash_log_tail', '檔案 ${Platform.environment['HOME']}/Library/Preferences/app.plist 損');
       final md = box.exportMarkdown();
       expect(md, isNot(contains('Preferences')));
       expect(md, isNot(contains('app.plist')));

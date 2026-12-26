@@ -1,0 +1,9 @@
+# Kokoro TTS Server 依賴
+# 用途：Kokoro-82M 語音合成本機 HTTP 服務
+
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+kokoro>=0.1.0
+misaki[zh]>=0.1.0
+numpy>=1.24.0
+pydantic>=2.0.0

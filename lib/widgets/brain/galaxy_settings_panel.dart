@@ -6,7 +6,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../../core/dev_paths.dart';
 
 /// 參數定義（id、名稱、群組、型別、預設、範圍）
 class GParamDef {
@@ -127,20 +126,20 @@ class _GalaxySettingsPanelState extends State<GalaxySettingsPanel> {
 
   String? _readToken() {
     try {
-      final f = File('<HOME>/Library/Application Support/farm.semiwasabi.bridgeApp/mcp_token');
+      final f = File('${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/mcp_token');
       if (f.existsSync()) return f.readAsStringSync().trim();
     } catch (_) {}
     return null;
   }
 
   Map<String, dynamic> _persistFile(String name) {
-    final dir = '<HOME>/Library/Application Support/farm.semiwasabi.bridgeApp';
+    final dir = '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>';
     return {'path': '$dir/galaxy_settings_$name.json'};
   }
 
   Future<void> _loadPersisted() async {
     try {
-      final dir = Directory('<HOME>/Library/Application Support/farm.semiwasabi.bridgeApp');
+      final dir = Directory('${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>');
       final vFile = File('${dir.path}/galaxy_settings_values.json');
       final hFile = File('${dir.path}/galaxy_settings_hidden.json');
       if (vFile.existsSync()) {
@@ -156,7 +155,7 @@ class _GalaxySettingsPanelState extends State<GalaxySettingsPanel> {
 
   Future<void> _persistAndPush() async {
     try {
-      final dir = '<HOME>/Library/Application Support/farm.semiwasabi.bridgeApp';
+      final dir = '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>';
       File('$dir/galaxy_settings_values.json').writeAsStringSync(jsonEncode(_values));
       File('$dir/galaxy_settings_hidden.json').writeAsStringSync(jsonEncode(_hidden.toList()));
       // 推送到 gateway（webview 1 秒內拉到）

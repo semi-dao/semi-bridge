@@ -40,6 +40,7 @@ class _LocalLlmRuntimeCardState extends State<LocalLlmRuntimeCard> {
   Timer? _healthTimer;
   bool _engineUnreachable = false;
   bool _autoRestoreAttempted = false; // [小葵 2026-09-29] 自動恢復只做一次（防輪詢無限循環）
+  bool _restartingEngine = false; // [小葵 2026-12-21 刀3] 紅字卡「重新啟動」執行中
   int _selectedModelIndex = 0; // 使用者選中的模型索引
   bool _isSearching = false;
   List<Map<String, dynamic>> _searchResults = [];
@@ -248,6 +249,38 @@ class _LocalLlmRuntimeCardState extends State<LocalLlmRuntimeCard> {
     }
   }
 
+  /// [小葵 2026-12-21 復活失敗根治·刀3] 紅字橫幅「重新啟動」直達鈕——
+  /// 一鍵＝stopServer→startServer 兩段式（幽靈引擎自救：把假狀態打回真實再重啟）。
+  /// 時序設計（12-21 實錄）：⚠️ 禁用 service.startServer()——其健康檢查路徑
+  /// （8×3s）＋inspect 外部探測（Dio 預設 120s 逾時）會把按鈕卡死 25 秒以上
+  /// 不重繪。改走 _desktopChannel.localRuntime 原生直達：native 同步「下指令
+  /// 即回」（spawn 不等載入），「重啟中…」label 毫秒级渲染、秒级解禁；
+  /// 載入與健康刷新由 3s 輪詢接管（503 Loading → 200 紅字卡自然消失）。
+  /// 復活最終兜底＝復活鏈（看門狗 30s／AED，刀2 已加糾正重試）。
+  Future<void> _handleDirectRestart() async {
+    if (_restartingEngine) return;
+    setState(() => _restartingEngine = true);
+    final shell = MacosDesktopShellChannel();
+    try {
+      // 一段：停（native terminate，孤兒 pkill 兜底）
+      await shell.localRuntime({'action': 'stopServer'});
+      // 二段：啟動（native spawn 正體模型——state 已由刀1 自癒保證不餵 mmproj）
+      final response = await shell.localRuntime({'action': 'startServer'});
+      if (response != null && mounted) {
+        setState(() => _runtimeState = BridgeLocalRuntimeState.fromJson(response));
+      }
+    } catch (error) {
+      debugPrint('[LocalRuntimeCard] 紅字卡直接重啟失敗: $error');
+    }
+    if (mounted) {
+      setState(() {
+        _restartingEngine = false;
+        _autoRestoreAttempted = true;
+      });
+      _startPolling(); // 3s 輪詢跟載入進度（健康後紅字卡自然消失）
+    }
+  }
+
   /// 下載指定模型（不影響選中的推薦模型）
   Future<void> _downloadSpecificModel(LocalModelRecommendation recommendation) async {
     setState(() {
@@ -297,7 +330,20 @@ class _LocalLlmRuntimeCardState extends State<LocalLlmRuntimeCard> {
           Align(
             alignment: Alignment.centerRight,
             child: BridgeStatusTag(
-              label: _runtimeState!.phase.label,
+              // [小葵 2026-10-31 Blue 報案] 徽章與真相對齊——
+              // state 檔快照可能凍結在 running（閒置自動卸載後輪詢停了）。
+              // 引擎 ping 不通且非故障（手動關/閒置卸載）= 正當休眠；
+              // 否則 ping 不通 = 無回應。只有 ping 通才是真·運行中。
+              label: () {
+                if (_runtimeState!.phase == BridgeLocalRuntimePhase.running &&
+                    _engineUnreachable) {
+                  final revival = BrainRevivalService.instance;
+                  return (!revival.userEnabled || revival.idleUnloaded)
+                      ? '休眠中'
+                      : '無回應';
+                }
+                return _runtimeState!.phase.label;
+              }(),
               type: _getStatusTagType(_runtimeState!.phase),
             ),
           ),
@@ -1705,13 +1751,20 @@ class _LocalLlmRuntimeCardState extends State<LocalLlmRuntimeCard> {
                 const SizedBox(width: 8),
                 Text(
                   off
-                      ? '本地模型休眠中'
+                      ? (BrainRevivalService.instance.idleUnloaded
+                          ? '本地模型引擎休眠中（閒置 10 分鐘自動卸載釋放記憶體）——有需求時會自動喚醒，或點頂部「本地模型」立即啟動'
+                          : '本地模型休眠中')
                       : (restarting ? '重啟大腦中…' : '大腦無回應'),
+                  // [小葵 2026-10-31] 合併後文案變長——允許換行（SoftWrap）
+                  softWrap: true,
                   style: TierStyle.of(context, Tier.cardBody)
                       .toTextStyle()
                       .copyWith(color: color, fontWeight: FontWeight.w600),
                 ),
-                if (lc.detail != null) ...[
+                if (lc.detail != null && !off) ...[
+                  // [小葵 2026-10-31 Blue 令] 休眠態合併成一條——
+                  // 閒置卸載的完整說明（為什麼休眠＋怎麼喚醒）直接寫進
+                  // 生命週期條，下方資訊卡休眠分支不再重複顯示。
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(lc.detail!,
@@ -1736,36 +1789,12 @@ class _LocalLlmRuntimeCardState extends State<LocalLlmRuntimeCard> {
     // 但引擎 ping 不通時，誠實顯示無回應（不假冒運行中）。
     // [Blue 報案二修] 引擎不在≠故障：手動關（userEnabled=false）或
     // 閒置自動卸載（idleUnloaded=true）是正當休眠——顯示休眠狀態，不報紅警
+    // [小葵 2026-10-31 Blue 令] 休眠說明已合併進上方生命週期條——
+    // 這裡休眠分支退場，不再顯示第二條（同一頁只講一次）。
     if (_engineUnreachable) {
       final revival = BrainRevivalService.instance;
       if (!revival.userEnabled || revival.idleUnloaded) {
-        return Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: BridgeDSColors.of(context).accentBlue.withValues(alpha: 0.08),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: BridgeDSColors.of(context).accentBlue.withValues(alpha: 0.3),
-            ),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.bedtime_outlined,
-                  color: BridgeDSColors.of(context).accentBlue, size: 16),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  revival.idleUnloaded
-                      ? '引擎休眠中（閒置 10 分鐘自動卸載，釋放記憶體）——有需求時會自動喚醒，或點頂部「本地模型」立即啟動'
-                      : '引擎已手動關閉——點頂部「本地模型」開關啟動',
-                  style: TierStyle.of(context, Tier.cardBody)
-                      .toTextStyle()
-                      .copyWith(color: BridgeDSColors.of(context).accentBlue),
-                ),
-              ),
-            ],
-          ),
-        );
+        return const SizedBox.shrink();
       }
       return Container(
         padding: const EdgeInsets.all(12),
@@ -1787,6 +1816,36 @@ class _LocalLlmRuntimeCardState extends State<LocalLlmRuntimeCard> {
                 style: TierStyle.of(context, Tier.cardBody)
                     .toTextStyle()
                     .copyWith(color: BridgeDSColors.of(context).accentRed),
+              ),
+            ),
+            const SizedBox(width: 8),
+            // [小葵 2026-12-21 復活失敗根治·刀3] 警示必帶可行為——紅字右端
+            // 「重新啟動」直達鈕（stop→start 兩段式），一鍵自救不用繞主按鈕。
+            OutlinedButton.icon(
+              onPressed: (_restartingEngine || _isLoading)
+                  ? null
+                  : _handleDirectRestart,
+              icon: Icon(
+                _restartingEngine ? Icons.hourglass_top : Icons.refresh,
+                size: 14,
+              ),
+              label: Text(_restartingEngine ? '重啟中…' : '重新啟動'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: BridgeDSColors.of(context).accentRed,
+                disabledForegroundColor:
+                    BridgeDSColors.of(context).textMuted,
+                side: BorderSide(
+                    color: BridgeDSColors.of(context)
+                        .accentRed
+                        .withValues(alpha: 0.5)),
+                visualDensity: VisualDensity.compact,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                textStyle: TierStyle.of(context, Tier.cardBody)
+                    .toTextStyle()
+                    .copyWith(fontSize: 12),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8)),
               ),
             ),
           ],

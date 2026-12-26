@@ -7,6 +7,7 @@
 // 硬體不寫死（Blue 2026-10-06 令）：埠/路徑/模型都不綁；這裡只碰
 // GitHub 公開端點與插槽自身資料夾。
 
+import 'dart:convert';
 import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:dio/dio.dart';
@@ -52,9 +53,13 @@ class SlotInstaller {
   SlotInstaller._();
   static final instance = SlotInstaller._();
 
-  /// [A線 2026-10-22] plugin 分支：slotDir 內探到 `.cursor-plugin/plugin.json`
+  /// [A線 2026-10-22] plugin 分支：slotDir 內探到 plugin manifest
+  /// （規範形根目錄 `plugin.json` 或 Cursor 方言 `.cursor-plugin/plugin.json`）
   /// 就走 agent-plugins.org 流程（HTML 入口偵測短路——plugin repo 沒 index.html，
   /// 原本 L149-152 會硬失敗）。
+  ///
+  /// [manifestPath] 命中的 manifest 檔案路徑；null = 舊呼叫（探
+  /// `.cursor-plugin/plugin.json`，行為不變）。
   ///
   /// 流程：①manifest 解析（失敗誠實回錯）②紅隊掃描照跑（entryRel=null）
   /// ③skills 複製進庫＋catalog reload（一個 plugin 一張卡，不逐檔建卡）
@@ -74,9 +79,10 @@ class SlotInstaller {
     SlotRegistry? registry,
     SkillCatalog? catalog,
     Directory? skillsDir,
+    String? manifestPath,
   }) async {
-    final manifest =
-        await PluginManifest.parsePluginRoot(slotDir.path);
+    final manifest = await PluginManifest.parseFile(
+        manifestPath ?? '${slotDir.path}/.cursor-plugin/plugin.json');
     if (manifest == null) {
       return const SlotInstallResult.fail(
           'plugin.json 存在但解析失敗（缺 name/version 或壞 JSON）——寧拒不誤裝');
@@ -90,7 +96,9 @@ class SlotInstaller {
           ok: true,
           version: manifest.version,
           redTeam: redTeam,
-          pluginName: manifest.displayName ?? manifest.name,
+          pluginName: manifest.displayName.isNotEmpty
+              ? manifest.displayName
+              : manifest.name,
           pluginSkillsCount: await _countSkillMd(manifest));
     }
 
@@ -173,19 +181,29 @@ class SlotInstaller {
   }) async {
     // [A線 2026-10-22 通用機制] 偵測順序：
     // ① URL 指名子路徑（/tree/main/pstack → slotDir/pstack）優先
-    // ② 根目錄 → 遞迴深度搜尋（限深 4），多 plugin repo 取第一個（v1 行為）。
+    // ② 根目錄 → 深度搜尋（限深 4），多 plugin repo 取第一個（v1 行為）。
+    // [A線 2026-10-29 刀 I1 規範形偵測] 每一層的偵測順序固定：
+    //    ⓪ 根目錄 plugin.json 且 $schema 含 agent-plugins.org（spec 規範形）
+    //    ① .cursor-plugin/plugin.json（Cursor 方言，既有行為不變）
+    //    ② 深度搜尋（兩種形態都吃）。規範形優先——「一個探測器、兩種方言」。
     if (subPath != null && subPath.isNotEmpty) {
       final named = Directory('${slotDir.path}/$subPath');
-      if (await File('${named.path}/.cursor-plugin/plugin.json').exists()) {
-        return _installPluginBranch(named,
-            repoUrl: repoUrl,
-            runPluginIntake: runPluginIntake,
-            registry: registry,
-            catalog: catalog,
-            skillsDir: skillsDir);
-      }
+      final namedResult = await _probeBothForms(named,
+          repoUrl: repoUrl,
+          runPluginIntake: runPluginIntake,
+          registry: registry,
+          catalog: catalog,
+          skillsDir: skillsDir);
+      if (namedResult != null) return namedResult;
       debugPrint('[SlotInstaller] 指名子路徑 $subPath 無 plugin.json——退回深度搜尋');
     }
+    final rootResult = await _probeBothForms(slotDir,
+        repoUrl: repoUrl,
+        runPluginIntake: runPluginIntake,
+        registry: registry,
+        catalog: catalog,
+        skillsDir: skillsDir);
+    if (rootResult != null) return rootResult;
     final pluginRoot = await _findPluginRoot(slotDir);
     if (pluginRoot == null) return null;
     return _installPluginBranch(
@@ -196,6 +214,54 @@ class SlotInstaller {
       catalog: catalog,
       skillsDir: skillsDir,
     );
+  }
+
+  /// [A線 刀 I1] 單一 plugin root 的兩態探測：先規範形根目錄
+  /// `plugin.json`（$schema 含 agent-plugins.org 才算命中），再 Cursor
+  /// 方言 `.cursor-plugin/plugin.json`（行為不變）。兩者皆無 → null。
+  static Future<SlotInstallResult?> _probeBothForms(
+    Directory pluginDir, {
+    required String repoUrl,
+    required bool runPluginIntake,
+    SlotRegistry? registry,
+    SkillCatalog? catalog,
+    Directory? skillsDir,
+  }) async {
+    // ⓪ 規範形：根目錄 plugin.json，且 $schema 認得 agent-plugins.org
+    final rootManifest = File('${pluginDir.path}/plugin.json');
+    if (await rootManifest.exists()) {
+      try {
+        final decoded =
+            jsonDecode(await rootManifest.readAsString());
+        final schema =
+            (decoded is Map<String, dynamic> ? decoded[r'$schema'] : null)
+                ?.toString() ??
+                '';
+        if (schema.contains(PluginManifest.schemaOrgPrefix)) {
+          return _installPluginBranch(pluginDir,
+              repoUrl: repoUrl,
+              runPluginIntake: runPluginIntake,
+              registry: registry,
+              catalog: catalog,
+              skillsDir: skillsDir,
+              manifestPath: rootManifest.path);
+        }
+        debugPrint(
+            '[SlotInstaller] 根目錄 plugin.json 非 agent-plugins.org 規範形（$schema）——不攔');
+      } catch (_) {
+        // 壞 JSON——交給方言/深度搜尋路徑，避免把 HTML 專案的根 plugin.json 誤攔
+      }
+    }
+    // ① Cursor 方言（既有行為，零變動）
+    if (await File('${pluginDir.path}/.cursor-plugin/plugin.json').exists()) {
+      return _installPluginBranch(pluginDir,
+          repoUrl: repoUrl,
+          runPluginIntake: runPluginIntake,
+          registry: registry,
+          catalog: catalog,
+          skillsDir: skillsDir);
+    }
+    return null;
   }
 
   /// [A線 1022] manifest.skills 目錄 .md 計數（wizard 識別顯示用）

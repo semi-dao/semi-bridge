@@ -148,7 +148,76 @@ class ConversationStore {
   /// 由 ChatController 建構時注入。
   static final Set<int> registeredWriters = {};
 
-  static Future<void> save(Conversation conversation) async {
+  /// [D21 重複入列根治 刀2] 落盤前確定性去重咽喉（純函數，公開可測）。
+  /// 只殺「幽靈雙寫」的指紋，正常語意一律放行：
+  /// ① 同一 Message 物件（identical）入列兩次——同一物件不可能是兩則訊息，
+  ///    直接留一（跨 controller 記憶體複寫／同棧雙 append 的形態）；
+  /// ② 相鄰、同 role、同內容、同毫秒戳、且非機器前綴 id（非 canvas-mirror/
+  ///    inject/squad 等自明雙則語意的機器訊息）——agent 通道幽靈重發指紋。
+  /// 時序上不可能誤殺：合法重複（插嘴 _inject、畫布鏡像、小隊、重複語意
+  /// 連發）一律帶機器前綴 id 或隔著完整回合（>毫秒級）或內容不同。
+  @visibleForTesting
+  static List<Message> dedupeBeforeWrite(List<Message> messages) {
+    if (messages.length < 2) return messages;
+    const machineIdPrefixes = [
+      'canvas-mirror-',
+      'canvas-event-',
+      'task-dispatch-',
+      'tutorial-',
+      'draft-',
+      'sys-err-',
+      'squad-',
+    ];
+    bool looksMachineId(String id) {
+      if (id.endsWith('_inject')) return true;
+      for (final p in machineIdPrefixes) {
+        if (id.startsWith(p)) return true;
+      }
+      return false;
+    }
+
+    final out = <Message>[];
+    for (final m in messages) {
+      if (out.isNotEmpty) {
+        final prev = out.last;
+        if (identical(prev, m)) continue; // 指紋①：同物件雙入列
+        // 指紋②：相鄰、同 role、同內容、同「毫秒」戳、非機器前綴 id。
+        // 毫秒級比對（對齊持久層指紋 (a)：id 差 1~11ms 的兩條各異物件）；
+        // 合法連發（人手重複語意）天然隔秒級，不落入此窗。
+        if (prev.role == m.role &&
+            prev.content == m.content &&
+            prev.timestamp.millisecondsSinceEpoch ==
+                m.timestamp.millisecondsSinceEpoch &&
+            !looksMachineId(m.id) &&
+            !looksMachineId(prev.id)) {
+          continue; // 指紋②：同(role,content,毫秒戳)相鄰重複
+        }
+      }
+      out.add(m);
+    }
+    // 指紋①全域補殺：同物件重複若被別則訊息隔開（非相鄰），照樣只留首則。
+    if (out.length > 1) {
+      final seen = Set<Message>.identity();
+      final merged = <Message>[];
+      for (final m in out) {
+        if (!seen.add(m)) continue;
+        merged.add(m);
+      }
+      if (merged.length != out.length) {
+        debugPrint('[ConversationStore] 刀2 去重：同物件隔位重複 '
+            '${out.length - merged.length} 則已剔除');
+      }
+      return merged;
+    }
+    if (out.length != messages.length) {
+      debugPrint('[ConversationStore] 刀2 去重：剔除 '
+          '${messages.length - out.length} 則幽靈重複（落盤前咽喉）');
+    }
+    return out;
+  }
+
+  static Future<void> save(Conversation conversation,
+      {int writerId = 0}) async {
     // [2026-11-03 墓碑復活擋截] 已刪對話不許寫回——懸浮窗/其他 controller
     // 記憶體殘影的 save() 會把被刪對話復活。刪除意圖（墓碑）優先於
     // 一切殘影寫入。例外：purge 清單（restore 路徑）。
@@ -161,11 +230,41 @@ class ConversationStore {
     }
     final all = await getAll();
     final index = all.indexWhere((c) => c.id == conversation.id);
-
+    // [D21 重複入列根治 刀2] 落盤前去重咽喉：先與磁碟最新版本對帳，把
+    // 「記憶體快照還沒看到的新訊息」併回來（殭屍 save 蓋檔病同刀根治），
+    // 再過確定性去重——幽靈雙寫（同物件/同毫秒同內容）在這裡被吸收，
+    // 任何呼叫端（含凍結區 50 個 save 點）一視同仁。
+    var outgoing = conversation;
     if (index >= 0) {
-      all[index] = conversation;
+      final onDisk = all[index];
+      if (onDisk.messages.length > conversation.messages.length ||
+          onDisk.updatedAt.isAfter(conversation.updatedAt) ||
+          (onDisk.updatedAt == conversation.updatedAt &&
+              conversation.messages.isEmpty &&
+              onDisk.messages.isNotEmpty)) {
+        // 磁碟較新（或訊息較多）：把記憶體快照沒看到的 id 併回來——
+        // 併入（非覆寫）語意，殭屍快照的終局 save 不再蓋檔。
+        final memIds = conversation.messages.map((m) => m.id).toSet();
+        final missing =
+            onDisk.messages.where((m) => !memIds.contains(m.id)).toList();
+        if (missing.isNotEmpty) {
+          debugPrint('[ConversationStore] 刀2 對帳：補回記憶體未見訊息 '
+              '${missing.length} 則（殭屍快照不再蓋檔）');
+          outgoing = conversation.copyWith(
+            messages: [...conversation.messages, ...missing]
+              ..sort((a, b) => a.timestamp.compareTo(b.timestamp)),
+          );
+        }
+      }
+    }
+    final deduped = dedupeBeforeWrite(outgoing.messages);
+    if (deduped.length != outgoing.messages.length) {
+      outgoing = outgoing.copyWith(messages: deduped);
+    }
+    if (index >= 0) {
+      all[index] = outgoing;
     } else {
-      all.add(conversation);
+      all.add(outgoing);
     }
 
     await _writeAll(all);
@@ -173,8 +272,15 @@ class ConversationStore {
     // 讀回磁碟驗證存在才 emit（失敗寫入不通知）。寫入者指紼用呼叫端
     // 註冊的 writer（見 registeredWriters），未註冊者以 0 表示「外部寫入」
     // ——外部寫入（如小葵直改 JSON）也該觸發所有 controller 對帳。
+    // [D21 刀3 標記] writerId 參數化待接線：ChatController 的 50 個 save
+    // 呼叫點都在凍結區，本刀只在咽喉預留 API（可選參數＋廣播帶指紋），
+    // 接線需另行立案（見 chat_controller _initStoreSync 死碼註解）。
     if (!_saveBroadcast.isClosed) {
-      _saveBroadcast.add(MapEntry(conversation.id, 0));
+      final writer = writerId != 0 &&
+              registeredWriters.contains(writerId)
+          ? writerId
+          : 0;
+      _saveBroadcast.add(MapEntry(conversation.id, writer));
     }
   }
 

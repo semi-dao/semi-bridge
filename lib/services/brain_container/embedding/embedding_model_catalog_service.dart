@@ -315,7 +315,7 @@ class EmbeddingModelCatalogService {
   String? get activeModelPath {
     try {
       final plist = File(
-          '${Platform.environment['HOME']}/Library/LaunchAgents/farm.semiwasabi.bridgeApp.eg2.plist');
+          '${Platform.environment['HOME']}/Library/LaunchAgents/<APP_SUPPORT_DIR>.eg2.plist');
       if (!plist.existsSync()) return null;
       final xml = plist.readAsStringSync();
       final m = RegExp(r'<string>([^<]*\.gguf)</string>').firstMatch(xml);
@@ -330,7 +330,7 @@ class EmbeddingModelCatalogService {
   Future<bool> switchPrimary(EmbeddingCatalogEntry e) async {
     try {
       final home = Platform.environment['HOME']!;
-      final plistPath = '$home/Library/LaunchAgents/farm.semiwasabi.bridgeApp.eg2.plist';
+      final plistPath = '$home/Library/LaunchAgents/<APP_SUPPORT_DIR>.eg2.plist';
       final plist = File(plistPath);
       if (!plist.existsSync()) return false;
       var xml = plist.readAsStringSync();
@@ -348,7 +348,7 @@ class EmbeddingModelCatalogService {
       // 重啟服務
       final r = await Process.run('bash', [
         '-c',
-        r'launchctl kickstart -k gui/$(id -u)/farm.semiwasabi.bridgeApp.eg2',
+        r'launchctl kickstart -k gui/$(id -u)/<APP_SUPPORT_DIR>.eg2',
       ]);
       return r.exitCode == 0;
     } catch (e) {

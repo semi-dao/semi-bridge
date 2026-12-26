@@ -54,12 +54,23 @@ class AgentToolParamSpec {
   final bool required;
   final String? defaultValue;
 
+  /// JSON Schema 原生型別（'string' | 'number' | 'integer' | 'boolean'）。
+  /// [幽靈收編 2026-12-26 原生 schema 型別修正] 舊版原生 tools schema 把所有
+  /// 參數硬寫 'string'——座標 x/y、limit 這類數值參數對 vLLM 是 string，
+  /// 模型照 schema 填字串，executor 端 `(args['x'] as num?)` 直接 null。
+  /// 預設 'string'＝既有工具零改動；數值/布林參數顯式標即可。
+  final String type;
+
   const AgentToolParamSpec({
     required this.name,
     required this.description,
     this.required = false,
     this.defaultValue,
+    this.type = 'string',
   });
+
+  /// 參數型別的穩定鍵——native schema 與 tool_help 列舉共用。
+  String get jsonType => type;
 }
 
 /// 工具介面——每個工具實作此介面

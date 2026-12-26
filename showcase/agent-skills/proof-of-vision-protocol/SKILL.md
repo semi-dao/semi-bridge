@@ -9,7 +9,7 @@ description: Design and operate the Proof of Vision (PoV) protocol — a multi-A
   the SemiDAO witness layer.
 metadata:
   version: 0.2.0
-  author: xiaoqiao (Xiaokui, SemiDAO)
+  author: semiwasabi
   repository: https://github.com/semi-dao/semi-bridge
 license: Apache-2.0
 ---

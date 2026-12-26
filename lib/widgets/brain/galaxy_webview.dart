@@ -11,10 +11,10 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import '../../core/dev_paths.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart'; // [B隊 2026-11-26] semi靈魂入口導航
 import 'galaxy_settings_panel.dart'; // [v232]
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:path_provider/path_provider.dart';
@@ -115,7 +115,7 @@ class _GalaxyWebViewState extends State<GalaxyWebView> {
       // token 走 query → 頁內 fetch 帶 x-bridge-token header 過 MCP 閘門
       // [v85b] probe 模式開關：~/galaxy_probe 檔存在時帶 ?probe=1（零場景 rAF 測試）
       var probe = '';
-      try { final pf = File('<HOME>/galaxy_probe'); if (pf.existsSync()) probe = '&probe=' + pf.readAsStringSync().trim(); } catch (_) {}
+      try { final pf = File('${Platform.environment['HOME']}/galaxy_probe'); if (pf.existsSync()) probe = '&probe=' + pf.readAsStringSync().trim(); } catch (_) {}
       _url = 'http://localhost:8420/galaxy?token=$token$probe&app=1&cb=${DateTime.now().millisecondsSinceEpoch}'; // [v53] 時間戳破快取——WKWebView 舊頁=律動/FPS 修復沒生效的根因
     });
   }
@@ -332,6 +332,33 @@ return MouseRegion(
         // [小葵 2026-08-31 v180 星系獨立視窗鈕] WebKit 對嵌入 webview 深度節流
         // （鐵證：同頁面獨立視窗 3.5 分鐘 0 凍結 vs App 內 7/11）。
         // 開獨立 NSWindow=頁面成視窗主人=絲滑保證。
+        // [B隊 2026-11-26 Blue 拍板] semi靈魂入口——腦容器（BrainContainerScreen，
+        // /brain-container 路由早已註冊但全 App 零觸發＝孤島）復活：從 3D 星系
+        // 滿屏直接點右上角浮動鈕進她的靈魂房間卡。浮動疊層照本檔「獨立視窗」
+        // 鈕先例（懸在 webview 上不佔版面、不干擾星系互動）。
+        Positioned(
+          top: 8, right: 16,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: () => context.push('/brain-container'),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xCC0E1626),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0x99B48CFF)),
+                ),
+                child: const Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.spa_outlined, size: 14, color: Color(0xFFC9AFFF)),
+                  SizedBox(width: 6),
+                  Text('semi靈魂',
+                      style: TextStyle(fontSize: 12, color: Color(0xFFE8F0E8))),
+                ]),
+              ),
+            ),
+          ),
+        ),
         // [v187 Blue 移位令] 右上→最左下角（Blue 定案位置）
         Positioned(
           left: 16, bottom: 16,

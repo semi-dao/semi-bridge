@@ -182,10 +182,14 @@ void main() {
     });
 
     test('線上校準統計：反應 join 信心分桶', () {
+      // [T12-① 同批修] v5 信心雙軌制後 onlineCalibration 吃
+      // answer_confidence（不再是 K1 的 confidence）——本測試原本塞
+      // confidence 欄，斷言永遠查不到桶（firstWhere Bad state）。
+      // 改塞 answer_confidence＝回歸 v5 語意。
       ledger.appendTurn(
-          turnId: 't1', input: 'a', confidence: 0.85, decision: 'gen');
+          turnId: 't1', input: 'a', answerConfidence: 0.85, decision: 'gen');
       ledger.appendTurn(
-          turnId: 't2', input: 'b', confidence: 0.65, decision: 'gen');
+          turnId: 't2', input: 'b', answerConfidence: 0.65, decision: 'gen');
       ledger.appendReaction('t1', 'accepted');
       ledger.appendReaction('t2', 'corrected');
       final stats = ledger.onlineCalibration();

@@ -120,7 +120,7 @@
 
 ```yaml
 # Maestro flow 實際使用的 YAML
-appId: farm.semiwasabi.bridgeApp
+appId: <APP_SUPPORT_DIR>
 ---
 - tapOn:
     point: 50%,90%      # 點輸入框
@@ -142,8 +142,8 @@ appId: farm.semiwasabi.bridgeApp
 
 **關鍵發現**：記憶寫入直接從 SharedPreferences plist 驗證，比 UI 導航更可靠：
 ```bash
-APP_DATA=$(xcrun simctl get_app_container booted farm.semiwasabi.bridgeApp data)
-plutil -p "$APP_DATA/Library/Preferences/farm.semiwasabi.bridgeApp.plist" | grep "bridge_memories"
+APP_DATA=$(xcrun simctl get_app_container booted <APP_SUPPORT_DIR> data)
+plutil -p "$APP_DATA/Library/Preferences/<APP_SUPPORT_DIR>.plist" | grep "bridge_memories"
 ```
 
 ---
@@ -226,7 +226,7 @@ sleep 3
 
 # 3. 記憶提取測試 — 使用 Maestro YAML（Semantics label 定位）
 cat > /tmp/maestro_memory_test.yaml << 'YAML'
-appId: farm.semiwasabi.bridgeApp
+appId: <APP_SUPPORT_DIR>
 ---
 - tapOn:
     point: 50%,90%
@@ -236,8 +236,8 @@ YAML
 maestro test /tmp/maestro_memory_test.yaml
 
 # 4. 驗證記憶寫入 — 直接讀 SharedPreferences（比 UI 導航可靠）
-APP_DATA=$(xcrun simctl get_app_container booted farm.semiwasabi.bridgeApp data)
-plutil -p "$APP_DATA/Library/Preferences/farm.semiwasabi.bridgeApp.plist" \
+APP_DATA=$(xcrun simctl get_app_container booted <APP_SUPPORT_DIR> data)
+plutil -p "$APP_DATA/Library/Preferences/<APP_SUPPORT_DIR>.plist" \
   | grep -A5 "bridge_memories"
 # 預期輸出：flutter.bridge_memories => [ "我叫建新" ]
 
@@ -322,7 +322,7 @@ Hermes 的記憶系統分三層：
 | 模擬器 | iPhone 17 (B27C4752-D7E1-4F83-A3CD-F369643B11A1) |
 | iOS | 26.5 |
 | 螢幕 | 1206 × 2622 px (3x scale → 402 × 874 pt) |
-| App bundle | `farm.semiwasabi.bridgeApp` |
+| App bundle | `<APP_SUPPORT_DIR>` |
 | Build | `flutter build ios --debug --simulator -t lib/main_test.dart` |
 | Commit | `4e742d6` (Semantics label) |
 

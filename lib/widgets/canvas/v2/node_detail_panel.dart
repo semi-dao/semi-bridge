@@ -408,11 +408,20 @@ class _NodeDetailPanelState extends State<NodeDetailPanel> {
             decoration: BoxDecoration(
               color: colors.canvas,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: colors.borderDefault),
+              // [小葵 2026-10-29 病例掃尾] ❌ 開頭＝失敗輸出，給紅色語意
+              // （面板端之前用中性樣式顯示錯誤——沒有診斷感）。
+              border: Border.all(
+                color: textOutput!.startsWith('❌')
+                    ? colors.accentRed
+                    : colors.borderDefault,
+              ),
             ),
             child: SelectableText(
               textOutput!,
-              style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(color: colors.textSecondary,
+              style: TierStyle.of(context, Tier.cardBody).toTextStyle().copyWith(
+                color: textOutput.startsWith('❌')
+                    ? colors.accentRed
+                    : colors.textSecondary,
                 fontFamily: 'SF Mono',),
             ),
           ),

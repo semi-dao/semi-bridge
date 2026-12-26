@@ -138,7 +138,16 @@ class ApiService {
         await StorageService.detectAvailableProvider() ??
         'openai';
     if (stored == 'default') {
-      return ProviderRouter.instance.current?.providerId ?? 'openai';
+      // [小葵 2026-10-23 Bug2] 路由器空值時舊碼 fallback 'openai'——
+      // 但 gateway_url 可能是別家（如 z.ai GLM）→ openai key 打 GLM 端點 → 401
+      // 「API 金鑰無效或已過期」。fallback：用途角色映射的 chat 角色（與 _getToken 同步）。
+      final routed = ProviderRouter.instance.current?.providerId;
+      if (routed != null && routed.isNotEmpty) return routed;
+      final roleProvider = await StorageService.getRoleProvider('chat');
+      if (roleProvider != null && roleProvider.isNotEmpty) {
+        return roleProvider;
+      }
+      return 'openai';
     }
     return stored;
   }
@@ -208,12 +217,25 @@ class ApiService {
     final provider = await StorageService.getProvider();
     if (provider == 'default') {
       final routedProvider = ProviderRouter.instance.current?.providerId;
-      if (routedProvider != null && routedProvider != 'local') {
+      if (routedProvider != null && routedProvider != 'local' && routedProvider != 'dgx') {
         return await StorageService.getToken(provider: routedProvider);
       }
       // local 不需要 token
       if (routedProvider == 'local') return 'ollama';
+      // [DGX 2026-12-01] dgx vLLM 無鑰匙——placeholder token
+      if (routedProvider == 'dgx') return 'dgx-local';
+      // [小葵 2026-10-23 Blue 報案] 路由器還沒 setCurrent（App 剛啟動/工作流
+      // 執行時）current=null → 舊碼直接 getToken() 無 provider → 讀 'default'
+      // 的 key（不存在）→「API Token 未設定」。fallback：問用途角色映射的
+      // chat 角色（Blue 的設定 chat=glm，key 明明在 golden_keys.json）。
+      final roleProvider = await StorageService.getRoleProvider('chat');
+      if (roleProvider != null && roleProvider.isNotEmpty) {
+        final t = await StorageService.getToken(provider: roleProvider);
+        if (t != null && t.isNotEmpty) return t;
+      }
     }
+    // [DGX 2026-12-01] 直選 dgx provider——無鑰匙 placeholder
+    if (provider == 'dgx') return 'dgx-local';
     return await StorageService.getToken();
   }
 
@@ -253,10 +275,17 @@ class ApiService {
     String token,
   ) async {
     final resolvedUrl = _resolveBaseUrl(baseUrl);
+    // [小葵 2026-10-23 Blue 報案] Anthropic 專屬 header：/v1/models 只認
+    // x-api-key + anthropic-version，用 Bearer 打必 401 →「換新鑰匙也連線失敗」。
+    // 實際推理通道（capability_executor L759）早就是對的——這裡補齊測試通道。
+    final isAnthropic = _hostOf(baseUrl).contains('anthropic.com');
+    final headers = isAnthropic
+        ? {'x-api-key': token, 'anthropic-version': '2023-06-01'}
+        : {'Authorization': 'Bearer $token'};
     try {
       final response = await _dio.get(
         '$resolvedUrl/models',
-        options: Options(headers: {'Authorization': 'Bearer $token'}),
+        options: Options(headers: headers),
       );
 
       final data = response.data;

@@ -6,26 +6,16 @@ import 'package:flutter/services.dart';
 import 'package:bridge_app/services/agent_loop/agent_loop_prompt_builder.dart';
 import 'package:bridge_app/services/agent_loop/agent_tool_registry.dart';
 
-Future<void> main() async {
+void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-
-  // [開源版] assets/persona/ 為私有語氣層資產——開源 repo 不附。
-  // 資產不存在時整檔 skip（本尊 bridge_app 有資產，照常驗證）。
-  var personaAssetsPresent = true;
-  try {
-    await rootBundle.loadString('assets/persona/persona_e4b.txt');
-  } catch (_) {
-    personaAssetsPresent = false;
-  }
-  if (!personaAssetsPresent) {
-    // ignore: avoid_print
-    print('SKIP: 私有 persona 資產不存在（開源版預期行為）');
-    return;
-  }
 
   test('assets/persona 兩版資產存在且可載入', () async {
     final cloud = await rootBundle.loadString('assets/persona/persona_cloud.txt');
-    expect(cloud.length, greaterThan(30000), reason: 'cloud 版完整語感');
+    // [殘件③ 2026-10-19] cloud 注入版改分層抽樣 24 條——71 條全選
+    // （42K chars）的「33K 海底」病灶已修；完整版在
+    // training/semi_s15/m2/dist/persona_cloud_full.txt 留檔。
+    expect(cloud.length, greaterThan(10000), reason: 'cloud 版分層抽樣語感');
+    expect(cloud.length, lessThan(20000), reason: 'cloud 版預算上限——不重蹈 42K 海底');
     expect(cloud.contains('小葵'), isTrue, reason: '語氣層必須定義小葵身份');
 
     final e4b = await rootBundle.loadString('assets/persona/persona_e4b.txt');

@@ -168,6 +168,13 @@ class WorkflowStaticAnalyzer {
       if (t == null) continue;
       if (t == 'merge' || t == 'output') continue; // 總成/合併可無輸入
       if (t == 'input' || t == 'schedule') continue; // 源頭節點：入口/排程天生無輸入
+      // [小葵 2026-10-23 Blue 報案] 素材池綁了素材包（packId）＝自帶輸入——
+      // 素材包就是它的來源，不需要上游接線。分析器不認識此語義會誤報
+      // error 擋住「測試通過即綠燈」。
+      if (t == 'materialPool') {
+        final packId = (nodes[id]['params'] as Map?)?['packId']?.toString() ?? '';
+        if (packId.isNotEmpty) continue;
+      }
       if (nodesWithIncoming.contains(id)) continue;
       disconnectedNodes.add(label(id) ?? id);
     }

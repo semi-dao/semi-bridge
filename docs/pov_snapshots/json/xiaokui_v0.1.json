@@ -1,0 +1,45 @@
+{
+  "observer": "xiaokui",
+  "target": "await prefs.setString(tokenKey, token);",
+  "pov_version": "0.1",
+
+  "shape": {
+    "nodes": [
+      {"id": "token", "type": "value", "layer": 1},
+      {"id": "tokenKey", "type": "key", "layer": 1},
+      {"id": "setString", "type": "function", "layer": 1},
+      {"id": "memory_map", "type": "container", "layer": 2},
+      {"id": "cfprefsd", "type": "daemon", "layer": 3},
+      {"id": "plist", "type": "file", "layer": 3}
+    ],
+    "edges": [
+      {"from": "token", "to": "setString", "type": "data"},
+      {"from": "tokenKey", "to": "setString", "type": "data"},
+      {"from": "setString", "to": "memory_map", "type": "data"},
+      {"from": "memory_map", "to": "cfprefsd", "type": "signal"},
+      {"from": "cfprefsd", "to": "plist", "type": "data"}
+    ]
+  },
+
+  "flow": {
+    "carrier": "token (string)",
+    "direction": "left_to_right",
+    "path": ["token", "setString", "memory_map"],
+    "return_signal": "bool (true)"
+  },
+
+  "mutation": {
+    "target": "storage[tokenKey]",
+    "before": "null_or_old",
+    "after": "token",
+    "type": "overwrite"
+  },
+
+  "risk": [
+    {"layer": "system", "severity": "red",
+     "point": "memory_map → cfprefsd pipeline breaks in macOS sandbox",
+     "detail": "in-memory write succeeds but plist not persisted, token lost on restart"}
+  ],
+
+  "resolution_depth": 3
+}

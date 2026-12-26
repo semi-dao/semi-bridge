@@ -32,6 +32,7 @@ import '../services/mobile/offline/offline_home_view.dart';
 import '../services/mobile/offline/offline_message_queue.dart'
     show QueuedMessage;
 import '../services/mobile/auto_reconnect_bootstrap.dart';
+import '../services/mobile/connection/resume_dual_threshold.dart'; // [2026-12-26 斷線刀②] 回前台雙閾值
 import '../main.dart' show kMobileBuildStamp;
 import '../services/desktop_bridge_gateway_protocol.dart'
     show DesktopBridgeGatewayMessageType;
@@ -106,20 +107,72 @@ class _MobileHomeScreenState extends State<MobileHomeScreen>
   // 舊 host 打 30 次也打不通。加第二層：喚醒後 5 秒仍在線上沒回來 →
   // 重跑 bootstrapAutoReconnect（重新探測全部候選端點，含最新 QR host）。
   // 產品級鐵則：配對過一次＝永久綁定，任何一端改版重啟都不該要求使用者介入。
+  // [2026-12-26 斷線刀②] 回前台雙閾值（借鑑 OpenCode machine.rs:297-320）：
+  // 上版「resume 後 5s 仍離線就盲打 bootstrap」改成依離場時長分級——
+  //   <3s  什麼都不做（切通知列回來，線多半活著，別擾動）
+  //   3-20s 先 1.5s probe；探得通＝健康線不殺、探不通才 bootstrap
+  //   ≥20s  直接 bootstrap（NAT 表早過期，probe 也省）
+  // 「先驗再砍」省 5 秒、不再誤殺健康線；≥20s 直砍比原本快 5 秒。
+  /// 進背景／失焦的時間戳（resume 時算離場 gap）。
+  DateTime? _backgroundedAt;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _backgroundedAt ??= DateTime.now();
+      return;
+    }
     if (state == AppLifecycleState.resumed) {
-      MobileBridgeClient.instance.onNetworkReachableAgain();
-      if (!MobileBridgeClient.instance.isConnected) {
-        Future.delayed(const Duration(seconds: 5), () {
+      final gap = _backgroundedAt == null
+          ? Duration.zero
+          : DateTime.now().difference(_backgroundedAt!);
+      _backgroundedAt = null;
+      final client = MobileBridgeClient.instance;
+      final action = classifyResumeGap(gap);
+      debugPrint('[Home] resume 離場 ${gap.inSeconds}s → $action'
+          '（connected=${client.isConnected}）');
+      if (action is ResumeReconnect) {
+        // ≥20s：直砍流重連（NAT 表過期，不 probe）——走既有喚醒＋全量探測
+        client.onNetworkReachableAgain();
+        bootstrapAutoReconnect();
+        return;
+      }
+      if (action is ResumeProbe) {
+        // 3–20s：先 probe 不先砍——探得通＝健康線保留（交給既有 timer 鏈
+        // /heartbeat 自己回），探不通才喚醒重連＋5s 後全量探測。
+        client.probeCurrentEndpoint().then((probe) {
           if (!mounted) return;
-          if (!MobileBridgeClient.instance.isConnected) {
-            debugPrint('[Home] resume 後 5s 仍未連上——重跑端點全量探測');
-            bootstrapAutoReconnect();
+          final alive = probe?.isAlive ?? false;
+          final finalAction = decideAfterResumeProbe(action, probeAlive: alive);
+          debugPrint('[Home] resume probe alive=$alive → $finalAction');
+          if (finalAction is ResumeReconnect) {
+            client.onNetworkReachableAgain();
+            _scheduleBootstrapIfStillOffline();
           }
         });
+        return;
       }
+      if (action is ResumeNone) {
+        // <3s：什麼都不做——但僅限「線還活著」。已離線時 onNetworkReachableAgain
+        // 沒有連線可誤殺、只有喚醒重連的益處（否則秒切回來要等 timer 鏈）。
+        if (!client.isConnected) client.onNetworkReachableAgain();
+        return;
+      }
+      // （sealed class 已窮盡；此行不可達）
     }
+  }
+
+  /// resume 喚醒後 5 秒仍在線上沒回來 → 重跑 bootstrapAutoReconnect（全量
+  /// 端點重探測，含最新 QR host）。1201 第二層自癒保留。
+  void _scheduleBootstrapIfStillOffline() {
+    Future.delayed(const Duration(seconds: 5), () {
+      if (!mounted) return;
+      if (!MobileBridgeClient.instance.isConnected) {
+        debugPrint('[Home] resume 後 5s 仍未連上——重跑端點全量探測');
+        bootstrapAutoReconnect();
+      }
+    });
   }
 
   @override
@@ -3066,11 +3119,15 @@ class _PairingPageState extends State<_PairingPage> {
                           ),
                           // [2026-11-13 連線驗屍] 離線時顯示 client 真實狀態+錯誤
                           // ——寧紅字不假成功；加上 build 標記辨識新舊
+                          // [2026-12-26 斷線刀④] 錯誤顯示人話（分類：網路不通／
+                          // 電腦沒回應／配對憑證失效／重新連線中…），不顯示裸
+                          // exception（errno/SocketException/位址）。原始技術訊息
+                          // 保留在 client.lastError 給除錯，畫面只讀人話。
                           if (!client.isConnected) ...[
                             const SizedBox(height: 4),
                             Text(
                               '狀態：${client.state.name}'
-                              '${client.lastError != null ? '\n錯誤：${client.lastError}' : ''}',
+                              '${client.lastErrorUserMessage != null ? '\n${client.lastErrorUserMessage}' : ''}',
                               style: TierStyle.of(context, Tier.cardCaption)
                                   .toTextStyle()
                                   .copyWith(color: colors.accentRed, fontSize: 11),
