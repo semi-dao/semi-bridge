@@ -11,7 +11,9 @@
 //
 // 鐵則：不跑真 TCC 環境（結果依機器授權狀態而異），探針一律注入假 runner。
 
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:bridge_app/core/dev_paths.dart';
 import 'package:bridge_app/services/agent_loop/agent_loop_tools/run_terminal_tool.dart';
 
 void main() {
@@ -29,7 +31,7 @@ void main() {
       expect(detectPrivacyDirReference(r'find ${HOME}/Movies -name "*.mov"'), 'Movies');
     });
     test('絕對路徑 /Users/<name>/Desktop 命中', () {
-      expect(detectPrivacyDirReference('ls <HOME>/Desktop'), 'Desktop');
+      expect(detectPrivacyDirReference('ls /Users/alice/Desktop'), 'Desktop');
       expect(detectPrivacyDirReference('ls /Users/someone_else/Documents/x.txt'), 'Documents');
     });
     test('管線/引號/分號分隔下仍命中', () {
@@ -51,7 +53,7 @@ void main() {
     test('無隱私目錄引用回 null', () {
       expect(detectPrivacyDirReference('dart analyze lib/main.dart'), isNull);
       expect(detectPrivacyDirReference('git status'), isNull);
-      expect(detectPrivacyDirReference('ls <HOME>/Developer/bridge_app'), isNull);
+      expect(detectPrivacyDirReference('ls /Users/alice/Developer/bridge_app'), isNull);
       expect(detectPrivacyDirReference(''), isNull);
     });
     test('四個目錄名各自命中', () {
@@ -195,7 +197,9 @@ void main() {
         called++;
         return (-1, '');
       };
-      final r = await RunTerminalTool().execute({'command': 'ls <HOME>/Developer/bridge_app/pubspec.yaml'});
+      // 公開版：專案根動態取（工作目錄＝套件根），不寫死個人絕對路徑
+      final pubspec = '${Directory.current.path}/pubspec.yaml';
+      final r = await RunTerminalTool().execute({'command': 'ls $pubspec'});
       expect(called, 0, reason: '一般指令零探針開銷');
       expect(r.success, isTrue);
     });

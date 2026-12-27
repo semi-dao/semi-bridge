@@ -24,12 +24,21 @@ void main() {
       markTestSkipped('煙霧輪專屬——下 BRIDGE_DRIFT_SMOKE=1 啟用');
     }
     final home = Platform.environment['HOME'] ?? '.';
-    var brainPath =
-        '$home/Library/Application Support/<APP_SUPPORT_DIR>/brain_container.db';
-    if (!File(brainPath).existsSync()) {
-      brainPath =
-          '$home/Library/Application Support/bridge_app/brain_container.db';
-    }
+    // 公開版：bundle id 不寫死——掃 Application Support 下所有候選，取第一個有真庫的
+    final appSupport = '$home/Library/Application Support';
+    final candidates = [
+      '$appSupport/bridge_app/brain_container.db',
+      ...Directory(appSupport)
+          .listSync()
+          .whereType<Directory>()
+          .map((d) => '${d.path}/brain_container.db')
+          .where((p) => p.contains('bridge')),
+    ];
+    final existing = candidates.where((p) => File(p).existsSync()).toList()
+      ..sort((a, b) => File(b).lengthSync().compareTo(File(a).lengthSync()));
+    // 取最大者——開發機可能殘留多個 bundle 目錄（bridge_app/ 是空殼、
+    // farm.*.bridgeApp/ 才是真庫 546MB），檔案大小是最可靠的真庫指紋。
+    final brainPath = existing.isNotEmpty ? existing.first : candidates.first;
     expect(File(brainPath).existsSync(), isTrue, reason: '真庫找不到: $brainPath');
 
     final db = sqlite3.open(brainPath, mode: OpenMode.readOnly);

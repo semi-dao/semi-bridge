@@ -27,6 +27,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:bridge_app/core/dev_paths.dart';
 
 /// 單件行李的掃描結果
 class MigrationItem {
@@ -113,14 +114,15 @@ class ScanFindings {
 
 /// 大搬家服務——掃描 Hermes 目錄、產出遷移清單、執行搬遷
 class HermesMigrationService {
-  static const hermesHome = '<HOME>/.hermes';
+  static const hermesHome = '~/.hermes';
+  static String get hermesHomeResolved => resolveDevPath(hermesHome);
 
   /// 掃描貨源，產出遷移清單（不寫任何東西）
   Future<List<MigrationItem>> scan() async {
     final items = <MigrationItem>[];
 
     // ── 1. 排程（cron/jobs.json）──
-    final jobsFile = File('$hermesHome/cron/jobs.json');
+    final jobsFile = File('$hermesHomeResolved/cron/jobs.json');
     if (await jobsFile.exists()) {
       try {
         final data = jsonDecode(await jobsFile.readAsString());
@@ -161,7 +163,7 @@ class HermesMigrationService {
     ));
 
     // ── 3. Profiles（多 agent 分身）──
-    final profilesDir = Directory('$hermesHome/profiles');
+    final profilesDir = Directory('$hermesHomeResolved/profiles');
     if (await profilesDir.exists()) {
       final profiles = await profilesDir.list().toList();
       for (final p in profiles.whereType<Directory>()) {
@@ -276,7 +278,7 @@ class HermesMigrationService {
   /// （ScheduleSyncService 從畫布節點同步 schedule_jobs.json——遷移的
   ///  排程先落 pending 檔，Blue 在畫布上拖出 schedule 節點時可一鍵套用）
   Future<String> _migrateSchedule(MigrationItem item) async {
-    final jobsFile = File('$hermesHome/cron/jobs.json');
+    final jobsFile = File('$hermesHomeResolved/cron/jobs.json');
     final data = jsonDecode(await jobsFile.readAsString());
     final jobs = (data['jobs'] as List).cast<Map<String, dynamic>>();
     final cronId = item.id.replaceFirst('cron_', '');
@@ -352,8 +354,8 @@ class HermesMigrationService {
   /// Profile 遷移——掃 profile 目錄的 MEMORY/USER，產出待召喚 spec
   Future<String> _migrateProfile(MigrationItem item) async {
     final name = item.id.replaceFirst('profile_', '');
-    final memFile = File('$hermesHome/profiles/$name/MEMORY.md');
-    final userFile = File('$hermesHome/profiles/$name/USER.md');
+    final memFile = File('$hermesHomeResolved/profiles/$name/MEMORY.md');
+    final userFile = File('$hermesHomeResolved/profiles/$name/USER.md');
     final buffer = StringBuffer();
     if (await memFile.exists()) {
       buffer.writeln('=== MEMORY.md ===');

@@ -11,15 +11,22 @@ void main() {
   test('8 healthy roots fullScan timing (Downloads excluded)', () async {
     final svc = AssetIndexService();
     final roots = [
-      '/data/橋樑計劃',
-      '${Platform.environment['HOME']}/Documents/bridge_media',
-      '${Platform.environment['HOME']}/Documents/bridge_media/images',
-      '/data/農場資料庫',
-      '${Platform.environment['HOME']}/Documents/bridge_media/documents/proposals',
-      '${Platform.environment['HOME']}/Documents/bridge_media/documents/rules',
-      '${Platform.environment['HOME']}/Documents/bridge_media/documents/specs',
-      '${Platform.environment['HOME']}/Documents/bridge_media/documents/reports',
+      '/Volumes/DATA/橋樑計劃',
+      '/Users/alice/Documents/bridge_media',
+      '/Users/alice/Documents/bridge_media/images',
+      '/Volumes/DATA/農場資料庫',
+      '/Users/alice/Documents/bridge_media/documents/proposals',
+      '/Users/alice/Documents/bridge_media/documents/rules',
+      '/Users/alice/Documents/bridge_media/documents/specs',
+      '/Users/alice/Documents/bridge_media/documents/reports',
     ];
+    // 公開版：此測試量的是「開發機真資料根」的掃描時效——沒有這些根就無物可量，
+    // 正確行為是 skip（不是 fail）。開發者設 BRIDGE_TIMING_ROOTS=1 明確啟用。
+    final present = roots.where((r) => Directory(r).existsSync()).toList();
+    if (Platform.environment['BRIDGE_TIMING_ROOTS'] != '1' && present.length < roots.length) {
+      markTestSkipped('開發機資料根不全（${present.length}/${roots.length}）——設 BRIDGE_TIMING_ROOTS=1 強制啟用');
+      return;
+    }
     var totalMs = 0;
     for (final root in roots) {
       final sw = Stopwatch()..start();

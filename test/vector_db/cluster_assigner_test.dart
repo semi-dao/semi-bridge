@@ -5,7 +5,6 @@
 // 3) 跨域噪訊（.sol 打農場叢）被 root 閘擋下 → solo（最後手段）
 // 4) 冪等：已歸屬列絕不覆蓋
 // 純函數不碰 BrainDatabase singleton；真庫整合驗證另見回報的 live 對比。
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -32,9 +31,9 @@ void main() {
       final hit = assignCluster(
         vector: v,
         centroids: {'農場日記': v}, // 質心=自己 → sim=1.0
-        folderRoot: '/data/農場資料庫',
+        folderRoot: '/Volumes/DATA/農場資料庫',
         clusterRootCounts: {
-          '農場日記': {'/data/農場資料庫': 100},
+          '農場日記': {'/Volumes/DATA/農場資料庫': 100},
         },
       );
       expect(hit, '農場日記');
@@ -47,9 +46,9 @@ void main() {
       final hit = assignCluster(
         vector: v,
         centroids: {'quiet-2': cvec},
-        folderRoot: '/data/橋樑計劃',
+        folderRoot: '/Volumes/DATA/橋樑計劃',
         clusterRootCounts: {
-          'quiet-2': {'/data/農場資料庫': 50},
+          'quiet-2': {'/Volumes/DATA/農場資料庫': 50},
         },
       );
       expect(hit, isNull);
@@ -62,9 +61,9 @@ void main() {
       final hit = assignCluster(
         vector: v,
         centroids: {'quiet-2': v},
-        folderRoot: '/data/橋樑計劃',
+        folderRoot: '/Volumes/DATA/橋樑計劃',
         clusterRootCounts: {
-          'quiet-2': {'/data/農場資料庫': 90},
+          'quiet-2': {'/Volumes/DATA/農場資料庫': 90},
         },
       );
       expect(hit, isNull, reason: '跨 root 高相似＝檔名 token 噪訊，擋');
@@ -75,11 +74,11 @@ void main() {
       final hit = assignCluster(
         vector: v,
         centroids: {'生成圖像': v},
-        folderRoot: '${Platform.environment['HOME']}/Documents/bridge_media/images',
+        folderRoot: '/Users/alice/Documents/bridge_media/images',
         clusterRootCounts: {
           '生成圖像': {
-            '${Platform.environment['HOME']}/Documents/bridge_media': 343,
-            '${Platform.environment['HOME']}/Documents/bridge_media/images': 394,
+            '/Users/alice/Documents/bridge_media': 343,
+            '/Users/alice/Documents/bridge_media/images': 394,
           },
         },
       );

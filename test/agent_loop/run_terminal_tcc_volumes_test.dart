@@ -6,10 +6,10 @@ import 'package:bridge_app/services/agent_loop/agent_loop_tools/run_terminal_too
 void main() {
   group('刀T1b：/Volumes 引用一律先探針', () {
     test('絕對路徑命中', () {
-      expect(detectPrivacyDirReference('ls /data'), '/Volumes');
+      expect(detectPrivacyDirReference('ls /Volumes/DATA'), '/Volumes');
     });
     test('帶檔名也命中', () {
-      expect(detectPrivacyDirReference('cat /data/x.txt'), '/Volumes');
+      expect(detectPrivacyDirReference('cat /Volumes/DATA/x.txt'), '/Volumes');
     });
     test('普通指令不誤傷', () {
       expect(detectPrivacyDirReference('ls ~/Desktop'), 'Desktop');

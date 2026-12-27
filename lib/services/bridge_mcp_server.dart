@@ -59,6 +59,7 @@ import 'package:bridge_app/services/decision/k1_gatekeeper.dart';
 import 'budget_ledger.dart'; // [急救刀 E4 2026-12-25] loop_vitals——近 60 秒 LLM call 記帳尾數
 import 'conversation_activity_store.dart'; // [急救刀 E4 2026-12-25] loop_vitals——在冊迴路登記表
 import 'paid_action_gate.dart'; // [急救刀 E4 2026-12-25] loop_vitals——PaidActionKind.llm 過濾
+import 'package:bridge_app/core/dev_paths.dart';
 
 /// 畫布 MCP Server — 暴露畫布狀態和操作給 Agent。
 ///
@@ -3893,7 +3894,9 @@ requestAnimationFrame(loop);
   /// 頁面 runtime 也帶同一指紋；webview 若載到舊 DOM，兩者不符 → 頁面自動 reload
   // [v232] 星系參數——記憶體+磁碟持久化
   static Map<String, dynamic>? _galaxyParams;
-  static const _galaxyParamsPath = '<HOME>/Library/Application Support/<APP_SUPPORT_DIR>/galaxy_params.json';
+  static const _galaxyParamsPathTpl =
+      '~/Library/Application Support/<APP_SUPPORT_DIR>/galaxy_params.json';
+  static String get _galaxyParamsPath => resolveDevPath(_galaxyParamsPathTpl);
   Map<String, dynamic> _loadGalaxyParams() {
     if (_galaxyParams != null) return _galaxyParams!;
     try {

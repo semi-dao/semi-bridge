@@ -14,6 +14,7 @@ import 'dart:io';
 
 import 'compass_models.dart';
 import 'compass_store.dart';
+import 'package:bridge_app/core/dev_paths.dart';
 
 /// 器官 id → 主要檔案對映（掃描目標）
 /// 維護原則：新增器官時在 compass_seed 註冊，在這裡補檔案對映。
@@ -201,7 +202,7 @@ String? _findRoot() {
     dir = parent;
   }
   // fallback：已知本尊路徑
-  const fallback = '<HOME>/Developer/bridge_app';
+  final fallback = repoRoot;
   if (File('$fallback/pubspec.yaml').existsSync()) return fallback;
   return null;
 }
