@@ -190,7 +190,7 @@ String? _findRoot() {
     dir = parent;
   }
   // fallback：已知本尊路徑
-  const fallback = _repoRoot;
+  const fallback = '<BRIDGE_APP_ROOT>';
   if (File('$fallback/pubspec.yaml').existsSync()) return fallback;
   return null;
 }

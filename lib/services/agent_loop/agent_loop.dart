@@ -1120,6 +1120,9 @@ class AgentLoop {
     // [獨白洩漏根治 2026-11-28 Blue 令] 獨白退回重生成計數——上限 1 次，
     // 用盡後在終局出口剝除獨白段，不硬凹不空轉。
     int monologueRegens = 0;
+    // [體檢刀G③ 2026-12-27] 本輪是否被 reasoning 洩漏閘換成誠實收場話——
+    // 收場話是系統說的，出口署名要跟 G② 同軌（stopReason 標記）。
+    bool leakBlocked = false;
     // [思考節奏 2026-11-28 Blue 令] 本輪獨白線索收集——每次攔截抽一句
     // 中文動作線索（MonologueGuard.extractClue）：即時走 stageDetail
     // 狀態列廣播，終局匯成一行白話回顧附在交付回覆尾。
@@ -1678,6 +1681,7 @@ class AgentLoop {
           // 對使用者是垃圾（病例實錄）。誠實短句收場＋log 留證。
           debugPrint('[AgentLoop] reasoning 洩漏救回失敗'
               '（原文 ${llmOutput.length} chars 已攔截）');
+          leakBlocked = true; // [體檢刀G③] 收場話將由系統署名出口接住
           llmOutput = (userLangHint == 'en')
               ? 'This turn had abnormal model output (internal reasoning '
                 'leaked). It was blocked automatically. Please restate the task.'
@@ -1871,6 +1875,9 @@ class AgentLoop {
             hitTurnLimit: false,
             cancelled: false,
             elapsed: stopwatch.elapsed,
+            // [體檢刀G③ 2026-12-27] 獨白閘誠實收場也留痕——與
+            // repeat_prompt/wall_clock_fuse 同族：收場話是系統說的。
+            stopReason: 'monologue_guard',
           );
         }
         // 剝除成功 → 以剝後文字繼續走收工流程（覆寫 reply 來源）
@@ -2188,7 +2195,13 @@ class AgentLoop {
         }
       } catch (_) {}
       return AgentLoopResult(
-          reply: reply,
+          // [保險絲補接 2026-12-27 體檢刀] 主迴圈自主收工出口曾漏接
+          reply: _stripTaskDoneArtifacts(reply), // 直通道:1221同款保險絲——
+          // 病例：落盤110筆assistant訊息帶[[TASK_DONE]]字面（含12-27兩筆
+          // 活體考卷R7/R8），prompt宣稱「UI會隱藏」但widgets/screens全庫
+          // 零剝除器＝宣稱與交付不符。UI不剝，出口必須剝。
+          // [體檢刀G③] reasoning洩漏攔截收場話留痕——收場話署系統名
+          stopReason: leakBlocked ? 'reasoning_leak_guard' : null,
           turns: turns,
           hitTurnLimit: false,
           cancelled: false,
@@ -2956,6 +2969,19 @@ $modeDiscipline
   @visibleForTesting
   static bool _looksLikeLeakedReasoning(String s,
       {String? userLanguageHint}) {
+    // [根治刀 H 2026-12-27 夜戰] 先剸 tool call 區間再判洩漏。病例：
+    // 「用終端機數 ~/Movies 有幾個檔案」六連敗——裸 vLLM 同 payload 重放
+    // 三參數組×3 全正回 tool_calls（模型與 vLLM 無罪）；api_service
+    // 適配器把 delta.tool_calls 轉回 marker 文字後，args 內的 `|`
+    // （ls | wc -l）命中下方 codeish 正則 → 整段合法工具呼叫被當
+    // 思考外洩替換掉 → 工具丟失 → nudge 循環。反證：無 pipe 的 find
+    // 指令過閘成功（R7）。偵測閘必須 tool-call-aware：marker 區間是
+    // 結構不是散文，裡頭的 shell 語法不構成洩漏證據。剸後若剩餘文字
+    // 仍含獨白特徵照抓（真洩漏零退化）。
+    final strippedForGate = s
+        .replaceAll(RegExp(r'<{1,3}tool_call[\s\S]*?tool_call_end\s*>>+'), ' ')
+        .replaceAll(RegExp(r'<{1,3}tool_call[\s\S]*$'), ' '); // 截斷的半個呼叫
+    s = strippedForGate;
     final trimmed = s.trimLeft();
     final head = trimmed.substring(
         0, trimmed.length > 120 ? 120 : trimmed.length);

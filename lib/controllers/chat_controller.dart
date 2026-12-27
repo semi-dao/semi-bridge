@@ -263,7 +263,10 @@ class ChatController extends ChangeNotifier {
     _observationChainId = null;
     ConversationActivityStore.instance.finish(_loadingConversationId, owner: this);
     _loadingConversationId = null;
-    _cancelTurnStartWatchdog();
+    // [hotfix P1 2026-12-27] 收場只撤「自己這輪」的狗——舊碼全清，多輪重疊時
+    // 任何一輪 finish 都會拆掉別輪的狗（Q8→Q9→Q10 互殺鏈）。
+    final ownKey = _activeTurnKey;
+    if (ownKey != null) _cancelTurnWatchdogByKey(ownKey);
   }
 
   // ── [回合啟動看門狗 2026-11-30 缺陷#14 刀] ──
@@ -272,9 +275,19 @@ class ChatController extends ChangeNotifier {
   // 靠使用者 ping 才踢活。對策：turn 開始後起看門狗——3 分鐘內 ledger
   // 沒有任何新 LLM 條目＝回合啟動掛死，對話內落紅字系統訊息＋自動重發一次。
   // 判準用 BudgetLedger（真相源），不看 CPU（CPU 判讀已被證偽兩次）。
-  Timer? _turnStartWatchdog;
+  // [hotfix P1 2026-12-27] 看門狗改「每輪各掛各的」——以本輪 user 訊息 id
+  // 為 key；新輪掛自己的狗**不殺舊狗**（病例：Q8→Q9→Q10 連鎖互殺，前輪
+  // 卡死時狗已被後輪拆走，三題 14 分鐘零 LLM 呼叫整團蒸發）。
+  // _turnStartAt / _turnStartWatchdog 保留為「最新一輪」鏡像欄位——目前零讀取點
+  // （判準全改讀 map），留任僅為 source 守衛字串相容（turn_start_watchdog_test:26）。
+  static const int kTurnWatchdogMax = 4; // 同時在冊上限（防洩漏）
+  final Map<String, Timer> _turnWatchdogs = {}; // turnMsgId → Timer
+  final Map<String, DateTime> _turnWatchdogAt = {}; // turnMsgId → 掛狗時刻
+  final Map<String, int> _turnWatchdogRetried = {}; // turnMsgId → 已重發次數
+  Timer? _turnStartWatchdog; // 最新一輪的狗（向後相容舊讀取點）
   DateTime? _turnStartAt;
   int _turnStartRetryCount = 0;
+  String? _activeTurnKey; // [hotfix P1] sendMessage 當下這輪的 turnKey（收場撤狗用）
   // [hotfix-chat_controller] 刀0 雙發閘（D21 重複入列根治）：同 controller
   // 2 秒內「同文字重入 sendMessage」＝幽靈雙發（外部 8420 端點射後不理重試
   // ／自動重發的呼叫棧近接殘影）——第二輪吸收：不重複入列、不重啟 loop。
@@ -284,33 +297,67 @@ class ChatController extends ChangeNotifier {
   String? _watchdogConversationId;
   String? _turnStartMessageId; // [缺陷#14b] 本輪使用者訊息 id——靜默死亡判準錨點
 
-  void _startTurnStartWatchdog() {
-    _cancelTurnStartWatchdog();
-    _turnStartAt = DateTime.now();
-    _watchdogConversationId = _currentConversation?.id?.toString();
+  /// [hotfix P1 2026-12-27] 掛狗——每輪各掛各的：以本輪 user 訊息 id 為 key，
+  /// **不取消前一輪的狗**。超過 kTurnWatchdogMax 撤最老的（防洩漏）。
+  /// 回傳本輪 turnKey（sendMessage 收場時用同一 key 撤自己的狗）。
+  String _startTurnStartWatchdog() {
     // 錨點＝本輪最後一則 user 訊息 id（回合有沒有產出以此對帳）
+    String turnKey = 'turn-${DateTime.now().microsecondsSinceEpoch}';
     final ms = _currentConversation?.messages;
     if (ms != null) {
       for (final m in ms.reversed) {
         if (m.role == 'user') {
-          _turnStartMessageId = m.id;
+          turnKey = m.id;
           break;
         }
       }
     }
-    _turnStartWatchdog = Timer.periodic(const Duration(seconds: 30), (_) {
-      _checkTurnStartWatchdog();
+    // [hotfix P1] 同 key 重掛（同訊息重入）＝先撤舊的再掛，不算互殺。
+    _cancelTurnWatchdogByKey(turnKey);
+    // [hotfix P1] 安全上限：超過就撤最老的（Map 保插入序，first 即最老）。
+    while (_turnWatchdogs.length >= kTurnWatchdogMax) {
+      _cancelTurnWatchdogByKey(_turnWatchdogs.keys.first);
+    }
+    final at = DateTime.now();
+    _turnStartAt = at;
+    _watchdogConversationId = _currentConversation?.id?.toString();
+    _turnStartMessageId = turnKey;
+    final timer = Timer.periodic(const Duration(seconds: 30), (_) {
+      _checkTurnStartWatchdog(turnKey);
     });
+    _turnWatchdogs[turnKey] = timer;
+    _turnWatchdogAt[turnKey] = at;
+    _turnStartWatchdog = timer; // 最新一輪的狗（向後相容舊讀取點）
+    return turnKey;
   }
 
+  /// [hotfix P1 2026-12-27] 撤「指定輪」的狗——回合收場時呼叫，不碰別輪。
+  void _cancelTurnWatchdogByKey(String turnKey) {
+    final t = _turnWatchdogs.remove(turnKey);
+    t?.cancel();
+    _turnWatchdogAt.remove(turnKey);
+    _turnWatchdogRetried.remove(turnKey);
+    if (t != null && identical(_turnStartWatchdog, t)) _turnStartWatchdog = null;
+  }
+
+  /// 撤全狗（controller 棄置／停止鍵／看門狗咬合出口用）。
   void _cancelTurnStartWatchdog() {
-    _turnStartWatchdog?.cancel();
+    for (final t in _turnWatchdogs.values) {
+      t.cancel();
+    }
+    _turnWatchdogs.clear();
+    _turnWatchdogAt.clear();
+    _turnWatchdogRetried.clear();
     _turnStartWatchdog = null;
     _turnStartAt = null;
   }
 
-  Future<void> _checkTurnStartWatchdog() async {
-    if (_turnStartWatchdog == null || _turnStartAt == null) return;
+  /// [hotfix P1 2026-12-27] 檢查改以 turnKey 綁定——狗只看「自己這輪」的
+  /// 掛狗時刻與錨點，不再讀共享的 _turnStartAt / _turnStartMessageId。
+  Future<void> _checkTurnStartWatchdog(String turnKey) async {
+    final turnStartAt = _turnWatchdogAt[turnKey];
+    if (!_turnWatchdogs.containsKey(turnKey) || turnStartAt == null) return;
+    final turnMsgId = turnKey;
     // [E6 2026-12-26 案卷] 退哨前交叉裁判——病例：幽靈迴路每 30 秒記一筆
     // ledger（LLM 全 ok）但對話零產出，舊條件「有帳即退哨」被繞過 78 分鐘。
     // 新語意：有帳且對話有「真產出」才退哨；有帳零產出≥窗口→不退哨留守。
@@ -319,7 +366,7 @@ class ChatController extends ChangeNotifier {
       try {
         final entries = await BudgetLedger.instance.snapshot();
         final hasNewLlm = entries.any((e) =>
-            e.at.isAfter(_turnStartAt!) && e.kind == PaidActionKind.llm);
+            e.at.isAfter(turnStartAt) && e.kind == PaidActionKind.llm);
         if (!hasNewLlm) return false; // 沒帳＝既有咬路徑，輪不到交叉裁判
         final lastReal = lastRealAssistantOutput(
           (_currentConversation?.messages ?? const <Message>[])
@@ -330,7 +377,7 @@ class ChatController extends ChangeNotifier {
           crossCheckEnabled: kWatchdogLedgerCrossCheck,
           hasNewLlmEntry: hasNewLlm,
           lastRealAssistantAt: lastReal,
-          turnStartAt: _turnStartAt!,
+          turnStartAt: turnStartAt,
           now: DateTime.now(),
         );
         return verdict != WatchdogRetreatVerdict.hold;
@@ -343,50 +390,59 @@ class ChatController extends ChangeNotifier {
     // 回合在中途死掉（_isLoading 已被某條 catch 清掉），既無回覆也無錯誤
     // 訊息——「沒回應＋沒紅字＋loading 熄」三無。舊狗只看 _isLoading 會被
     // 這種死法繞過。新判準：本輪使用者訊息之後，對話裡沒有任何新訊息
-    // （assistant/系統都沒有）＝回合沒有產出 → 照樣咬。
+    // （assistant/系統都沒有）＝回合沒有產出 → 照样咬。
+    // [hotfix P1 2026-12-27] 「之後」改為嚴格位置判準：本輪 user 訊息之後
+    // 只看 assistant/系統訊息有沒有出現——後輪的 user 訊息**不算本輪產出**
+    // （舊碼「錨點仍是最末則」在多輪重疊時會把後輪 user 氣泡誤判成本輪已收場）。
     final convCheck = _currentConversation;
-    final turnMsgId = _turnStartMessageId;
-    if (convCheck != null && turnMsgId != null) {
+    if (convCheck != null) {
       final idx = convCheck.messages.indexWhere((m) => m.id == turnMsgId);
-      if (idx >= 0 && idx == convCheck.messages.length - 1) {
-        // [缺陷#14b-fix 2026-12-02] 零產出狀態**不分 loading 態**——舊碼要求
-        // !_isLoading 才進咬分支，其餘 falls through 到下方「!_isLoading 清狗」，
-        // 靜默死亡若在 3 分鐘內清掉 loading，看門狗就自我繳械（00:32 案例
-        // 8 分鐘零紅字的機制）。正確語意：使用者訊息仍是末則＝零產出，
-        // 一律留守盯到 3 分鐘節點才判。
-        final elapsedSilent = DateTime.now().difference(_turnStartAt!);
-        if (elapsedSilent >= const Duration(minutes: 3)) {
-          // 咬前對帳 ledger：本輪開始後有無新 LLM 條目——有＝合法長輪
-          // （LLM 在跑只是還沒产出訊息），退哨不誤殺。
-          try {
-            if (await retreatAllowed()) {
-              _cancelTurnStartWatchdog();
-              return;
+      if (idx >= 0) {
+        final hasOutputAfter = convCheck.messages
+            .skip(idx + 1)
+            .any((m) => m.role != 'user');
+        final elapsedSilent = DateTime.now().difference(turnStartAt);
+        if (!hasOutputAfter) {
+          // [缺陷#14b-fix 2026-12-02] 零產出狀態**不分 loading 態**——
+          // 使用者訊息之後零產出，一律留守盯到 3 分鐘節點才判。
+          if (elapsedSilent >= const Duration(minutes: 3)) {
+            // 咬前對帳 ledger：本輪開始後有無新 LLM 條目——有＝合法長輪
+            // （LLM 在跑只是還沒产出訊息），退哨不誤殺。
+            try {
+              if (await retreatAllowed()) {
+                _cancelTurnWatchdogByKey(turnKey);
+                return;
+              }
+            } catch (_) {
+              return; // ledger 讀不到時不誤咬——fail-open
             }
-          } catch (_) {
-            return; // ledger 讀不到時不誤咬——fail-open
+            await _watchdogBite(elapsedSilent, turnKey: turnKey);
           }
-          await _watchdogBite(elapsedSilent);
+          return;
+        } else {
+          // 有新訊息落地（回覆或紅字）＝本輪有產出——正常清狗。
+          _cancelTurnWatchdogByKey(turnKey);
+          return;
         }
-        return;
-      } else if (idx >= 0 && idx < convCheck.messages.length - 1) {
-        // 有新訊息落地（回覆或紅字）＝本輪有產出——正常清狗。
-        _cancelTurnStartWatchdog();
+      } else {
+        // 錨點訊息已不在對話（被刪／換 conv）——這輪的狗無從對帳，撤。
+        _cancelTurnWatchdogByKey(turnKey);
         return;
       }
     }
+    // conv 為 null：只在「沒有任何輪在跑」時清狗（loading 是全域旗標，
+    // 別輪在跑時不能用它清掉這輪的狗）。
     if (!_isLoading) {
-      // 回合已正常結束（快取路徑可能沒走 _activityFinish）——清狗。
-      _cancelTurnStartWatchdog();
+      _cancelTurnWatchdogByKey(turnKey);
       return;
     }
-    final elapsed = DateTime.now().difference(_turnStartAt!);
+    final elapsed = DateTime.now().difference(turnStartAt);
     if (elapsed < const Duration(minutes: 3)) return;
     // 狗咬前先對帳 ledger：本輪開始後有沒有任何新條目（LLM 發起過＝不是啟動掛死）
     try {
       if (await retreatAllowed()) {
         // LLM 已在跑（可能是長輪中段）——不是啟動掛死，退哨。
-        _cancelTurnStartWatchdog();
+        _cancelTurnWatchdogByKey(turnKey);
         return;
       }
     } catch (_) {
@@ -394,26 +450,34 @@ class ChatController extends ChangeNotifier {
       return;
     }
     // 咬了：對話內紅字＋自動重發一次。
-    await _watchdogBite(elapsed);
+    await _watchdogBite(elapsed, turnKey: turnKey);
     return;
   }
 
   /// [缺陷#14b] 狗咬統一出口——掛死與靜默死亡兩路共用。
-  Future<void> _watchdogBite(Duration elapsed) async {
-    _cancelTurnStartWatchdog();
+  /// [hotfix P1 2026-12-27] 綁 turnKey：只撤自己這輪的狗、只重發自己這輪的
+  /// user 訊息、重發計數 per-turn——不再碰別輪的狗與計數。
+  Future<void> _watchdogBite(Duration elapsed, {required String turnKey}) async {
+    _cancelTurnWatchdogByKey(turnKey);
     final biteAt = DateTime.now();
     debugPrint('[TurnStartWatchdog] ⚠️ 回合無回應 ${elapsed.inMinutes} 分'
-        '（掛死或靜默死亡），重發 conv=$_watchdogConversationId');
+        '（掛死或靜默死亡），重發 conv=$_watchdogConversationId turn=$turnKey');
     final conv = _currentConversation;
     String retry = '';
     if (conv != null) {
       for (final m in conv.messages.reversed) {
-        if (m.role == 'user') {
+        if (m.id == turnKey) {
           retry = m.content;
           break;
         }
       }
     }
+    // [hotfix P1] 錨點訊息已不在對話（被刪）＝無從重發，只撤狗。
+    if (retry.isEmpty) return;
+    // [hotfix P1] per-turn 重發計數（舊 _turnStartRetryCount 是全輪共享，
+    // 第二輪會被「已重發過一次」擋住）。
+    final retried = _turnWatchdogRetried[turnKey] ?? 0;
+    _turnWatchdogRetried[turnKey] = retried + 1;
     // [刀S 2026-12-26 缺陷(3) 文案如實] 咬合當下只宣稱「已發生的事」：
     // 已中止舊輪。**不說「自動重發」**——重發是否成局取決於下方條件
     // （冪等鎖／重發是否真入列），宣稱在前＝假成功風險。
@@ -424,7 +488,7 @@ class ChatController extends ChangeNotifier {
     // [強制結束刀 2026-12-03 Blue 令] 解掛先掐斷殭屍輪的 LLM 連線——
     // 只清 loading 態會留一條幽靈 stream 在背後燒錢跟新輪搶資源。
     ApiService.abortActiveTurn();
-    if (_turnStartRetryCount < 1 && retry.isNotEmpty) {
+    if (retried < 1) {
       // [hotfix-chat_controller] 刀1 幽靈重發冪等鎖：本對話近 10 分鐘已存在
       // 同文本 user 訊息＝本重發是幽靈重發（原始訊息還在對話中），降級只報
       // 紅字不重發，避免重複入列。
@@ -434,19 +498,19 @@ class ChatController extends ChangeNotifier {
               m.content == retry &&
               m.timestamp
                   .isAfter(DateTime.now().subtract(const Duration(minutes: 10))) &&
-              m.id != _turnStartMessageId);
+              m.id != turnKey);
       if (recentDup) {
         debugPrint('[TurnStartWatchdog] 刀1 冪等鎖：同文本已在對話中，不重發');
-        _isLoading = false;
-        _activityFinish();
         _appendSystemNotice('這輪已中止，但同一段訊息已在對話中——'
             '不再自動重發，避免重複入列。請再送一次訊息。');
         return;
       }
-      _turnStartRetryCount++;
-      // 解掛：結束殭屍輪的 loading 態，讓重發走完整新輪。
-      _isLoading = false;
-      _activityFinish();
+      // [hotfix P1] 這輪是「最新輪」才清 loading／熄燈——別輪還在跑時不碰。
+      if (_turnStartMessageId == turnKey) {
+        // 解掛：結束殭屍輪的 loading 態，讓重發走完整新輪。
+        _isLoading = false;
+        _activityFinish();
+      }
       // [刀S 2026-12-26 缺陷(2) 根因修復] **等舊輪收屍再重發**。
       // 病例（12-26 10:51:55 帳本實錘）：_isLoading=false 後立刻
       // sendDirectMessage → 舊輪的 AgentLoop 此刻才在 background future
@@ -458,6 +522,13 @@ class ChatController extends ChangeNotifier {
       // 的全域旗標——舊輪殘渣的收尾寫入會殺新輪。等 1 秒讓舊輪先收尾
       // 完畢再起新輪（舊輪被掐後 ≤ 數百 ms 必收尾；1 秒後仍未收尾＝
       // 極端情況照發，不無限等）。
+      // [hotfix P1] 另：有別輪正在跑（loading 中且最新輪不是我）時不重發——
+      // 重發會插入別輪佇列造成錯序；改留紅字請使用者重送。
+      if (_isLoading && _turnStartMessageId != turnKey) {
+        _appendSystemNotice('這輪已中止；另一輪正在回應中，暫不自動重發。'
+            '請等這輪結束後再送一次訊息。');
+        return;
+      }
       await Future<void>.delayed(const Duration(seconds: 1));
       _isLoading = false;
       await sendDirectMessage(retry);
@@ -473,12 +544,13 @@ class ChatController extends ChangeNotifier {
         _appendSystemNotice('自動重發沒能入列（訊息未送出）。請再送一次訊息。');
       }
     } else {
-      _isLoading = false;
-      _activityFinish();
+      if (_turnStartMessageId == turnKey) {
+        _isLoading = false;
+        _activityFinish();
+      }
       _appendSystemNotice('這輪已中止，且不再自動重發（已重發過一次）。'
           '請再送一次訊息，或重啟 App。');
     }
-    _turnStartRetryCount = 0;
   }
 
   /// [刀S 2026-12-26 指紋定律] 看門狗系統訊息出口——署名「系統」。
@@ -8365,7 +8437,9 @@ $base
     // [切對話思考狀態 2026-11-27] 本輪 loop 綁對話 id 寫入真相源——切走
     // 再回來（panel 重建、新 controller）也能看到「正在思考」＋近況接續。
     _activityStart();
-    _startTurnStartWatchdog(); // [回合啟動看門狗 2026-11-30] #14——掛死自動紅字＋重發
+    // [hotfix P1 2026-12-27] 綁 turn：回傳 turnKey 存區域變數，收場時只撤自己這隻狗。
+    final turnKey = _startTurnStartWatchdog(); // [回合啟動看門狗 2026-11-30] #14——掛死自動紅字＋重發
+    _activeTurnKey = turnKey;
     notifyListeners();
     onScrollToBottom?.call();
 
@@ -9268,7 +9342,18 @@ $base
           model: textReceipt?.model, // P0.5：僅顯示這輪實際 LLM receipt
           // [W3 A案 第九刀 2026-11-25] 「誰回」——群組對話走 ResponseRouter，
           //   其餘（groupId null／無 membership／開關關）＝原指紋定律值，零回歸
-          speakerId: routedResponder(conv, text),
+          // [體檢刀G② 2026-12-27 指紋定律] 取消輪（E6中止/E2熔斷/abort/使用者
+          // 叫停）的「操作已取消」是 App 自體說的，不是夥伴回的——舊病例
+          // 01:35:40「操作已取消。之前完成了 1 次工具操作。」掛在小橋名下，
+          // 使用者看到的是「夥伴說了一句机器話」。與看門狗 _appendSystemNotice
+          // 同軌：系統話署系統名。
+          // [G③擴大] stopReason∈{guard收場}＝收場話是閘說的不是夥伴說的
+          // （wall_clock/repeat_prompt 收場帶夥伴進度敘述，留夥伴署名不動）。
+          speakerId: agentLoopReply.cancelled ||
+                  const {'monologue_guard', 'reasoning_leak_guard'}
+                      .contains(agentLoopReply.stopReason)
+              ? kSystemSpeakerId
+              : routedResponder(conv, text),
           imagePath: mediaUrl,
           mediaAssets: allMediaAssets, // [教練 Agent 2026-08-21] 死命令——全部資產送出
           metadata: assistantMetadata,
@@ -9309,6 +9394,7 @@ $base
         );
         _currentConversation = updatedConv;
         _isLoading = false;
+        _cancelTurnWatchdogByKey(turnKey); // [hotfix P1] 本輪收場撤自己的狗（先於 finish）
         _activityFinish(); // [切對話思考狀態 2026-11-27] 回覆落檔＝運行燈熄滅
         _thoughtStage = null;
         _thoughtPulse = false;
@@ -9391,6 +9477,7 @@ $base
       _currentConversation = updatedConv;
       _totalTokens += response.totalTokens;
       _isLoading = false;
+      _cancelTurnWatchdogByKey(turnKey); // [hotfix P1] 本輪收場撤自己的狗（先於 finish）
       _activityFinish(); // [切對話思考狀態 2026-11-27] ApiService 路徑同軌
       _thoughtStage = null;
       _thoughtPulse = false;
@@ -9423,6 +9510,7 @@ $base
         onShowConsciousnessObservation?.call(observations);
       }
     } on DioException catch (e) {
+      _cancelTurnWatchdogByKey(turnKey); // [hotfix P1] 錯誤收場撤自己的狗
       stopThinking();
       // [教練 Agent 2026-06-28] 修復：API 失敗自動重試一次
       final isRetryable =
@@ -9444,6 +9532,7 @@ $base
         '$message\n\n目前主腦連線被中斷，這通常是 provider、Gateway 或網路暫時斷線。你可以直接重試，或按「設定」檢查主腦金鑰與 Gateway 連線。',
       );
     } catch (e) {
+      _cancelTurnWatchdogByKey(turnKey); // [hotfix P1] 錯誤收場撤自己的狗
       stopThinking();
       // [教練 Agent 2026-06-28] 修復：未知錯誤也自動重試一次
       if (_retryCount < 1) {

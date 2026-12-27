@@ -76,7 +76,7 @@ factory ChatResponse.fromJson(Map<String, dynamic> json) {
 
 **原因**：llama-server 的 OpenAI response 會把完整 GGUF 檔案路徑塞進 `model` 欄位：
 ```
-"<HOME>/Library/Application Support/Bridge/LocalRuntime/models/gemma-4-e4b-q4/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf"
+"/Users/semiwasabi/Library/Application Support/Bridge/LocalRuntime/models/gemma-4-e4b-q4/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf"
 ```
 
 不是我們送出去的 `gemma-4-e4b`！**這是 llama-server 的 bug**（response.model 跟 request.model 不一致）。所以即使我把 request model 設成 short name，response 還是會回傳完整路徑。
@@ -169,7 +169,7 @@ width: 340, // 從 300 擴到 340
 如果 Swift code 卡在「正在測試」狀態，可以手動編輯 JSON：
 ```python
 import json
-path = "<HOME>/Library/Application Support/Bridge/LocalRuntime/runtime-state.json"
+path = "/Users/semiwasabi/Library/Application Support/Bridge/LocalRuntime/runtime-state.json"
 with open(path) as f:
     state = json.load(f)
 state["phase"] = "installed"

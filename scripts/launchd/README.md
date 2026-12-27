@@ -1,11 +1,11 @@
 # EG2 嵌入伺服器 launchd 設定（T6⑤）
 
-<APP_SUPPORT_DIR>.eg2.plist——EG2 (embeddinggemma-2 Q8) 常駐 18890。
+farm.semiwasabi.bridgeApp.eg2.plist——EG2 (embeddinggemma-2 Q8) 常駐 18890。
 
 ## 安裝（新機/重灌）
 ```bash
-cp scripts/launchd/<APP_SUPPORT_DIR>.eg2.plist ~/Library/LaunchAgents/
-launchctl load ~/Library/LaunchAgents/<APP_SUPPORT_DIR>.eg2.plist
+cp scripts/launchd/farm.semiwasabi.bridgeApp.eg2.plist ~/Library/LaunchAgents/
+launchctl load ~/Library/LaunchAgents/farm.semiwasabi.bridgeApp.eg2.plist
 ```
 
 ## 前置

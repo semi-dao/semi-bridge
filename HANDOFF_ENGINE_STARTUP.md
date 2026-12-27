@@ -43,7 +43,7 @@ llama-server binary 在沙盒容器內，帶 `com.apple.quarantine` xattr，Gate
 
 ### 關鍵路徑
 ```
-$LRT = ~/Library/Containers/<APP_SUPPORT_DIR>/Data/Library/Application Support/Bridge/LocalRuntime/
+$LRT = ~/Library/Containers/farm.semiwasabi.bridgeApp/Data/Library/Application Support/Bridge/LocalRuntime/
 
 llama-server:  $LRT/runtime/bin/llama-server
 模型:          $LRT/models/qwen3.5-4b-q4/*.gguf (2,707,513,696 bytes)
@@ -69,7 +69,7 @@ state:         $LRT/runtime-state.json
 ### Step 1：確認環境狀態
 ```bash
 # 確認 llama-server 仍帶 quarantine
-LRT="$HOME/Library/Containers/<APP_SUPPORT_DIR>/Data/Library/Application Support/Bridge/LocalRuntime"
+LRT="$HOME/Library/Containers/farm.semiwasabi.bridgeApp/Data/Library/Application Support/Bridge/LocalRuntime"
 xattr "$LRT/runtime/bin/llama-server"
 
 # 確認 App 是否在跑
@@ -128,14 +128,14 @@ removeQuarantineFromBin 需要改的點（暫定，驗證後才動）：
 | `lib/services/local_model_catalog_service.dart` | 模型目錄（Qwen3.5-4B / Gemma 4 E4B / Llama 3.2 3B） |
 | `lib/widgets/local_llm_runtime_card.dart` | UI 卡；primaryAction → applyLocalRuntime → MethodChannel |
 | `HANDOFF_KIMI.md` | 模型下載線交接（已完成 ✅） |
-| `~/Library/Containers/<APP_SUPPORT_DIR>/Data/.../LocalRuntime/` | 沙盒容器內的 runtime/models/state |
+| `~/Library/Containers/farm.semiwasabi.bridgeApp/Data/.../LocalRuntime/` | 沙盒容器內的 runtime/models/state |
 
 ---
 
 ## 七、操作環境
 
 ```
-工作目錄:  /data/橋樑計劃/03-App-原始碼/bridge_app
+工作目錄:  /Volumes/DATA/橋樑計劃/03-App-原始碼/bridge_app
 MCP:       http://localhost:8420 (/get_app_state, /navigate)
 build:     flutter build macos --debug
 觸發按鈕:  AppleScript — tell process "bridge_app" to set frontmost to true; key code 48 (Tab)
@@ -164,7 +164,7 @@ build:     flutter build macos --debug
 - ✅ 模型下載 E2E 兩輪驗證（第二輪全綠）
 - ✅ Qwen3.5-4B Q4 模型已安裝（2.52GB, phase=installed）
 - ✅ 重開 App 持久性驗證通過
-- ✅ 傳承文件完成：`/data/橋樑計劃/09-Agent交接文件/coaching-e2e-model-download-verification-2026-07-21.md`
+- ✅ 傳承文件完成：`/Volumes/DATA/橋樑計劃/09-Agent交接文件/coaching-e2e-model-download-verification-2026-07-21.md`
 - ✅ skill `bridge-native-agent-maintenance` 已更新至 16 bug
 - ✅ Hermes 模型已切換 GLM-5.2（zai-coding provider）
 - ✅ quarantine 根因調查完成（證據鏈見上）

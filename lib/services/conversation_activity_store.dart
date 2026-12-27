@@ -30,6 +30,14 @@ class ConversationActivity {
   ConversationActivity({this.stage, this.stageDetail, this.owner});
 }
 
+/// [P2 多槽 stop hook 2026-12-27] stop 鉤子佇列條目：綁登記時的擁有者，
+/// finish 認主時只出隊自己那一筆（同 id 重疊多輪不互刪）。
+class _StopEntry {
+  final Object? owner;
+  final void Function() stop;
+  const _StopEntry(this.owner, this.stop);
+}
+
 class ConversationActivityStore extends ChangeNotifier {
   ConversationActivityStore._();
 
@@ -43,19 +51,76 @@ class ConversationActivityStore extends ChangeNotifier {
   /// [切對話思考狀態 2026-11-27] 运行中 controller 登記表——panel 切走重建後
   /// 新 controller 的 isLoading 是 false，但停止鍵必須能打進「真正在跑的
   /// 那個 controller」（舊實例的 _isLoading，agent_loop isCancelled 看它）。
-  final Map<String, void Function()> _runningStops = {};
+  ///
+  /// [P2 多槽 stop hook 2026-12-27] 單槽 map 病例（docs/forensics/
+  /// 2026-12-27_P0_前輪未收場吞訊息根因報告.md §1.3）：同一 conversationId
+  /// 相繼起兩輪時，後輪 registerStop 覆蓋前輪；前輪 finish 把後輪的鉤子
+  /// 一起刪掉 → abort/requestStop 對後輪永久失靈（12-26 requestStop 斷線
+  /// 同族病）。修法：每個 id 一條 FIFO 佇列，registerStop 追加、finish 只
+  /// 出隊「自己那一輪」的一筆、requestStop 全部發射。
+  final Map<String, List<_StopEntry>> _runningStops = {};
 
   /// controller 生命週期掛鉤：start 登記 stop 鉤子，finish 除名。
-  void registerStop(String conversationId, void Function() stop) {
-    _runningStops[conversationId] = stop;
+  ///
+  /// 冪等：同一支鉤子（`==` 相等——同 receiver 的實例方法 tear-off 在
+  /// Dart 規範上相等）重複登記不累積，避免同輪多次 registerStop 膨脹。
+  /// owner 省略時自動綁到當下 activity 的擁有者（呼叫協議：start 之後緊接
+  /// registerStop，chat_controller._activityStart / native_agent_loop
+  /// ._activityRegister 皆然），讓 finish 認主時能精確對到「自己那一輪」；
+  /// 連 activity 都沒有時才記 null（相容舊單槽語意：任何人 finish 皆可出隊）。
+  void registerStop(String conversationId, void Function() stop,
+      {Object? owner}) {
+    final queue = _runningStops.putIfAbsent(conversationId, () => []);
+    if (queue.any((e) => e.stop == stop)) return;
+    queue.add(_StopEntry(
+        owner ?? _activities[conversationId]?.owner, stop));
   }
 
-  /// 对该對話发出停止（打進真正運行中的 controller）。回傳是否直擊成功。
+  /// 對該對話發出停止（打進真正運行中的 controller）。回傳是否直擊成功。
+  ///
+  /// 多槽：該 id 下所有在冊鉤子逐一發射（重疊多輪時每一輪都要被停到），
+  /// **發射即出隊**——鉤子打過一次就不再在冊（停止鍵連按／Esc 後再 abort
+  /// 不得重複觸發同一輪；且避免已發射的殘留條目污染後續 finish 的 FIFO
+  /// 配對）。fail-open：單支拋錯不阻斷其餘（E3/K2 全 stop 語意不得因一支
+  /// 壞掉而漏停其他輪）。複本迭代——鉤子內可能同步 finish 反過來改 queue。
   bool requestStop(String conversationId) {
-    final stop = _runningStops[conversationId];
-    if (stop == null) return false;
-    stop();
-    return true;
+    final queue = _runningStops[conversationId];
+    if (queue == null || queue.isEmpty) return false;
+    var hit = 0;
+    for (final entry in List<_StopEntry>.of(queue)) {
+      // 鉤子內可能已同步 finish 把自己出隊——只對仍在冊者發射。
+      if (!queue.contains(entry)) continue;
+      queue.remove(entry);
+      try {
+        entry.stop();
+        hit++;
+      } catch (_) {
+        // fail-open：一支炸不影響其餘輪的中止。
+      }
+    }
+    if (queue.isEmpty) _runningStops.remove(conversationId);
+    return hit > 0;
+  }
+
+  /// [測試接縫] 某 id 在冊 stop 鉤子數（多槽行為斷言用）。
+  @visibleForTesting
+  int registeredStopCount(String conversationId) =>
+      _runningStops[conversationId]?.length ?? 0;
+
+  /// finish 出隊用：移除該對話下「屬於 owner 的最早一筆」鉤子（FIFO——
+  /// 輪是依序起、依序收的，先 start 的先 finish）。owner=null 的條目視為
+  /// 任何擁有者都可出隊（相容未帶 owner 的 registerStop 呼叫）。
+  ///
+  /// 誠實邊界：同 owner 兩輪「後輪先收場」時 FIFO 會錯配（後輪 finish 出掉
+  /// 前輪那筆）。錯配後果有限：前輪鉤子殘留至前輪 finish 才清（鉤子本體
+  /// 是冪等 stopThinking），後輪鉤子早一步失效（後輪已收場，本就該失效）。
+  void _dequeueStopFor(String conversationId, Object? owner) {
+    final queue = _runningStops[conversationId];
+    if (queue == null || queue.isEmpty) return;
+    final idx = queue.indexWhere(
+        (e) => identical(e.owner, owner) || e.owner == null || owner == null);
+    if (idx >= 0) queue.removeAt(idx);
+    if (queue.isEmpty) _runningStops.remove(conversationId);
   }
 
   /// 某對話是否正在跑 loop（AgentLoop 生命週期真相）。
@@ -158,9 +223,10 @@ class ConversationActivityStore extends ChangeNotifier {
     if (activity == null) return;
     if (owner != null && !identical(activity.owner, owner)) {
       // 非擁有者收尾（例：切回後新 loop 已接手）——不熄燈，留給真擁有者。
+      // [P2] 也不出隊 stop：後輪（新擁有者）的鉤子不得被前輪收尾刪掉。
       return;
     }
-    _runningStops.remove(conversationId);
+    _dequeueStopFor(conversationId, owner ?? activity.owner);
     _listeningBeats.remove(conversationId); // 七狀態詞表：銷帳一併清心跳
     _activities.remove(conversationId);
     notifyListeners();
@@ -178,5 +244,6 @@ class ConversationActivityStore extends ChangeNotifier {
   void clearAllForTest() {
     _activities.clear();
     _listeningBeats.clear();
+    _runningStops.clear();
   }
 }

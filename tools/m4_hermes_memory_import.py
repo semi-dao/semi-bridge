@@ -9,7 +9,7 @@
 """
 import sqlite3, sys, datetime
 
-DB = '<HOME>/Library/Application Support/<APP_SUPPORT_DIR>/brain_container.db'
+DB = '/Users/semiwasabi/Library/Application Support/farm.semiwasabi.bridgeApp/brain_container.db'
 OWNER = 'cmp_1789262474022_ext'  # 小葵私有（人格是私有的）
 
 # 路由規則（先具體後一般；★開頭=高重要性，鐵則優先）
@@ -41,8 +41,8 @@ def main():
     stats = {}
     total_in = total_skip = 0
 
-    for src, mtype_prefix in [('<HOME>/.hermes/memories/MEMORY.md', 'hermes_mem'),
-                              ('<HOME>/.hermes/memories/USER.md', 'hermes_user')]:
+    for src, mtype_prefix in [('/Users/semiwasabi/.hermes/memories/MEMORY.md', 'hermes_mem'),
+                              ('/Users/semiwasabi/.hermes/memories/USER.md', 'hermes_user')]:
         for entry in parse(src):
             layer, mtype = route(entry)
             title = entry[:40] + ('…' if len(entry) > 40 else '')

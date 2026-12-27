@@ -32,7 +32,7 @@ void main() {
     final tmp = Directory.systemTemp.createTempSync('j1_reg');
     AppScheduleStore.storePathOverride = '${tmp.path}/store.json';
     AppScheduleStore.hermesPathOverride =
-        '${Platform.environment['HOME']}/.hermes/cron/jobs.json';
+        '<HOME>/.hermes/cron/jobs.json';
     AppScheduleStore.instance.resetForTest();
     addTearDown(() {
       AppScheduleStore.storePathOverride = null;

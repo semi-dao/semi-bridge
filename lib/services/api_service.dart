@@ -19,6 +19,7 @@ import 'agent_loop/agent_provider_profile.dart'; // [教練 Agent 2026-07-18] Pr
 import 'agent_loop/monologue_guard.dart'; // [獨白洩漏根治 2026-11-28] reasoning fallback 品質閘
 import 'agent_loop/language_follow.dart'; // [語言跟隨引擎 2026-11-28] 語言事實（本軌無對話上下文，由最後一則訊息偵測）
 import 'agent_loop/agent_profile_store.dart'; // [教練 Agent 2026-07-18] 自進化 ProviderProfileStore
+import 'agent_loop/agent_loop_tools/run_terminal_tool.dart'; // [刀T2 2026-12-27] abort 連坐殺 shell 子行程（葉節點工具，無循環依賴）
 import 'brain_container/brain_container_service.dart'; // [教練 Agent 2026-07-03]
 import 'intent_classifier.dart';
 import 'persona_prompt.dart';
@@ -97,6 +98,16 @@ class ApiService {
       _turnCancelToken.cancel('使用者/系統強制結束本輪');
     }
     _turnCancelToken = CancelToken();
+    // [刀T2 2026-12-27] abort 連坐殺 shell 子行程。
+    // 病例（案卷-run_terminal-TCC隱私目錄卡死-v0.1）：E6 看門狗 17:57:52
+    // 殺了迴圈，但 run_terminal 起的 /bin/sh 被 macOS TCC 彈窗扣住、弔在
+    // await exitCode 上沒人殺 → 18:01:11 才落地「操作已取消」。
+    // agent_loop 的 abort 鏈只翻 isCancelled 旗標（輪邊界檢查），工具內部
+    // 的 Process 不在視野裡。這裡是 E6 看門狗咬合與停止鍵的共用咽喉，
+    // 連坐殺讓迴圈被殺時 shell 子行程同殺。不拋錯——abort 鏈不得因殺行程中斷。
+    try {
+      RunTerminalTool.killAllActiveProcesses();
+    } catch (_) {}
   }
 
   static Dio _createDio() {

@@ -3,14 +3,14 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string><APP_SUPPORT_DIR>.eg2</string>
+    <string>farm.semiwasabi.bridgeApp.eg2</string>
     <key>ProgramArguments</key>
     <array>
-        <string><HOME>/Library/Application Support/Bridge/LocalRuntime/runtime/bin/llama-server</string>
+        <string>/Users/semiwasabi/Library/Application Support/Bridge/LocalRuntime/runtime/bin/llama-server</string>
         <string>-m</string>
-        <string><HOME>/Library/Application Support/Bridge/LocalRuntime/models/embeddinggemma-2-Q8_0.gguf</string>
+        <string>/Users/semiwasabi/Library/Application Support/Bridge/LocalRuntime/models/embeddinggemma-2-Q8_0.gguf</string>
         <string>--mmproj</string>
-        <string><HOME>/Library/Application Support/Bridge/LocalRuntime/models/mmproj-eg2-Q8_0.gguf</string>
+        <string>/Users/semiwasabi/Library/Application Support/Bridge/LocalRuntime/models/mmproj-eg2-Q8_0.gguf</string>
         <string>--embedding</string>
         <string>--host</string>
         <string>127.0.0.1</string>

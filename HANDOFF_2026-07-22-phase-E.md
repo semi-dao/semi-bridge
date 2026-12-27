@@ -36,7 +36,7 @@
 ### ⚠️ 未 Build 驗證
 Phase E 的 schema 改動**尚未 build 確認**。接手後第一步：
 ```bash
-cd /data/橋樑計劃/03-App-原始碼/bridge_app
+cd /Volumes/DATA/橋樑計劃/03-App-原始碼/bridge_app
 flutter build macos --debug
 ```
 
@@ -142,8 +142,8 @@ DB 連接方式：透過 BrainDatabase.instance（與使用者 Vault 共用同�
 - ⚠️ `flutter run` 模式下 Method Channel 失效
 - ⚠️ Phase E schema 改動尚未 build 驗證
 - ⚠️ `CanvasGetStateTool` 仍被註解停用（GLM-5.2 hang 問題，agent_tool_registry.dart L123）
-- DB 路徑：SharedPreferences key `vault_db_directory`，預設 `/data/橋樑計劃/`
-- 設計文件正本：`/data/橋樑計劃/02-架構設計/Agent畫布原生感知系統設計.md`（767行）
+- DB 路徑：SharedPreferences key `vault_db_directory`，預設 `/Volumes/DATA/橋樑計劃/`
+- 設計文件正本：`/Volumes/DATA/橋樑計劃/02-架構設計/Agent畫布原生感知系統設計.md`（767行）
 
 ---
 

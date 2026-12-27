@@ -30,6 +30,8 @@
 	<string>橋樑需要驗證你是這台電腦的帳號主人，才會執行金鑰、付款、除痕這類敏感操作。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>橋樑需要語音辨識權限，將你的自然語言輸入轉成文字。</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>橋樑需要讀取外接磁碟，才能依照你的指示處理檔案（例如整理資料、備份）。</string>
 	<key>NSMainNibFile</key>
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>

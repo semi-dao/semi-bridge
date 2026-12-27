@@ -13,7 +13,7 @@
 | Bug #16 onComplete 殘留搬移 | ✅ 完成 | 舊碼先刪 .part 再搬 .part→.part 自踩，98.7% 翻車；已刪殘留段+小重寫職責地圖 |
 | **E2E 驗收** | ✅ **通過** | 實際下載 2.52GB 成功、進度單調顯示、落 installed、重開仍 installed |
 
-> 驗收全紀錄 + 教練傳承：`/data/橋樑計劃/09-Agent交接文件/coaching-e2e-model-download-verification-2026-07-21.md`
+> 驗收全紀錄 + 教練傳承：`/Volumes/DATA/橋樑計劃/09-Agent交接文件/coaching-e2e-model-download-verification-2026-07-21.md`
 > **下條線待修**：llama-server 被 quarantine 擋啟動（「啟動 server 失敗」紅字），解法：解壓後清 xattr。
 
 ### 2. 暫存檔清理機制
@@ -48,7 +48,7 @@
 
 | 檔案 | 說明 |
 |------|------|
-| `/data/橋樑計劃/03-App-原始碼/bridge_app/macos/Runner/MainFlutterWindow.swift` | 主要修改檔案 |
+| `/Volumes/DATA/橋樑計劃/03-App-原始碼/bridge_app/macos/Runner/MainFlutterWindow.swift` | 主要修改檔案 |
 | `.../LocalRuntime/runtime-state.json` | 當前狀態（下載中/失敗/已安裝） |
 | `.../LocalRuntime/models/qwen3.5-4b-q4/` | 模型目標目錄（目前為空） |
 | `.../bridgeApp/Data/tmp/` | URLSession 暫存區（已清理） |
@@ -79,7 +79,7 @@
 ### 立即測試
 ```bash
 # 1. 開啟 App
-open /data/橋樑計劃/03-App-原始碼/bridge_app/build/macos/Build/Products/Debug/bridge_app.app
+open /Volumes/DATA/橋樑計劃/03-App-原始碼/bridge_app/build/macos/Build/Products/Debug/bridge_app.app
 
 # 2. 導航到模型頁面
 curl -s -X POST http://localhost:8420/navigate -H "Content-Type: application/json" -d '{"target": "system", "sub": "model"}'

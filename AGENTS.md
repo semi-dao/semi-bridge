@@ -7,17 +7,17 @@
 
 ### 🏠 正典執行檔路徑（防雙開鐵則，2026-10-02）
 **唯一可執行的 App**：`~/Developer/bridge_app/build/macos/Build/Products/Debug/bridge_app.app`
-- 系統層 watchdog（launchd `<APP_SUPPORT_DIR>.watchdog`）只認這條路徑
+- 系統層 watchdog（launchd `farm.semiwasabi.bridgeApp.watchdog`）只認這條路徑
 - **任何 session/agent 禁止 `open` 其他路徑的 bridge_app**（Profile/Release/舊副本）——
   兩個不同路徑的 .app 可並存 = 雙開 = 授權框噴發 + I/O 塞爆 + DB 競態（Blue 10-01 案）
 - 舊 Profile build 已封存為 `Products/_ARCHIVED_Profile_20261002_DO_NOT_OPEN/`（禁止開啟）
 
 舊副本已封存：
-- `/data/橋樑計劃/03-App-原始碼/bridge_app` — 外接碟舊副本（文件用，**不得修改**）
-- `<HOME>/Documents/bridge-app/` → `_ARCHIVED_bridge_app_DO_NOT_USE_20260627`
+- `/Volumes/DATA/橋樑計劃/03-App-原始碼/bridge_app` — 外接碟舊副本（文件用，**不得修改**）
+- `/Users/semiwasabi/Documents/bridge-app/` → `_ARCHIVED_bridge_app_DO_NOT_USE_20260627`
 
 所有 grep / read_file / patch / flutter build 一律在**系統碟本尊** `~/Developer/bridge_app` 進行。
-派工給 subagent 時，prompt 內務必明寫絕對路徑 `<BRIDGE_APP_ROOT>`，並要求第一步用
+派工給 subagent 時，prompt 內務必明寫絕對路徑 `/Users/semiwasabi/Developer/bridge_app`，並要求第一步用
 `pwd && git log --oneline -1` 確認在本尊（HEAD 應在最新 commit 鏈上；
 行數比對已不可靠——chat_screen.dart 已從 8765 行瘦身至 2052 行，2026-10-10 修正）。
 

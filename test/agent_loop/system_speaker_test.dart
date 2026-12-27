@@ -90,7 +90,7 @@ void main() {
     });
 
     test('_watchdogBite 四則紅字全走 _appendSystemNotice，不走無身分的 _appendSystemError', () {
-      final f = controller.indexOf('Future<void> _watchdogBite(Duration elapsed)');
+      final f = controller.indexOf('Future<void> _watchdogBite(Duration elapsed,');
       final g = controller.indexOf('void _appendSystemNotice(String msg)');
       expect(f, greaterThan(0));
       expect(g, greaterThan(f), reason: '_appendSystemNotice 定義在 _watchdogBite 之後');
@@ -103,7 +103,7 @@ void main() {
     });
 
     test('缺陷(2) 根因修復：重發前先等舊輪收尾（delayed 在 sendDirectMessage 之前）', () {
-      final f = controller.indexOf('Future<void> _watchdogBite(Duration elapsed)');
+      final f = controller.indexOf('Future<void> _watchdogBite(Duration elapsed,');
       final g = controller.indexOf('void _appendSystemNotice(String msg)');
       final bite = controller.substring(f, g);
       final d = bite.indexOf('await Future<void>.delayed(const Duration(seconds: 1))');
@@ -116,7 +116,7 @@ void main() {
     });
 
     test('缺陷(3) 文案如實：咬合紅字不宣稱「自動重發」；沒入列才紅字', () {
-      final f = controller.indexOf('Future<void> _watchdogBite(Duration elapsed)');
+      final f = controller.indexOf('Future<void> _watchdogBite(Duration elapsed,');
       final g = controller.indexOf('void _appendSystemNotice(String msg)');
       final bite = controller.substring(f, g);
       final firstNotice = bite.indexOf("_appendSystemNotice('這輪卡住了：");

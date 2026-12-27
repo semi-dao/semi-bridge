@@ -291,7 +291,7 @@ Visibility(
 
 ## 八、聯絡點
 
-- **檔案路徑**：`<BRIDGE_APP_ROOT>`（**系統碟本尊，唯一**）
+- **檔案路徑**：`/Users/semiwasabi/Developer/bridge_app`（**系統碟本尊，唯一**）
 - **AGENTS.md 必讀**：所有 grep / read_file / patch / build 都在本尊執行
 - **驗收鐵則**：`flutter analyze` 零錯誤 + `flutter build` 成功 + UI 手動驗收
 - **設計文件**：`docs/BRIDGE_TIER_SYSTEM.md` / `docs/BRIDGE_COLOR_BLOCK_DESIGN_GUIDE.md` / `docs/BRIDGE_TYPOGRAPHY_DESIGN_PRINCIPLES.md` / `DESIGN.md`

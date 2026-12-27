@@ -1037,10 +1037,21 @@ Future<Response> _handleInjectEnrich(Request request) async {
             headers: _jsonHeaders);
       }
       // [教練 Agent 2026-08-08] 優先觸發完整 Agent Loop，fallback 到 UI 注入
+      // [P3 回項誠實化 2026-12-27] success 只代表「Future 已排入」——
+      // bridge_desktop_screen 的 onSendUserMessage 不 await sendDirectMessage
+      // （fire-and-forget），訊息可能死在迴圈前段（P0 根因報告 §2：0 次 LLM
+      // 呼叫仍回 success）。success/message 原樣保留（舊契約不動），新增
+      // stage/note 欄位如實標註；runner 送達閉環請改查 loop_vitals／帳本。
       if (onSendUserMessage != null) {
         final triggered = onSendUserMessage!(message);
         if (triggered) {
-          return Response.ok(jsonEncode({'success': true, 'message': 'Message sent (full Agent Loop)'}),
+          return Response.ok(
+              jsonEncode({
+                'success': true,
+                'message': 'Message sent (full Agent Loop)',
+                'stage': 'queued',
+                'note': '已排入佇列，實際啟動請查 loop_vitals/帳本',
+              }),
               headers: _jsonHeaders);
         }
       }
@@ -1876,18 +1887,18 @@ Future<Response> _handleInjectEnrich(Request request) async {
             try {
               final eoOk = eoResp.statusCode < 400;
               final eoArgs = (params['arguments'] as Map?) ?? {};
-              File('${Platform.environment['HOME']}/.handeye/action-log.jsonl')
-                  .writeAsString(
+              _eoActionLogEnqueue(
                 jsonEncode({
                   'ts': DateTime.now().toIso8601String().substring(0, 19),
                   'tool': name,
                   'app': 'bridge_app_8420',
-                  'text_arg': (eoArgs['target'] ?? eoArgs['selector'] ?? '') as String,
+                  'text_arg': (eoArgs['target'] ?? eoArgs['selector'] ?? '')
+                      as String,
                   'ok': eoOk,
                   'secs': eoWatch.elapsedMilliseconds / 1000.0,
                   if (!eoOk) 'fail_hint': 'status=${eoResp.statusCode}',
-                }) + '\n',
-                mode: FileMode.append,
+                }) +
+                    '\n',
               );
             } catch (_) {/* 帳冊絕不擋路 */}
           }));
@@ -2646,6 +2657,31 @@ Future<Response> _handleInjectEnrich(Request request) async {
     },
   ];
 
+  /// [開光記帳員 · 小葵 2026-12-27] 行動帳冊串行佇列——根治「壞行」。
+  /// 病歷：原寫法每筆 `writeAsString(append)` 各自非同步開檔寫入，高壓日（單秒 10+ 筆
+  /// 同秒齊發）多筆寫入交錯，互截尾巴產生 `secs":0.0}` 類碎片行（累計 91 筆、全檔 2.3%）。
+  /// 修法：所有 append 收進單一 Future 鏈排隊，一次只允許一筆在寫，物理上杜絕交錯。
+  /// fire-and-forget 不變：排隊失敗也絕不擋主流程。
+  static Future<void> _eoActionLogChain = Future<void>.value();
+
+  /// 測試曝光點：路徑可注入、chain 可等待。
+  @visibleForTesting
+  static Future<void> get eoActionLogChainForTest => _eoActionLogChain;
+
+  static void _eoActionLogEnqueue(String line) =>
+      eoActionLogEnqueueForTest(line, '${Platform.environment['HOME']}/.handeye/action-log.jsonl');
+
+  @visibleForTesting
+  static void eoActionLogEnqueueForTest(String line, String path) {
+    _eoActionLogChain = _eoActionLogChain.then((_) async {
+      try {
+        await File(path).writeAsString(line, mode: FileMode.append, flush: true);
+      } catch (_) {
+        /* 帳冊絕不擋路 */
+      }
+    });
+  }
+
   /// tools/call dispatch — 對應到舊的 callback
   ///
   /// 注意：所有 callback 接到 null 都回 -32603，與舊 REST 端點的 503 行為對齊
@@ -2724,7 +2760,15 @@ Future<Response> _handleInjectEnrich(Request request) async {
           if (onSendUserMessage != null) {
             final triggered = onSendUserMessage!(message);
             if (triggered) {
-              return _jsonRpcResult(id, {'resultType': 'complete', 'success': true, 'message': 'Message sent (full Agent Loop)'});
+              // [P3 回項誠實化 2026-12-27] 與 POST /send_chat 同步：success
+              // 只代表 Future 已排入，實際啟動查 loop_vitals／帳本。
+              return _jsonRpcResult(id, {
+                'resultType': 'complete',
+                'success': true,
+                'message': 'Message sent (full Agent Loop)',
+                'stage': 'queued',
+                'note': '已排入佇列，實際啟動請查 loop_vitals/帳本',
+              });
             }
           }
           // fallback：至少注入 UI
@@ -3786,7 +3830,7 @@ requestAnimationFrame(loop);
 
 /// GET /avatar_engine.js — [小葵 2026-09-24 出道令] 懸浮小葵 WebGL 引擎
   Future<Response> _handleGetAvatarEngine(Request req) async {
-    final f = File('${Platform.environment['HOME']}/Developer/bridge_app/morning-tea/avatar_engine.js');
+    final f = File('<BRIDGE_APP_ROOT>/morning-tea/avatar_engine.js');
     if (!await f.exists()) {
       return Response(404, body: 'avatar_engine.js not found');
     }
@@ -3820,7 +3864,7 @@ requestAnimationFrame(loop);
         '[hit] t=${DateTime.now().toIso8601String()} ua=${req.headers['user-agent'] ?? '?'}\n',
         mode: FileMode.append);
     try {
-      final f = File('${Platform.environment['HOME']}/Developer/bridge_app/assets/galaxy/vendor/three.module.js');
+      final f = File('<BRIDGE_APP_ROOT>/assets/galaxy/vendor/three.module.js');
       if (!f.existsSync()) return Response(404);
       return Response.ok(f.readAsStringSync(), headers: {
         'Content-Type': 'application/javascript',
@@ -3834,7 +3878,7 @@ requestAnimationFrame(loop);
   /// GET /three.core.js — [v63] three r167+ 的第二個檔案（module 內部 import）
   Future<Response> _handleGetThreeCore(Request req) async {
     try {
-      final f = File('${Platform.environment['HOME']}/Developer/bridge_app/assets/galaxy/vendor/three.core.js');
+      final f = File('<BRIDGE_APP_ROOT>/assets/galaxy/vendor/three.core.js');
       if (!f.existsSync()) return Response(404);
       return Response.ok(f.readAsStringSync(), headers: {
         'Content-Type': 'application/javascript',
@@ -4044,7 +4088,7 @@ requestAnimationFrame(loop);
 
   Future<Response> _handleGetGalaxyVersion(Request req) async {
     try {
-      final f = File('${Platform.environment['HOME']}/Developer/bridge_app/assets/galaxy/galaxy.html');
+      final f = File('<BRIDGE_APP_ROOT>/assets/galaxy/galaxy.html');
       if (!f.existsSync()) return Response.ok('{"fp":""}', headers: _jsonHeaders);
       final m = RegExp(r"FINGERPRINT='([^']+)'").firstMatch(f.readAsStringSync());
       return Response.ok('{"fp":"${m?.group(1) ?? ''}"}', headers: _jsonHeaders);

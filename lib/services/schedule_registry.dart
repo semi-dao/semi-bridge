@@ -5,6 +5,7 @@
 // 溫度分類（life/work）由名單比對：生活卡的關鍵字手工維護（機器猜不如人定）。
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../models/schedule_card.dart';
+import 'dart:io';
 import 'app_schedule_store.dart';
 
 /// [SPEC §9.5] setJobEnabled 失敗（檔案不存在/id 找不到/JSON 壞）——

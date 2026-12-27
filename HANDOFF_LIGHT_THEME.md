@@ -70,7 +70,7 @@
 
 ## Build & 驗證指令
 ```bash
-cd /data/橋樑計劃/03-App-原始碼/bridge_app
+cd /Volumes/DATA/橋樑計劃/03-App-原始碼/bridge_app
 dart analyze lib/ 2>&1 | grep 'error'
 flutter build macos --debug 2>&1 | tail -2
 open build/macos/Build/Products/Debug/bridge_app.app

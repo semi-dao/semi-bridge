@@ -2,7 +2,7 @@
 
 **執行時間**: 2026-08-15
 **檢查範圍**: 節點執行流程、連線驗證、port 型別檢查、參數編輯、大型工作流效能
-**專案路徑**: `<BRIDGE_APP_ROOT>`
+**專案路徑**: `/Users/semiwasabi/Developer/bridge_app`
 
 ---
 

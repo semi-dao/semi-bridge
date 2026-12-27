@@ -194,8 +194,9 @@ void main() {
   group('E6 原始碼契約鎖：chat_controller 看門狗區塊', () {
     final src = File('lib/controllers/chat_controller.dart').readAsStringSync();
     // 看門狗區塊視窗（_checkTurnStartWatchdog 起至 _watchdogBite 止）
-    final ws = src.indexOf('Future<void> _checkTurnStartWatchdog() async');
-    final we = src.indexOf('Future<void> _watchdogBite(Duration elapsed) async');
+    // [hotfix P1 2026-12-27] 簽名改帶 turnKey 參數
+    final ws = src.indexOf('Future<void> _checkTurnStartWatchdog(String turnKey) async');
+    final we = src.indexOf('Future<void> _watchdogBite(Duration elapsed, {required String turnKey}) async');
     late final String watchdogBlock;
     late final String body;
 
@@ -249,10 +250,10 @@ void main() {
     });
 
     test('咬合出口不新發——仍走既有 _watchdogBite（工單鐵則）', () {
-      expect(body.contains('await _watchdogBite(elapsedSilent);'), isTrue,
-          reason: '零產出分支咬合走既有出口');
-      expect(body.contains('await _watchdogBite(elapsed);'), isTrue,
-          reason: '長輪分支咬合走既有出口');
+      expect(body.contains('await _watchdogBite(elapsedSilent, turnKey: turnKey);'), isTrue,
+          reason: '零產出分支咬合走既有出口 [hotfix P1 帶 turnKey]');
+      expect(body.contains('await _watchdogBite(elapsed, turnKey: turnKey);'), isTrue,
+          reason: '長輪分支咬合走既有出口 [hotfix P1 帶 turnKey]');
       expect(body.contains('stopAgent('), isFalse,
           reason: '看門狗不得直呼 stopAgent（既有出口是 _watchdogBite）');
     });

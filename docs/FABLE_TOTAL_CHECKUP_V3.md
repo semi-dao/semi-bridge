@@ -16,7 +16,7 @@ V2 的七條斷鏈，兩天內接通五條半：鑰匙有了（turn_id 貫穿五
 | commits | 2,091 | `git rev-list --count HEAD` |
 | lib/ Dart 檔 | 706 | `find lib -name "*.dart"` |
 | 測試檔 | 214 | `find test -name "*_test.dart"` |
-| 10 月 commits | 257（全部 author=semiwasabi） | `git log --since=2026-10-01` |
+| 10 月 commits | 257（全部 author=<HOME_OWNER>） | `git log --since=2026-10-01` |
 | 10 月新增測試檔 | 54 | `git log --diff-filter=A -- test` |
 | 最大檔 | chat_controller 8,727 / bridge_desktop 7,954 / companion_create 6,837 / vault_screen 4,489 | `wc -l` |
 | 8420 路由 | 74 | `grep -cE "router\.(get\|post\|...)\("` |
@@ -344,7 +344,7 @@ M6（`WEAVE_MAP_V2.md:39-41`）：Mac App 打包、斷網可用（EG2＋Laya＋E
 - 路徑搬家未更新文件：`memory_retrieval_pipeline.dart` → `brain_container/pipeline/`；`hybrid_search_service.dart` 在 `vector_db/`（V2 報告未標路徑，本次派工 prompt 寫錯）。
 - 行數劇變（10-01 基準 `0acbc078` vs 今日，子代理計算、今日值親驗）：`vault_screen.dart` 3,551 → 4,489（+26%，V0.5 主戰場）；`bridge_desktop_screen.dart` 淨 +229 但翻動 1,081 行；`bridge_mcp_server.dart` 3,052 → 3,368。
 - 10 月新增 lib 58 檔，前三目錄 `services/slots/` 9、`services/` 根 7、`services/skills/` 5——插槽與技能是 10 月長出的新器官，本報告八器官框架未涵蓋。
-- 指紋：10 月 257 筆 commit 全部 author `semiwasabi`；subject 含「Fable」16、「小葵」2，agent 身分主要在 body。開源後外部看到的是單一作者。
+- 指紋：10 月 257 筆 commit 全部 author `<HOME_OWNER>`；subject 含「Fable」16、「小葵」2，agent 身分主要在 body。開源後外部看到的是單一作者。
 
 ---
 

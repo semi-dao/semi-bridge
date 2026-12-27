@@ -64,6 +64,6 @@
 
 ## 附註：bundle id「<BUNDLE_ID>」
 
-Android bundle path `<BUNDLE_ID>.bridge_app` 是開發歷史命名（農場起源）。公開無個資風險（semiwasabi 是公開 GitHub 帳號名）。但若你想開源版換個乾淨的 namespace（如 `org.semidao.covision`），9/25 前改 bundle id 有 signing 風險，建議開源後再議。
+Android bundle path `<BUNDLE_ID>.bridge_app` 是開發歷史命名（農場起源）。公開無個資風險（<HOME_OWNER> 是公開 GitHub 帳號名）。但若你想開源版換個乾淨的 namespace（如 `org.semidao.covision`），9/25 前改 bundle id 有 signing 風險，建議開源後再議。
 
 > 本表為 9/21 掃描快照。開源前重跑掃描指令 = 最新體檢。

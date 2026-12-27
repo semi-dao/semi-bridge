@@ -82,7 +82,7 @@
 
 ## 📂 Blue 資料區存的截圖
 
-路徑：`/data/農場資料庫/Blue資料區/`
+路徑：`/Volumes/DATA/農場資料庫/Blue資料區/`
 
 | 檔名 | 內容 |
 |---|---|
@@ -181,7 +181,7 @@ Step 5 🔜 範例主題包驗證一鍵對齊
 - **專案路徑**：`~/Developer/bridge_app`
 - **AGENTS.md**：所有 grep / read_file / patch / flutter build 都在本尊
 - **驗收鐵則**：`flutter analyze` 零錯誤 + `flutter build` 成功 + UI 手動驗收
-- **Blue 資料區**：`/data/農場資料庫/Blue資料區/`（在 DATA 外接硬碟）
+- **Blue 資料區**：`/Volumes/DATA/農場資料庫/Blue資料區/`（在 DATA 外接硬碟）
 - **不要存到** `~/Documents/bridge_media/`（那是 general bridge 圖片區，不是 Blue 專屬）
 
 — 小葵 2026-08-05 14:00

@@ -35,7 +35,7 @@ Phase G（TTS + SubWorkflow + 四範本）全部完成並 build 通過。人格�
 
 ## 待實作 B1-B7
 
-> **設計文件**：`/data/橋樑計劃/02-架構設計/夥伴人格機制設計.md`
+> **設計文件**：`/Volumes/DATA/橋樑計劃/02-架構設計/夥伴人格機制設計.md`
 > **照順序做，做完一個 build 驗證一次**
 
 ### B1: FolderScannerService
@@ -120,10 +120,10 @@ Blue + 小橋在 App 裡跑完整流程，小葵全程旁觀：
 ## 工作目錄
 
 ```
-/data/橋樑計劃/03-App-原始碼/bridge_app
+/Volumes/DATA/橋樑計劃/03-App-原始碼/bridge_app
 ```
 
 設計文件：
 ```
-/data/橋樑計劃/02-架構設計/夥伴人格機制設計.md
+/Volumes/DATA/橋樑計劃/02-架構設計/夥伴人格機制設計.md
 ```

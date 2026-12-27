@@ -13,8 +13,8 @@
 //
 // 編譯: dart compile exe bin/bridge_daemon.dart -o bridge_daemon
 // 安裝: cp bridge_daemon ~/Library/bridge_daemon
-//        安裝 plist: ~/Library/LaunchAgents/<BUNDLE_ID>.bridgeDaemon.plist
-//        launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<BUNDLE_ID>.bridgeDaemon.plist
+//        安裝 plist: ~/Library/LaunchAgents/farm.semiwasabi.bridgeDaemon.plist
+//        launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/farm.semiwasabi.bridgeDaemon.plist
 //
 // 設計參考: Hermes gateway（launchd 託管 + cron scheduler + jobs.json）
 
@@ -176,7 +176,7 @@ class DaemonConfig {
 
   factory DaemonConfig.defaultConfig() {
     final home = Platform.environment['HOME'] ?? '/tmp';
-    final appSupport = '$home/Library/Application Support/<APP_SUPPORT_DIR>';
+    final appSupport = '$home/Library/Application Support/farm.semiwasabi.bridgeApp';
     return DaemonConfig(
       jobsPath: '$appSupport/schedule_jobs.json',
       logPath: '$home/Library/Logs/bridge_daemon.log',
@@ -312,7 +312,7 @@ class BridgeDaemon {
           continue;
         }
         // [小葵 2026-10-30 角力案] 跳過 launchd 管理的 llama-server——
-        // eg2（<APP_SUPPORT_DIR>.eg2, KeepAlive=true）被孤兒獵人殺
+        // eg2（farm.semiwasabi.bridgeApp.eg2, KeepAlive=true）被孤兒獵人殺
         // 後 launchd 立刻重生、重載 300MB 模型，兩邊從 10/21 起全天無限角力
         // （每天 ~145 次生殺）。判準：launchctl list 第一欄=PID，該 pid 出現
         // 即為 launchd 託管（KeepAlive 會管它）；App spawn 的孤兒（即使被
@@ -431,7 +431,7 @@ class BridgeDaemon {
 
     // 寫入 trigger log（給 App 讀取）
     final home = Platform.environment['HOME'] ?? '/tmp';
-    final appSupport = '$home/Library/Application Support/<APP_SUPPORT_DIR>';
+    final appSupport = '$home/Library/Application Support/farm.semiwasabi.bridgeApp';
     final triggerLog = File('$appSupport/schedule_triggers.jsonl');
     try {
       final entry = jsonEncode({
@@ -514,7 +514,7 @@ Future<void> main(List<String> args) async {
       print('用法: bridge_daemon [--jobs <path>] [--interval <seconds>]');
       print('');
       print('選項:');
-      print('  --jobs <path>      排程定義檔路徑（預設: ~/Library/Application Support/<APP_SUPPORT_DIR>/schedule_jobs.json）');
+      print('  --jobs <path>      排程定義檔路徑（預設: ~/Library/Application Support/farm.semiwasabi.bridgeApp/schedule_jobs.json）');
       print('  --interval <sec>   掃描間隔秒數（預設: 60）');
       print('  --help             顯示說明');
       exit(0);

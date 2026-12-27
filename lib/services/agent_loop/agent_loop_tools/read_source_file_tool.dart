@@ -8,7 +8,7 @@ import 'dart:io';
 import '../agent_tool.dart';
 
 /// 專案根目錄——Agent 只能讀這個目錄底下的檔案
-const _projectRoot = _repoRoot;
+const _projectRoot = '<BRIDGE_APP_ROOT>';
 
 class ReadSourceFileTool extends AgentTool {
   @override

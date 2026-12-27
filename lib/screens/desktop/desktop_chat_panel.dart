@@ -1560,21 +1560,30 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
         ? msg.content
         : msg.content
               .replaceAll(
-                RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
+                RegExp(r'<think>[\s\S]*?<\/think>', caseSensitive: false),
                 '',
               )
+              // [體檢刀G① 2026-12-27] 收工標記渲染層保險絲——出口層
+              // （agent_loop）已剝新訊息，此層兜歷史落盤（110筆舊訊息
+              // 帶字面）與其他路徑倖存者。與出口層同款正则，雙層保險。
+              .replaceAll(RegExp(r'\[\[TASK_DONE\]\]'), '')
               // P5: 隱藏搜尋證據等系統內部文字（桌面版不顯示）
               // 證據文字可能含多行 system prompt，用 [\s\S]*$ 匹配到字串結尾
               .replaceAll(RegExp(r'\n*搜尋證據：[\s\S]*$'), '')
               .replaceAll(RegExp(r'\n*圖片辨識證據：[\s\S]*$'), '')
               .replaceAll(RegExp(r'\n*文件產出證據：[\s\S]*$'), '')
               .replaceAll(RegExp(r'\n*桌面整理證據：[\s\S]*$'), '')
+              // [刀S1/S2 2026-12-27] 顯示端保險絲：剝內部方括號標記（寫入端
+              // _appendSystemNote 不動＝凍結法），空回覆改誠實佔位。
               .trim();
 
-    // 空內容（被 think 標籤佔滿的）不顯示
-    if (!isUser && cleanContent.isEmpty) {
-      return const SizedBox.shrink();
-    }
+    // [刀S1/S2 2026-12-27] 氣泡最終顯示字串一律過 replyDisplayText
+    final displayContent =
+        isUser ? cleanContent : replyDisplayText(cleanContent);
+
+    // [刀S2] 空白回覆不整顆消失（病例 Q16）——改誠實佔位一句。
+    // replyDisplayText 已把空字串映射為佔位文案，這裡不再提前 shrink。
+    // （歷史行為：被 think 標籤佔滿的訊息整顆消失＝使用者看到「已回覆卻沒字」。）
 
     // ── 圖片附件：優先讀 Message.imagePath；舊訊息才從文字內的路徑遷移 ──
     if (!isUser) {
@@ -1588,8 +1597,8 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
         final imageProvider = imageExecution?['provider']?.toString();
         final imageModel = imageExecution?['model']?.toString();
         final textWithoutPath = legacyImageMatch == null
-            ? cleanContent
-            : cleanContent
+            ? displayContent
+            : displayContent
                   .replaceAll(legacyImageMatch.group(1)!, '')
                   .replaceAll(RegExp(r'📷\s*'), '')
                   .trim();
@@ -1876,7 +1885,7 @@ class _DesktopChatPanelState extends State<DesktopChatPanel> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     SelectableText(
-                      cleanContent,
+                      displayContent,
                       style: TierStyle.of(context, Tier.cardBody)
                           .toTextStyle()
                           .copyWith(

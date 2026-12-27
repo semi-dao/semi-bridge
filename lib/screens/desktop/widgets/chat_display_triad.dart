@@ -58,6 +58,15 @@ const bool kKnife3ThinkingFoldEnabled = true;
 /// 刀⑥ queued dock 開關。
 const bool kKnife6QueuedDockEnabled = true;
 
+final _replyPrefix = RegExp(
+  r'^(?:\[(?:自動重發|系統通知|系統|notice)\](?![([])\s*)+',
+);
+
+String replyDisplayText(String text) {
+  final visible = text.trim().replaceFirst(_replyPrefix, '');
+  return visible.isEmpty ? '（這輪沒有產生文字回覆）' : visible;
+}
+
 // ═══ 刀② retry 倒數列 ═══════════════════════════════════════
 
 /// 自動重試視窗秒數——比照 chat_controller 重試路徑的
