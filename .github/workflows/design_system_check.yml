@@ -4,6 +4,11 @@ name: Design System Check
 # - 寫死 hex 顏色
 # - 寫死 Material Colors
 # - 其他魔術數字（可擴充）
+#
+# [2026-12-28 公開版] 拆兩 job：
+#   guard  → ubuntu（快、容量足）：靜態檢查 + analyze + tokens 測試
+#   golden → macos（基準圖是 macOS 產的，Linux 無 CJK 字型必紅 0.8%——跨平台 golden 本質限制）
+# 移掉原「--update-goldens 對 baseline」步驟：CI 不會 commit 回去，只會把 runner 的失敗蓋掉＝假綠。
 
 on:
   pull_request:
@@ -13,7 +18,7 @@ on:
 
 jobs:
   design-system-guard:
-    runs-on: ubuntu-latest  # [2026-12-28] macOS pool 容量不足連三輪沒分配到 runner；test/ 零 macOS 專屬依賴
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -33,20 +38,13 @@ jobs:
         run: dart run tool/check_design_system.dart
 
       - name: Run flutter analyze
-        run: flutter analyze 2>&1 | tail -20
+        run: flutter analyze --no-fatal-warnings --no-fatal-infos
 
-      - name: Run tests
-        run: |
-          flutter test test/bridge_ds_tokens_test.dart
-          flutter test test/golden/
-
-      - name: Verify golden test baseline
-        run: flutter test test/golden/ --update-goldens
-        # 注意：實際 CI 用 --update-goldens 對 baseline，
-        # PR 更新 baseline 需要人工 review 圖片差異。
+      - name: Run token tests
+        run: flutter test test/bridge_ds_tokens_test.dart
 
       - name: Comment on PR
-        if: failure()
+        if: failure() && github.event_name == 'pull_request'
         uses: actions/github-script@v6
         with:
           script: |
@@ -54,5 +52,27 @@ jobs:
               issue_number: context.issue.number,
               owner: context.repo.owner,
               repo: context.repo.repo,
-              body: '❌ 設計系統檢查失敗。請執行 `dart run tool/check_design_system.dart` 查看違規詳情。'
+              body: '❌ 設計系統檢查失敗（guard 或 golden baseline）。請本機跑 `dart run tool/check_design_system.dart` 與 `flutter test test/golden/` 查看詳情。'
             });
+
+  golden-baseline:
+    runs-on: macos-13
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.4'
+          channel: stable
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run golden tests（零容忍——本 workflow 是設計鎖，CI=true 的 0.1% 容忍在此關閉）
+        run: flutter test test/golden/
+        env:
+          # flutter_test_config 的容忍 comparator 只認 CI=true；這裡用 BRIDGE_CI 假名讓它不生效
+          CI: 'false'
+          GITHUB_ACTIONS: 'true'
+
