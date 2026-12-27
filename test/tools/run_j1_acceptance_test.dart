@@ -14,7 +14,7 @@ void main() {
   test('J1驗收', () async {
     // 真容器路徑硬指（test 環境無 path_provider plugin——照
     // migration_dryrun 的假 provider 精神，但這裡要指真容器做真驗收）
-    const realAppSupport =
+    final realAppSupport =
         '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>';
     PathProviderPlatform.instance =
         _FakePathProvider(realAppSupport);

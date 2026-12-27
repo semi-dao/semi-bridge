@@ -736,7 +736,7 @@ class NativeAgentLoop {
           // 2. 找到 App binary 並重啟
           //    flutter run 模式下 binary 在專案目錄；容器模式下在 Resources/
           //    先試專案路徑，再試容器路徑
-          const projectPath = ''<HOME>/Developer/bridge_app'';
+          const projectPath = '<HOME>/Developer/bridge_app';
           final appPath = '$projectPath/build/macos/Build/Products/Debug/bridge_app.app';
           debugPrint('[TaskChain] 準備重啟: $appPath');
 

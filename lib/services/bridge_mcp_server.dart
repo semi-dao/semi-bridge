@@ -3893,7 +3893,7 @@ requestAnimationFrame(loop);
   /// 頁面 runtime 也帶同一指紋；webview 若載到舊 DOM，兩者不符 → 頁面自動 reload
   // [v232] 星系參數——記憶體+磁碟持久化
   static Map<String, dynamic>? _galaxyParams;
-  static const _galaxyParamsPath = ''<HOME>/Library/Application Support/<APP_SUPPORT_DIR>/galaxy_params.json'';
+  static const _galaxyParamsPath = '<HOME>/Library/Application Support/<APP_SUPPORT_DIR>/galaxy_params.json';
   Map<String, dynamic> _loadGalaxyParams() {
     if (_galaxyParams != null) return _galaxyParams!;
     try {

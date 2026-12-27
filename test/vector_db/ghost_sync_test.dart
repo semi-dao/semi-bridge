@@ -3,6 +3,7 @@
 // 1) 相對路徑必須串接（99.6% 誤報教訓）
 // 2) /data 整碟離線 ≠ 幽靈（unknownRoot 不動標記——毒鐵則）
 // 3) 檔在 → alive；檔不在但 root 在 → ghost
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bridge_app/services/vector_db/ghost_sync_service.dart';
 

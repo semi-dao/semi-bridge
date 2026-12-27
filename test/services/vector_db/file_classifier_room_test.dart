@@ -3,6 +3,7 @@
 // 12-12 三刀：doors/pendulums 從全庫掛零重生，關鍵在優先級
 // 路徑語意(0.9) > 內容關鍵字(0.6) > 副檔名(0.4) > 無孤兒兜底(0.3)。
 // 並鎖死 inspection⊃spec 假命中回歸（英字必須字形邊界比對）。
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bridge_app/services/vector_db/file_classifier.dart';
 

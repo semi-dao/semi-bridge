@@ -32,7 +32,7 @@ class AppScheduleStore {
   AppScheduleStore._();
   static final AppScheduleStore instance = AppScheduleStore._();
 
-  static const String _hermesJobsPath = '${Platform.environment['HOME']}/.hermes/cron/jobs.json';
+  static final String _hermesJobsPath = '${Platform.environment['HOME']}/.hermes/cron/jobs.json';
   static const String storeFileName = 'schedule_store.json';
 
   /// 測試注入（照 ScheduleRegistry.jobsPathOverride 模式）——

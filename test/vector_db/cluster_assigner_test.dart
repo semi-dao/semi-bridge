@@ -5,6 +5,7 @@
 // 3) 跨域噪訊（.sol 打農場叢）被 root 閘擋下 → solo（最後手段）
 // 4) 冪等：已歸屬列絕不覆蓋
 // 純函數不碰 BrainDatabase singleton；真庫整合驗證另見回報的 live 對比。
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';

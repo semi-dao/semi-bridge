@@ -3,6 +3,7 @@
 // 跳過 Downloads（EINTR 毒根）後其餘 8 roots 的 fullScan 健康 計時。
 // 不碰 Downloads = 證明「單一毒根是唯一卡點」的量化基礎。
 
+import 'dart:io';
 import 'package:bridge_app/services/vector_db/asset_index_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
