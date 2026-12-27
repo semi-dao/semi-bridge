@@ -30,6 +30,15 @@ flutter run -d macos
 首次啟動會初始化大腦容器（腦庫、羅盤、事件帳本）。要把本地模型接上，
 設定 → 模型 → 本地模型（llama.cpp 相容 endpoint）。
 
+### 開發路徑覆寫
+
+Agent 工具（`run_terminal` 等）預設以 `~/Developer/bridge_app` 為專案根。
+clone 到別的位置或跑 CI 時，設 `BRIDGE_APP_HOME` 指向你的 clone：
+
+```bash
+export BRIDGE_APP_HOME="$(pwd)"   # 加到 shell profile 或 CI env
+```
+
 ## 架構地圖
 
 | 區域 | 位置 | 說明 |

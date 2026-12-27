@@ -27,6 +27,8 @@ on:
 jobs:
   memory-benchmark:
     runs-on: ubuntu-latest
+    env:
+      BRIDGE_APP_HOME: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
 

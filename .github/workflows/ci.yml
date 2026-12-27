@@ -10,6 +10,8 @@ jobs:
   analyze:
     name: Flutter Analyze
     runs-on: ubuntu-latest
+    env:
+      BRIDGE_APP_HOME: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v5
 
@@ -31,6 +33,8 @@ jobs:
   test:
     name: Flutter Test
     runs-on: ubuntu-latest
+    env:
+      BRIDGE_APP_HOME: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v5
 
