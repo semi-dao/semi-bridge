@@ -13,9 +13,12 @@ on:
 
 jobs:
   design-system-guard:
-    runs-on: macos-13  # Flutter macOS 慣用環境
+    runs-on: ubuntu-latest  # [2026-12-28] macOS pool 容量不足連三輪沒分配到 runner；test/ 零 macOS 專屬依賴
     steps:
       - uses: actions/checkout@v4
+
+      - name: Linux deps
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
