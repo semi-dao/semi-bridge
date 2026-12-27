@@ -9,7 +9,7 @@ on:
 jobs:
   analyze:
     name: Flutter Analyze
-    runs-on: macos-latest
+    runs-on: macos-13
     steps:
       - uses: actions/checkout@v5
 
@@ -27,7 +27,7 @@ jobs:
 
   test:
     name: Flutter Test
-    runs-on: macos-latest
+    runs-on: macos-13
     steps:
       - uses: actions/checkout@v5
 

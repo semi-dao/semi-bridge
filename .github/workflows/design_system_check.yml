@@ -13,7 +13,7 @@ on:
 
 jobs:
   design-system-guard:
-    runs-on: macos-latest  # Flutter macOS 慣用環境
+    runs-on: macos-13  # Flutter macOS 慣用環境
     steps:
       - uses: actions/checkout@v4
 
