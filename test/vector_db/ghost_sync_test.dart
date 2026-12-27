@@ -17,16 +17,16 @@ void main() {
 
     test('root 尾斜線不雙斜線', () {
       expect(
-        joinAssetPath('<HOME>/Downloads/', 'a.txt'),
-        '<HOME>/Downloads/a.txt',
+        joinAssetPath('${Platform.environment['HOME']}/Downloads/', 'a.txt'),
+        '${Platform.environment['HOME']}/Downloads/a.txt',
       );
     });
 
     test('file_path 已是絕對路徑時直接用（歷史 66 行相容）', () {
       expect(
-        joinAssetPath('<HOME>/Documents/bridge_media/images',
-            '<HOME>/Documents/bridge_media/images/x.png'),
-        '<HOME>/Documents/bridge_media/images/x.png',
+        joinAssetPath('${Platform.environment['HOME']}/Documents/bridge_media/images',
+            '${Platform.environment['HOME']}/Documents/bridge_media/images/x.png'),
+        '${Platform.environment['HOME']}/Documents/bridge_media/images/x.png',
       );
     });
   });

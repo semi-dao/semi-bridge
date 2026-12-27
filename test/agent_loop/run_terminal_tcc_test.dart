@@ -51,7 +51,7 @@ void main() {
     test('無隱私目錄引用回 null', () {
       expect(detectPrivacyDirReference('dart analyze lib/main.dart'), isNull);
       expect(detectPrivacyDirReference('git status'), isNull);
-      expect(detectPrivacyDirReference('ls <BRIDGE_APP_ROOT>'), isNull);
+      expect(detectPrivacyDirReference('ls <HOME>/Developer/bridge_app'), isNull);
       expect(detectPrivacyDirReference(''), isNull);
     });
     test('四個目錄名各自命中', () {
@@ -195,7 +195,7 @@ void main() {
         called++;
         return (-1, '');
       };
-      final r = await RunTerminalTool().execute({'command': 'ls <BRIDGE_APP_ROOT>/pubspec.yaml'});
+      final r = await RunTerminalTool().execute({'command': 'ls <HOME>/Developer/bridge_app/pubspec.yaml'});
       expect(called, 0, reason: '一般指令零探針開銷');
       expect(r.success, isTrue);
     });

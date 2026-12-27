@@ -11,13 +11,13 @@ void main() {
     final svc = AssetIndexService();
     final roots = [
       '/data/橋樑計劃',
-      '<HOME>/Documents/bridge_media',
-      '<HOME>/Documents/bridge_media/images',
+      '${Platform.environment['HOME']}/Documents/bridge_media',
+      '${Platform.environment['HOME']}/Documents/bridge_media/images',
       '/data/農場資料庫',
-      '<HOME>/Documents/bridge_media/documents/proposals',
-      '<HOME>/Documents/bridge_media/documents/rules',
-      '<HOME>/Documents/bridge_media/documents/specs',
-      '<HOME>/Documents/bridge_media/documents/reports',
+      '${Platform.environment['HOME']}/Documents/bridge_media/documents/proposals',
+      '${Platform.environment['HOME']}/Documents/bridge_media/documents/rules',
+      '${Platform.environment['HOME']}/Documents/bridge_media/documents/specs',
+      '${Platform.environment['HOME']}/Documents/bridge_media/documents/reports',
     ];
     var totalMs = 0;
     for (final root in roots) {

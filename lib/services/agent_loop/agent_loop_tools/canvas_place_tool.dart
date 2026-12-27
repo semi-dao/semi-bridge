@@ -82,7 +82,19 @@ class CanvasPlaceTool extends AgentTool {
       '可以放入已有的 Entity（傳 entityId），或建立新的內容節點（傳 content + entityType），'
       '或建立工作流節點（傳 nodeType 如 llm/imageGen/condition/merge/output + params）——'
       'nodeType 建的節點自帶 ports，可用 canvas_connect 串連線。'
-      '座標可選，不傳則自動佈局。';
+      '座標可選，不傳則自動佈局。'
+      // [刀Sched-1 2026-12-27 Blue 全方位考卷] 排程任務正門——模型不知道
+      // 「排程＝schedule 節點」時會繞 22 次工具呼叫（compass_seek×8、
+      // 讀源碼、slot_request…）最後被取消。工具描述就是模型的世界觀：
+      // 把正門寫進來，並附 cron 寫法與可觸發的節點型別。
+      '【排程任務】使用者要「幾點幾分／每天／每週幾」自動做事＝建 schedule 節點：'
+      'nodeType="schedule", params={"label":"白話任務名","scheduleType":"once|daily|weekly|cron",'
+      '"time":"HH:MM","date":"YYYY-MM-DD"(once 才要),"weekday":1-7(weekly 才要),'
+      '"cronExpr":"分 時 日 月 週"(cron 才要)}。例：明早9點一次＝'
+      '{"label":"測試排程","scheduleType":"once","date":"2026-12-28","time":"09:00"}；'
+      '每天9點＝{"scheduleType":"daily","time":"09:00"}。'
+      '排程節點本身不做事——要配一個會做事的節點（llm 給 prompt）'
+      '並 canvas_connect schedule→該節點。順序：先 place 目標節點、再 place schedule、最後 connect。';
 
   @override
   List<AgentToolParamSpec> get paramSpecs => [

@@ -1109,6 +1109,13 @@ class AgentLoop {
     // [教練 Agent 2026-08-16] 截斷重試計數——連續截斷 3 次就放棄（避免無限循環）
     int consecutiveTruncations = 0;
     int statedIntentNudges = 0; // [小葵 09-15] 說了不做 nudge 計數
+    // [刀N1 2026-12-27 Blue 全方位考卷] 結構性續跑前正文保留——病例：
+    // 「解釋 RAG／列三點／寫函數」純腦力任務，第 1 輪模型已給完整正文
+    // 但沒 [[TASK_DONE]]→被續跑 nudge→第 2 輪只回「剛剛那句就是完整答案」
+    // →extractText 只取最後一輪→正文蒸發，使用者只看到收尾句。
+    // 修：nudge 注入前快取正文；終局若「無工具進展＋無收工標記」且最終回覆
+    // 比快取短，以快取為主（正文不丟）。有工具進展＝真任務推進，不介入。
+    String? preNudgeSubstantiveText;
     // [修智慧選模 2026-11-27] 格式崩潰計數——模型想呼叫工具但格式解不出
     // （無 tool-call 能力的本地模型病例）。本地從嚴：短重試即誠實收場
     // （A案止血 v2 後雲端模型放寬且文案改誠實版）——寧紅字不假成功，
@@ -1900,6 +1907,14 @@ class AgentLoop {
           turn < effectiveMax - 1 &&
           !llmOutput.contains('[[TASK_DONE]]') &&
           statedIntentNudges < 5) {
+        // [刀N1] 正文保留：只在零工具進展（本輪至今沒任何工具成功）時快取
+        final substantive = AgentToolCallParser.extractText(llmOutput).trim();
+        final toolProgress = turns.where((t) => t.toolResult != null).length;
+        if (substantive.length >= 40 && toolProgress == 0) {
+          if (preNudgeSubstantiveText == null || substantive.length > preNudgeSubstantiveText!.length) {
+            preNudgeSubstantiveText = substantive;
+          }
+        }
         statedIntentNudges++;
         debugPrint('[AgentLoop] 結構性續跑 nudge（第 $statedIntentNudges/5 次）');
         // [小葵 2026-09-18 僵局喚醒] nudge >= 3 換強措辭——明確告知後果
@@ -2074,6 +2089,18 @@ class AgentLoop {
       // 誤判成本封頂（一輪輕裝），任務必達（全裝收尾）。
       if (toolCalls.isEmpty) {
         var reply = AgentToolCallParser.extractText(llmOutput);
+        // [刀N1] 正文救援——續跑 nudge 把完整回答打成殘句的病例。
+        // 條件：全程零工具＋有快取正文＋最終回覆明顯較短（<60% 且差 30 字以上）。
+        // 不含收工標記的「重述前文」式回覆（「剛剛那句就是答案」）最典型。
+        final preNudge = preNudgeSubstantiveText;
+        if (preNudge != null &&
+            turns.where((t) => t.toolResult != null).isEmpty &&
+            reply.trim().length + 30 < preNudge.length &&
+            reply.trim().length < preNudge.length * 0.6) {
+          debugPrint('[AgentLoop] 📝 刀N1 正文救援——'
+              'nudge 後回覆縮水（${preNudge.length}→${reply.trim().length} chars），還原正文');
+          reply = preNudge;
+        }
         // [獨白洩漏根治 2026-11-28] 終局出口最後一道閘——涵蓋「獨白+
         // [[TASK_DONE]] 正規收工」變體（上方重生成閘只管無收工標記者）。
         // 命中→剝除獨白段留交付句；剝光→誠實話術，獨白絕不出站。

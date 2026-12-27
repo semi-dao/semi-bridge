@@ -36,7 +36,7 @@
 | `assets/skills/*.md`（11 檔） | 內部 skill 檔，內容多為通用 workflow——抽驗無密鑰，保留（樣本：handoff.md、grill-me.md） |
 | `docs/` 大部分 .md | 保留（宣言、設計規範、Phase 文件）——純設計/架構文件 |
 | `tools/switch-to-glm-coding-plan.sh` | 保留（placeholder key 無慮） |
-| `android/.../MainActivity.kt`（path: <BUNDLE_ID>） | 保留——bundle id 是歷史命名，非個資（見說明） |
+| `android/.../MainActivity.kt`（path: farm.semiwasabi） | 保留——bundle id 是歷史命名，非個資（見說明） |
 
 ## C. 正常保留（✅）
 
@@ -62,8 +62,8 @@
 2. ~~BridgeCJK.ttf~~ → **✅ 已解決（2026-09-23）**：字型已換 Noto Sans TC（OFL），商用字型已退休。
 3. ~~LICENSE 選擇~~ → **✅ 已拍板（2026-09-24）：Apache-2.0** |
 
-## 附註：bundle id「<BUNDLE_ID>」
+## 附註：bundle id「farm.semiwasabi」
 
-Android bundle path `<BUNDLE_ID>.bridge_app` 是開發歷史命名（農場起源）。公開無個資風險（<HOME_OWNER> 是公開 GitHub 帳號名）。但若你想開源版換個乾淨的 namespace（如 `org.semidao.covision`），9/25 前改 bundle id 有 signing 風險，建議開源後再議。
+Android bundle path `farm.semiwasabi.bridge_app` 是開發歷史命名（農場起源）。公開無個資風險（semiwasabi 是公開 GitHub 帳號名）。但若你想開源版換個乾淨的 namespace（如 `org.semidao.covision`），9/25 前改 bundle id 有 signing 風險，建議開源後再議。
 
 > 本表為 9/21 掃描快照。開源前重跑掃描指令 = 最新體檢。

@@ -76,7 +76,18 @@ const Map<String, List<String>> kOrganFileMap = {
   'local.engine': ['lib/services/local_model_runtime_service.dart'],
   'local.kokoro': ['lib/services/tts/kokoro_tts_service.dart'],
   'memory': ['lib/services/memory_store.dart'],
-  'schedule': ['lib/services/agent_loop/agent_checkpoint.dart'],
+  // [刀Sched-2 2026-12-27] 排程器官檔案地圖補全——原只指 agent_checkpoint
+  // （模型 seek 後只看到 checkpoint 就去硬挖 schedule_store.json 繞 20 刀被取消）。
+  // 真相：①畫布排程節點引擎（AppScheduleEngine/ScheduleEngine）②排程面板鏡像
+  // （ScheduleRegistry→schedule_store.json，唯讀＋暫停）。agent 要「排任務」
+  // 正門＝canvas_place nodeType=schedule（見 canvas_place 工具描述）。
+  'schedule': [
+    'lib/services/semicanvas/app_schedule_engine.dart',
+    'lib/services/semicanvas/schedule_engine.dart',
+    'lib/services/schedule_registry.dart',
+    'lib/services/app_schedule_store.dart',
+    'lib/services/agent_loop/agent_checkpoint.dart',
+  ],
   'theme': ['lib/theme/bridge_design_system.dart'],
   'goldenkeys': ['lib/services/api_service.dart'],
   'semidao': ['lib/services/semidao/semidao_service.dart'],
@@ -190,7 +201,7 @@ String? _findRoot() {
     dir = parent;
   }
   // fallback：已知本尊路徑
-  const fallback = '<BRIDGE_APP_ROOT>';
+  const fallback = ''<HOME>/Developer/bridge_app'';
   if (File('$fallback/pubspec.yaml').existsSync()) return fallback;
   return null;
 }

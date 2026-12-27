@@ -3830,7 +3830,7 @@ requestAnimationFrame(loop);
 
 /// GET /avatar_engine.js — [小葵 2026-09-24 出道令] 懸浮小葵 WebGL 引擎
   Future<Response> _handleGetAvatarEngine(Request req) async {
-    final f = File('<BRIDGE_APP_ROOT>/morning-tea/avatar_engine.js');
+    final f = File('${Platform.environment['HOME']}/Developer/bridge_app/morning-tea/avatar_engine.js');
     if (!await f.exists()) {
       return Response(404, body: 'avatar_engine.js not found');
     }
@@ -3864,7 +3864,7 @@ requestAnimationFrame(loop);
         '[hit] t=${DateTime.now().toIso8601String()} ua=${req.headers['user-agent'] ?? '?'}\n',
         mode: FileMode.append);
     try {
-      final f = File('<BRIDGE_APP_ROOT>/assets/galaxy/vendor/three.module.js');
+      final f = File('${Platform.environment['HOME']}/Developer/bridge_app/assets/galaxy/vendor/three.module.js');
       if (!f.existsSync()) return Response(404);
       return Response.ok(f.readAsStringSync(), headers: {
         'Content-Type': 'application/javascript',
@@ -3878,7 +3878,7 @@ requestAnimationFrame(loop);
   /// GET /three.core.js — [v63] three r167+ 的第二個檔案（module 內部 import）
   Future<Response> _handleGetThreeCore(Request req) async {
     try {
-      final f = File('<BRIDGE_APP_ROOT>/assets/galaxy/vendor/three.core.js');
+      final f = File('${Platform.environment['HOME']}/Developer/bridge_app/assets/galaxy/vendor/three.core.js');
       if (!f.existsSync()) return Response(404);
       return Response.ok(f.readAsStringSync(), headers: {
         'Content-Type': 'application/javascript',
@@ -3893,7 +3893,7 @@ requestAnimationFrame(loop);
   /// 頁面 runtime 也帶同一指紋；webview 若載到舊 DOM，兩者不符 → 頁面自動 reload
   // [v232] 星系參數——記憶體+磁碟持久化
   static Map<String, dynamic>? _galaxyParams;
-  static const _galaxyParamsPath = '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/galaxy_params.json';
+  static const _galaxyParamsPath = ''<HOME>/Library/Application Support/<APP_SUPPORT_DIR>/galaxy_params.json'';
   Map<String, dynamic> _loadGalaxyParams() {
     if (_galaxyParams != null) return _galaxyParams!;
     try {
@@ -4088,7 +4088,7 @@ requestAnimationFrame(loop);
 
   Future<Response> _handleGetGalaxyVersion(Request req) async {
     try {
-      final f = File('<BRIDGE_APP_ROOT>/assets/galaxy/galaxy.html');
+      final f = File('${Platform.environment['HOME']}/Developer/bridge_app/assets/galaxy/galaxy.html');
       if (!f.existsSync()) return Response.ok('{"fp":""}', headers: _jsonHeaders);
       final m = RegExp(r"FINGERPRINT='([^']+)'").firstMatch(f.readAsStringSync());
       return Response.ok('{"fp":"${m?.group(1) ?? ''}"}', headers: _jsonHeaders);

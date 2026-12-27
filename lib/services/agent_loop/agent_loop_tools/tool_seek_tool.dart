@@ -178,6 +178,21 @@ class CompassToolSeekTool extends AgentTool {
     r'寫入|寫入檔案|存成|匯出|下載|執行指令|下指令|終端|terminal|shell|'
     r'\bls\b|\bcat\b|\bgrep\b|\bfind\b|\bmkdir\b|\brm\b|\bmv\b|\bcp\b)',
   );
+
+  /// [刀Sched-3 2026-12-27 Blue 全方位考卷] 排程意圖詞——「排／提醒／定時／
+  /// 每天／每週／幾點」命中＝排程任務輪，安全網強制補 canvas_place +
+  /// canvas_connect（排程正門＝schedule 畫布節點，見 canvas_place 描述）。
+  /// 病例：lite 配備 kit 沒帶 canvas_place，模型「手上沒工具」誠實拒答。
+  static final RegExp _scheduleIntentPattern = RegExp(
+    r'(排程|排一個|排個|提醒我|定時|每天|每週|每月|幾點(?!了)|早上\s*\d|晚上\s*\d|'
+    r'\d\s*點(?!頭|了)|cron|定時任務|自動執行)',
+  );
+  static RegExp get scheduleIntentPattern => _scheduleIntentPattern;
+  /// 排程意圖命中等強制配備的畫布工具（排程正門）
+  static const List<String> _scheduleCoreTools = [
+    'canvas_place',
+    'canvas_connect',
+  ];
   /// [需求即最高指令 2026-12-26 Blue 令] 動作詞表對外單一真相源——
   /// agent_loop 分流閘（任務態勢升級）與本檔安全網共用同一把尺。
   static RegExp get actionVerbPattern => _actionVerbPattern;
@@ -262,6 +277,17 @@ class CompassToolSeekTool extends AgentTool {
     }
     // [刀D 2026-12-26] 動作詞安全網——帶內漏了核心動作工具就補（上限 3）。
     // 只在 relativeBand 啟用＋意圖含明確動作動詞時生效；純聊天句不觸發。
+    // [刀Sched-3] 排程意圖安全網——排程/提醒/定時強制補畫布正門工具。
+    if (relativeBand != null && _scheduleIntentPattern.hasMatch(intent)) {
+      final schedInKit = kit.map((t) => t.name).toSet();
+      for (final name in _scheduleCoreTools) {
+        if (schedInKit.contains(name)) continue;
+        final t = pool.where((x) => x.name == name).firstOrNull;
+        if (t == null) continue;
+        kit.add(t);
+        if (registry.isDormant(t.name)) registry.wakeDormant(t.name);
+      }
+    }
     if (relativeBand != null && _actionVerbPattern.hasMatch(intent)) {
       final inKit = kit.map((t) => t.name).toSet();
       var backfilled = 0;

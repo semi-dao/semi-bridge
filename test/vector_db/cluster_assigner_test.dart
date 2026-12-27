@@ -74,11 +74,11 @@ void main() {
       final hit = assignCluster(
         vector: v,
         centroids: {'生成圖像': v},
-        folderRoot: '<HOME>/Documents/bridge_media/images',
+        folderRoot: '${Platform.environment['HOME']}/Documents/bridge_media/images',
         clusterRootCounts: {
           '生成圖像': {
-            '<HOME>/Documents/bridge_media': 343,
-            '<HOME>/Documents/bridge_media/images': 394,
+            '${Platform.environment['HOME']}/Documents/bridge_media': 343,
+            '${Platform.environment['HOME']}/Documents/bridge_media/images': 394,
           },
         },
       );

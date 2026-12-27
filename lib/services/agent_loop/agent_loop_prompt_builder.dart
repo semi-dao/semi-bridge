@@ -73,7 +73,7 @@ class AgentLoopPromptBuilder {
 - 沒有事做時保持安靜，不亂說話
 
 ## 專案路徑
-- 原始碼：<BRIDGE_APP_ROOT>
+- 原始碼：<HOME>/Developer/bridge_app
 - 設計文件：/data/橋樑計劃/02-架構設計/
 - App container：~/Library/Containers/<APP_SUPPORT_DIR>/''';
 

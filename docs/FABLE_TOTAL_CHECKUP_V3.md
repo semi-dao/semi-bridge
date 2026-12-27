@@ -16,7 +16,7 @@ V2 的七條斷鏈，兩天內接通五條半：鑰匙有了（turn_id 貫穿五
 | commits | 2,091 | `git rev-list --count HEAD` |
 | lib/ Dart 檔 | 706 | `find lib -name "*.dart"` |
 | 測試檔 | 214 | `find test -name "*_test.dart"` |
-| 10 月 commits | 257（全部 author=<HOME_OWNER>） | `git log --since=2026-10-01` |
+| 10 月 commits | 257（全部 author=semiwasabi） | `git log --since=2026-10-01` |
 | 10 月新增測試檔 | 54 | `git log --diff-filter=A -- test` |
 | 最大檔 | chat_controller 8,727 / bridge_desktop 7,954 / companion_create 6,837 / vault_screen 4,489 | `wc -l` |
 | 8420 路由 | 74 | `grep -cE "router\.(get\|post\|...)\("` |
@@ -158,7 +158,7 @@ V2 的七條斷鏈，兩天內接通五條半：鑰匙有了（turn_id 貫穿五
 ### 器官五 檢索血液 — 結構變好、韌性變差
 
 - ✅ 單一血型（科目一④）。
-- ❌ EG2 單點：15 個 `embedQuery` 呼叫者全綁 18890。launchd plist 名稱 `<BUNDLE_ID>.*` 機器專屬，外部機器無此服務 = 全 App 只剩全文檢索＋規則 K1。
+- ❌ EG2 單點：15 個 `embedQuery` 呼叫者全綁 18890。launchd plist 名稱 `farm.semiwasabi.*` 機器專屬，外部機器無此服務 = 全 App 只剩全文檢索＋規則 K1。
 - ⚠️ `embedBatch` 仍會回 `mock-fallback` 零向量（`embedding_service.dart:186-191`），靠下游寫者逐一拒收；少一個寫者檢查就回到 V2。
 - 測試：`hybrid_search_service`、`embedding_service` 無直接測試；`test/t6_single_space_test.dart:15-40` 是讀原始碼字串比對（親驗），不是行為測試。
 
@@ -230,8 +230,8 @@ V2 的七條斷鏈，兩天內接通五條半：鑰匙有了（turn_id 貫穿五
 - **本機 repo 無 remote、無 `v0.5.0` tag**（`git remote -v` 空、`git tag` 最新 `v273-stable`；親驗）。GitHub 上的 semi-bridge 不是這個 repo 的 push 目標，兩邊同步是手動搬運；`scripts/` 內無 mirror/export 腳本（子代理）。每次上架都是一次人工 diff。
 - **Index 衛生**（親驗 `git ls-files`）：`python/.venv` 27,377 個檔案、`compass_store.db`、`.wrangler/` 1 檔、`tmp_recon/` 6 檔、`.hermes/` 3 檔、`HANDOFF_*.md`＋`*.profraw` 13 檔。`.gitignore` 無 `*.db`（只有 `spikes/**/*.db`）、無 `brain_state/`、無 `.wrangler/`、無 `python/.venv`。若 GitHub 副本是從這個 index 搬的，這些都公開了。
 - **CI 只有半套**：`.github/workflows/design_system_check.yml:32-41` 跑 `flutter analyze`＋`bridge_ds_tokens_test`＋golden；沒有全量 `flutter test`。最後一筆全量結果只在 commit 訊息（`6d31fbb8`：1604 過／27 略／7 敗「pre-existing」，7 敗未列名）。
-- **貢獻者介面**：LICENSE Apache-2.0 有（子代理）；CONTRIBUTING / CHANGELOG / SECURITY / ISSUE_TEMPLATE 全缺；`Makefile` 有 `setup/run/build/test` 但 README 不提；EG2 18890、本地模型 18789、8420 三個埠無對外說明；`AGENTS.md:4-8` 要求在 `<BRIDGE_APP_ROOT>` 工作並確認 launchd watchdog——外部貢獻者第一條規則就做不到。
-- **機器專屬命名**：`<BUNDLE_ID>.*` 在 lib/macos 29 檔、launchd plist、`scripts/t10_benchmark.py:28`（子代理）。
+- **貢獻者介面**：LICENSE Apache-2.0 有（子代理）；CONTRIBUTING / CHANGELOG / SECURITY / ISSUE_TEMPLATE 全缺；`Makefile` 有 `setup/run/build/test` 但 README 不提；EG2 18890、本地模型 18789、8420 三個埠無對外說明；`AGENTS.md:4-8` 要求在 `<HOME>/Developer/bridge_app` 工作並確認 launchd watchdog——外部貢獻者第一條規則就做不到。
+- **機器專屬命名**：`farm.semiwasabi.*` 在 lib/macos 29 檔、launchd plist、`scripts/t10_benchmark.py:28`（子代理）。
 
 ### ③ 對外文檔與內部架構的一致性風險
 
@@ -344,7 +344,7 @@ M6（`WEAVE_MAP_V2.md:39-41`）：Mac App 打包、斷網可用（EG2＋Laya＋E
 - 路徑搬家未更新文件：`memory_retrieval_pipeline.dart` → `brain_container/pipeline/`；`hybrid_search_service.dart` 在 `vector_db/`（V2 報告未標路徑，本次派工 prompt 寫錯）。
 - 行數劇變（10-01 基準 `0acbc078` vs 今日，子代理計算、今日值親驗）：`vault_screen.dart` 3,551 → 4,489（+26%，V0.5 主戰場）；`bridge_desktop_screen.dart` 淨 +229 但翻動 1,081 行；`bridge_mcp_server.dart` 3,052 → 3,368。
 - 10 月新增 lib 58 檔，前三目錄 `services/slots/` 9、`services/` 根 7、`services/skills/` 5——插槽與技能是 10 月長出的新器官，本報告八器官框架未涵蓋。
-- 指紋：10 月 257 筆 commit 全部 author `<HOME_OWNER>`；subject 含「Fable」16、「小葵」2，agent 身分主要在 body。開源後外部看到的是單一作者。
+- 指紋：10 月 257 筆 commit 全部 author `semiwasabi`；subject 含「Fable」16、「小葵」2，agent 身分主要在 body。開源後外部看到的是單一作者。
 
 ---
 

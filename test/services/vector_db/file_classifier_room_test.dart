@@ -117,7 +117,7 @@ void main() {
         fileName: 'bridge_image_1784305749559.png',
         fileExt: '.png',
         absolutePath:
-            '<HOME>/Documents/bridge_media/images/bridge_image_1784305749559.png',
+            '${Platform.environment['HOME']}/Documents/bridge_media/images/bridge_image_1784305749559.png',
       );
       expect(r.room, FileRoom.fraile);
       expect(r.confidence, 0.4);

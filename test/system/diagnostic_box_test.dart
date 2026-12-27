@@ -154,10 +154,10 @@ void main() {
   group('敏感過濾（資料主權紅線）', () {
     test('路徑消毒：絕對路徑只留根目錄層', () {
       final s = DiagnosticBox.sanitize(
-          '掃描 <BRIDGE_APP_ROOT>/lib 失敗');
+          '掃描 <HOME>/Developer/bridge_app/lib 失敗');
       expect(s, isNot(contains('bridge_app')));
-      expect(s, isNot(contains('<HOME_OWNER>/Developer/bridge_app')));
-      expect(s, contains('<HOME>/…'));
+      expect(s, isNot(contains('semiwasabi/Developer/bridge_app')));
+      expect(s, contains('${Platform.environment['HOME']}/…'));
     });
 
     test('/Volumes 路徑同樣消毒', () {

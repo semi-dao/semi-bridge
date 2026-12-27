@@ -232,7 +232,7 @@ void main() {
     test('dryRun 只安檢不寫檔不建卡', () async {
       await writeFixture([
         makeAgent('agent-a'),
-        makeAgent('leaky', leak: '<HOME>/secret'),
+        makeAgent('leaky', leak: '${Platform.environment['HOME']}/secret'),
       ]);
       final importer = SkillAgencyImporter(
         skillsDir: skillsDir,

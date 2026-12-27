@@ -16,7 +16,7 @@ tool/fix_const_widget_bridge_safe.py
 import re
 from pathlib import Path
 
-PROJECT_ROOT = Path("<BRIDGE_APP_ROOT>")
+PROJECT_ROOT = Path("<HOME>/Developer/bridge_app")
 
 FILES = [
     "lib/screens/companion_list_screen.dart",

@@ -25,7 +25,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../agent_tool.dart';
 
-const _projectRoot = '<BRIDGE_APP_ROOT>';
+const _projectRoot = ''<HOME>/Developer/bridge_app'';
 
 /// 允許的指令前綴白名單
 const _allowedCommands = [

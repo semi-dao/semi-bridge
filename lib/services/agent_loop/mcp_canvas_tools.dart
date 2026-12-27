@@ -370,13 +370,23 @@ class CanvasAddNodeTool extends AgentTool {
   String get name => 'canvas_add_node';
 
   @override
-  String get description => '在畫布上新增工作流節點。';
+  String get description =>
+      '在畫布上新增工作流節點。【排程任務正門】使用者要「排程／提醒我／定時／'
+      '每天幾點」→ type=schedule＋scheduleType(once/daily/weekly)＋'
+      'scheduleTime(HH:mm)＋scheduleDate(once)＋scheduleDayOfWeek(weekly)。'
+      '執行時參數會寫進節點 params（鍵=time/date/weekday，引擎 shouldFire 讀這組）。'
+      '排程只走本工具（參數進節點 params，ScheduleSyncService 自動收進引擎）——別用 run_terminal 硬改檔案。';
 
   @override
   List<AgentToolParamSpec> get paramSpecs => [
     const AgentToolParamSpec(
       name: 'type',
       description: '節點類型：input/llm/tool/imageGen/videoGen/musicGen/tts/condition/merge/output/subWorkflow/schedule/diagram。'
+          '【排程任務正門】使用者要「排程／提醒我／定時／每天幾點」→ type=schedule，'
+          '並帶 scheduleType（once/daily/weekly）＋ scheduleTime（HH:mm）＋'
+          ' scheduleDate（once 必填，YYYY-MM-DD）＋ scheduleDayOfWeek（weekly 必填 1-7）。'
+          '再把 schedule 的 output 接到目標節點 input 的 trigger（canvas_connect）。'
+          '注意：排程檔 schedule_jobs.json 是 daemon 的，**不是**給 agent 寫的——別用 run_terminal 硬改。'
           '[v213] input 也有 trigger 輸入接頭——排程(schedule)節點的 output 可接在 input 的 trigger 上，'
           '語意=排程到點時觸發 input 匯入。不傳 x/y 會自動排版（不疊節點）。'
           '[畫圖本能 Phase 2] 結構圖請優先直接用 canvas_add_diagram（建節點＋渲染一次完成）。',
@@ -401,6 +411,32 @@ class CanvasAddNodeTool extends AgentTool {
       name: 'prompt',
       description: '生成型節點（imageGen/videoGen/musicGen/llm/tts）必填：'
           '這個節點要生成什麼。蓋節點與設定內容一次完成，不留空殼。',
+      required: false,
+    ),
+    // [刀Sched-4 2026-12-28] 排程節點參數——鍵名對齊 AppScheduleEngine.shouldFire 真相源
+    const AgentToolParamSpec(
+      name: 'label',
+      description: '節點顯示名稱（排程任務寫任務名，例「測試排程」）',
+      required: false,
+    ),
+    const AgentToolParamSpec(
+      name: 'scheduleType',
+      description: '[type=schedule 必填] once/daily/weekly',
+      required: false,
+    ),
+    const AgentToolParamSpec(
+      name: 'scheduleTime',
+      description: '[type=schedule 必填] 執行時間 HH:mm（例 09:00）',
+      required: false,
+    ),
+    const AgentToolParamSpec(
+      name: 'scheduleDate',
+      description: '[scheduleType=once] 執行日期 YYYY-MM-DD',
+      required: false,
+    ),
+    const AgentToolParamSpec(
+      name: 'scheduleDayOfWeek',
+      description: '[scheduleType=weekly] 星期幾 1-7（1=週一）',
       required: false,
     ),
   ];
@@ -482,8 +518,29 @@ class CanvasAddNodeTool extends AgentTool {
         }
       } catch (_) {/* 防重疊失敗不擋新增 */}
 
+      // [刀Sched-4 2026-12-28] schedule 節點：排程參數寫進 params
+      // （AppScheduleEngine.shouldFire 讀 scheduleType/scheduleTime/...）
       final nodeId = await executor.addNode(type, px, py);
-      // 帶了 prompt 立即寫入（蓋節點與設定一次完成）
+      // [刀Sched-4] schedule 節點：排程収數寫進 params
+      // （AppScheduleEngine.shouldFire 讀 scheduleType/scheduleTime/...）
+      final scheduleParams = <String, dynamic>{
+        if (type == 'schedule') ...{
+          if (args['label'] != null) 'label': args['label'],
+          if (args['scheduleType'] != null) 'scheduleType': args['scheduleType'],
+          if (args['scheduleTime'] != null) 'time': args['scheduleTime'],
+          if (args['scheduleDate'] != null) 'date': args['scheduleDate'],
+          if (args['scheduleDayOfWeek'] != null)
+            'weekday': (args['scheduleDayOfWeek'] is num)
+                ? args['scheduleDayOfWeek']
+                : int.tryParse('${args['scheduleDayOfWeek']}'),
+        },
+      };
+      if (scheduleParams.isNotEmpty) {
+        try {
+          await executor.updateNodeParams(nodeId, scheduleParams);
+        } catch (_) {/* 更新失敗不擋節點，體檢會抓 */}
+      }
+      // 帶了 prompt 立即寫入（蓋艎與設定一次完成）
       if (prompt != null && prompt.trim().isNotEmpty) {
         try {
           await executor.updateNodeParams(nodeId, {'prompt': prompt});

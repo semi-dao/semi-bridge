@@ -88,7 +88,7 @@
 
 > 手機 app 開發 session 啟動語（Blue 貼到手機 app 開發的 session）：
 >
-> 「SPEC v0.5 已閉合可實作。蜂群演習二（SPEC→測試轉譯）的設計書在 <BRIDGE_APP_ROOT>/docs/MOBILE_SWARM_DRILL2.md，工單卡與測試草稿將產出到 test/mobile/。請以 SPEC §7 待決清單全數拍板為前提，從『22 格骨牌輪播引擎』開始實作（純函數、測試先行），遵守 AGENTS.md 與 flutter_analyze 零警告鐵則。」
+> 「SPEC v0.5 已閉合可實作。蜂群演習二（SPEC→測試轉譯）的設計書在 <HOME>/Developer/bridge_app/docs/MOBILE_SWARM_DRILL2.md，工單卡與測試草稿將產出到 test/mobile/。請以 SPEC §7 待決清單全數拍板為前提，從『22 格骨牌輪播引擎』開始實作（純函數、測試先行），遵守 AGENTS.md 與 flutter_analyze 零警告鐵則。」
 
 ## 5. 風險與邊界（誠實）
 
