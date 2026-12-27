@@ -8,6 +8,11 @@ void main() {
 
   test('Hermes skills 入境安檢跑批', () async {
     final home = Platform.environment['HOME']!;
+    // 公開版 2026-12-28：依賴開發機真環境（CI runner 無此物）→ skip 非 fail。
+    if (!Directory('$home/Documents/skills').existsSync()) {
+      markTestSkipped('開發機 ~/Documents/skills/ 不存在（CI 環境）');
+      return;
+    }
     final localSkills = Directory('$home/Documents/skills')
         .listSync()
         .whereType<File>()

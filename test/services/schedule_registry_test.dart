@@ -27,6 +27,12 @@ void main() {
   });
 
   test('真實 jobs.json 載入：28 張卡、生活卡有溫度文案', () async {
+    // 公開版 2026-12-28：依賴開發機真環境（CI runner 無此物）→ skip 非 fail。
+    final realJobs = File('${Platform.environment['HOME']}/.hermes/cron/jobs.json');
+    if (!realJobs.existsSync()) {
+      markTestSkipped('開發機 ~/.hermes/cron/jobs.json 不存在（CI 環境）');
+      return;
+    }
     // [J1 2026-11-27] 真相源已搬 App store——fixture：store 指暫存檔、
     // Hermes 來源指真 jobs.json（bootstrap 會搬入），絕不寫真檔。
     final tmp = Directory.systemTemp.createTempSync('j1_reg');

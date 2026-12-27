@@ -205,13 +205,16 @@ void main() {
       // 「工具絕不執行＋stopReason=wall_clock_fuse」，差別只在文案一句。
       // 本測斷言時序無關的不變量（兩道共有保證）；文案只斷「是牆鐘收場」
       // 不鎖具體哪一句——鎖死句子＝把測試變成機器負載偵測器（flaky）。
-      const budget = Duration(milliseconds: 400);
+      // [公開版 2026-12-28] 時序常數拉開 10 倍距離（budget 100ms vs LLM 3s）——
+      // 原 400ms/800ms 在慢 runner（GitHub macOS）上會被調度抖動翻轉順序＝flaky。
+      // 意圖不變：LLM 首回前牆鐘必咬；工具絕不啟動。
+      const budget = Duration(milliseconds: 100);
       AgentLoop.wallClockBudgetOverrideForTest = budget;
       final slow = _SlowTool(const Duration(milliseconds: 50));
       final llm = _ScriptedClient((i) => '跑工具。$_call');
       final loop = AgentLoop(
         toolRegistry: AgentToolRegistry()..register(slow),
-        llmClient: _SlowFirstReplyClient(llm, const Duration(milliseconds: 800)),
+        llmClient: _SlowFirstReplyClient(llm, const Duration(seconds: 3)),
       );
       final result = await loop.run(
         systemPrompt: '你是測試助手。',

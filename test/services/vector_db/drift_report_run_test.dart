@@ -22,6 +22,7 @@ void main() {
   test('真庫煙霧：runOnce() 全 cluster 漂移報告落盤 brain_state', () {
     if (Platform.environment['BRIDGE_DRIFT_SMOKE'] != '1') {
       markTestSkipped('煙霧輪專屬——下 BRIDGE_DRIFT_SMOKE=1 啟用');
+      return;
     }
     final home = Platform.environment['HOME'] ?? '.';
     // 公開版：bundle id 不寫死——掃 Application Support 下所有候選，取第一個有真庫的
