@@ -9,10 +9,15 @@ String resolveDevPath(String path) {
   var p = path;
   final home = Platform.environment['HOME'] ?? '';
   final override = Platform.environment['BRIDGE_APP_HOME'];
+  // [2026-12-28 修] BRIDGE_APP_HOME 優先——原版 `~/` 分支先命中就把
+  // `~/Developer/bridge_app` 換成 $HOME/...，override 分支永遠走不到（CI 實證）。
+  if (override != null && override.isNotEmpty) {
+    p = p.replaceAll('~/Developer/bridge_app', override);
+    p = p.replaceAll('/Developer/bridge_app', override);
+  }
   if (p.startsWith('~/')) {
     p = '$home/${p.substring(2)}';
   } else if (p.contains('/Developer/bridge_app')) {
-    // 專案根：預設 $HOME/Developer/bridge_app，可被 BRIDGE_APP_HOME 覆寫
     final projectRoot = override ?? '$home/Developer/bridge_app';
     p = p.replaceAll('/Developer/bridge_app', projectRoot);
   }
