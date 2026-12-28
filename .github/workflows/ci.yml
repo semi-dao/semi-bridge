@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       BRIDGE_APP_HOME: ${{ github.workspace }}
+      # [2026-12-28] 夢窗 02:00-05:00 用本地 hour——runner 預設 UTC 會讓台灣白天 CI 落夢窗、消化類測試必紅
+      TZ: Asia/Taipei
     steps:
       - uses: actions/checkout@v5
 
@@ -35,6 +37,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       BRIDGE_APP_HOME: ${{ github.workspace }}
+      # [2026-12-28] 夢窗 02:00-05:00 用本地 hour——runner 預設 UTC 會讓台灣白天 CI 落夢窗、消化類測試必紅
+      TZ: Asia/Taipei
     steps:
       - uses: actions/checkout@v5
 
