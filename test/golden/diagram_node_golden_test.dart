@@ -3,6 +3,8 @@
 // 基準：Mermaid 碼編輯區（真相源可見）＋渲染快取圖＋失敗降級提示。
 // 更新 baseline：flutter test --update-goldens test/golden/diagram_node_golden_test.dart
 // 比對回歸：      flutter test test/golden/diagram_node_golden_test.dart
+// [2026-12-28] CI 本體（ubuntu）排除；macos golden job 零容忍把關
+@Tags(['golden'])
 import 'dart:convert';
 
 import 'package:flutter/material.dart';

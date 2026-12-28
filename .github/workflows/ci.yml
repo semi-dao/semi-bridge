@@ -58,4 +58,6 @@ jobs:
         # 先不擋門（失敗顯示不掛紅）；穩後收回 continue-on-error
         continue-on-error: true
         timeout-minutes: 45
-        run: flutter test
+        # golden 由 design_system_check.yml 的 macos job 零容忍把關（基準圖
+        # 是 macOS 產的，Linux 無 CJK 字型必紅 0.8%）——CI 本體排除 golden tag
+        run: flutter test --exclude-tags golden

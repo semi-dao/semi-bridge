@@ -12,6 +12,8 @@
 //   - failures/ 目錄會自動產生 diff 圖（如果測試失敗）
 //   - baseline 放在 test/golden/goldens/mobile_poc_goldens/card_v1.png
 
+// [2026-12-28] CI 本體（ubuntu）排除；macos golden job 零容忍把關
+@Tags(['golden'])
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 

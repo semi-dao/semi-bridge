@@ -10,6 +10,8 @@
 // 注意：golden test 在不同平台/螢幕尺寸可能會有微小差異，
 // 建議在 macOS 上建立 baseline，所有平台共用。
 
+// [2026-12-28] CI 本體（ubuntu）排除；macos golden job 零容忍把關
+@Tags(['golden'])
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 

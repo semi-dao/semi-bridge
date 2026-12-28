@@ -9,6 +9,8 @@
 //
 // 透過 ViewConfiguration + pumpWidget 模擬真實裝置。
 
+// [2026-12-28] CI 本體（ubuntu）排除；macos golden job 零容忍把關
+@Tags(['golden'])
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
