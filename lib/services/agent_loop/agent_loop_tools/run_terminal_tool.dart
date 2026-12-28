@@ -23,9 +23,14 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:bridge_app/core/dev_paths.dart' show repoRoot;
 import '../agent_tool.dart';
 
-const _projectRoot = '<HOME>/Developer/bridge_app';
+/// [公開版 2026-12-28] 工作目錄走 `resolveDevPath`（`<HOME>` 字面是脫敏佔位，
+/// `Process.start(workingDirectory:)` 會丟 PathNotFoundException）。CI 用
+/// `BRIDGE_APP_HOME` 覆寫；本機若不在預設路徑則退回 cwd。
+String get _projectRoot =>
+    Directory(repoRoot).existsSync() ? repoRoot : Directory.current.path;
 
 /// 允許的指令前綴白名單
 const _allowedCommands = [

@@ -22,14 +22,11 @@ void main() {
   test('真庫煙霧：runOnce() 全 cluster 漂移報告落盤 brain_state', () {
     if (Platform.environment['BRIDGE_DRIFT_SMOKE'] != '1') {
       markTestSkipped('煙霧輪專屬——下 BRIDGE_DRIFT_SMOKE=1 啟用');
+      return; // [公開版 2026-12-28] skip 後沒 return 會繼續跑撞真庫 expect
     }
     final home = Platform.environment['HOME'] ?? '.';
     var brainPath =
-        '$home/Library/Application Support/<APP_SUPPORT_DIR>/brain_container.db';
-    if (!File(brainPath).existsSync()) {
-      brainPath =
-          '$home/Library/Application Support/bridge_app/brain_container.db';
-    }
+        '$home/Library/Application Support/bridge_app/brain_container.db';
     expect(File(brainPath).existsSync(), isTrue, reason: '真庫找不到: $brainPath');
 
     final db = sqlite3.open(brainPath, mode: OpenMode.readOnly);

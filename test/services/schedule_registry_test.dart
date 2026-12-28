@@ -29,10 +29,15 @@ void main() {
   test('真實 jobs.json 載入：28 張卡、生活卡有溫度文案', () async {
     // [J1 2026-11-27] 真相源已搬 App store——fixture：store 指暫存檔、
     // Hermes 來源指真 jobs.json（bootstrap 會搬入），絕不寫真檔。
+    final hermesJobs = '${Platform.environment['HOME']}/.hermes/cron/jobs.json';
+    if (!File(hermesJobs).existsSync()) {
+      markTestSkipped('本機無真 jobs.json（CI/乾淨機器預期）');
+      return;
+    }
     final tmp = Directory.systemTemp.createTempSync('j1_reg');
     AppScheduleStore.storePathOverride = '${tmp.path}/store.json';
     AppScheduleStore.hermesPathOverride =
-        '<HOME>/.hermes/cron/jobs.json';
+        '${Platform.environment['HOME']}/.hermes/cron/jobs.json';
     AppScheduleStore.instance.resetForTest();
     addTearDown(() {
       AppScheduleStore.storePathOverride = null;

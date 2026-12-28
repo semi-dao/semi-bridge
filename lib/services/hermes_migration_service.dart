@@ -113,7 +113,12 @@ class ScanFindings {
 
 /// 大搬家服務——掃描 Hermes 目錄、產出遷移清單、執行搬遷
 class HermesMigrationService {
-  static const hermesHome = '<HOME>/.hermes';
+  /// [公開版 2026-12-28] Hermes 家目錄——走 env 推導（`<HOME>` 字面是脫敏佔位，
+  /// 活程式碼讀不到）。測試用 [hermesHomeOverride] 注入 tmp fixture。
+  static String? hermesHomeOverride;
+  static String get hermesHome =>
+      hermesHomeOverride ??
+      '${Platform.environment['HOME'] ?? '.'}/.hermes';
 
   /// 掃描貨源，產出遷移清單（不寫任何東西）
   Future<List<MigrationItem>> scan() async {

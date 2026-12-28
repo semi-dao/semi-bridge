@@ -16,8 +16,11 @@ void main() {
     final svc = AssetIndexService();
     final root = '/data/橋樑計劃';
 
-    expect(FileSystemEntity.isDirectorySync(root), isTrue,
-        reason: '測試 root 必須存在（外接碟掛載中）');
+    if (!FileSystemEntity.isDirectorySync(root)) {
+      // [公開版 2026-12-28] 外接碟是開發機私有資料——不存在就誠實略過
+      markTestSkipped('無外接碟資料根（CI/乾淨機器預期）');
+      return;
+    }
 
     Future<(int, int)> timedScan() async {
       final sw = Stopwatch()..start();

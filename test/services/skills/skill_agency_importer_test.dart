@@ -68,9 +68,9 @@ void main() {
   });
 
   group('安檢（HermesSkillsGate 同款規則）', () {
-    test('含內部路徑 <HOME> → RED 拒絕', () async {
+    test('含內部路徤 /Users/<name> → RED 拒絕', () async {
       await writeFixture([
-        makeAgent('leaky-agent', leak: 'Read files from <HOME>/dev'),
+        makeAgent('leaky-agent', leak: 'Read files from /Users/alice/dev'),
       ]);
       final importer = SkillAgencyImporter(
         skillsDir: skillsDir,

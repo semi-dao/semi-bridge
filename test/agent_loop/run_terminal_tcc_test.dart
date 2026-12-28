@@ -29,7 +29,7 @@ void main() {
       expect(detectPrivacyDirReference(r'find ${HOME}/Movies -name "*.mov"'), 'Movies');
     });
     test('絕對路徑 /Users/<name>/Desktop 命中', () {
-      expect(detectPrivacyDirReference('ls <HOME>/Desktop'), 'Desktop');
+      expect(detectPrivacyDirReference('ls /Users/alice/Desktop'), 'Desktop');
       expect(detectPrivacyDirReference('ls /Users/someone_else/Documents/x.txt'), 'Documents');
     });
     test('管線/引號/分號分隔下仍命中', () {
@@ -51,7 +51,7 @@ void main() {
     test('無隱私目錄引用回 null', () {
       expect(detectPrivacyDirReference('dart analyze lib/main.dart'), isNull);
       expect(detectPrivacyDirReference('git status'), isNull);
-      expect(detectPrivacyDirReference('ls <HOME>/Developer/bridge_app'), isNull);
+      expect(detectPrivacyDirReference('ls /Users/alice/Developer/bridge_app'), isNull);
       expect(detectPrivacyDirReference(''), isNull);
     });
     test('四個目錄名各自命中', () {
@@ -195,7 +195,7 @@ void main() {
         called++;
         return (-1, '');
       };
-      final r = await RunTerminalTool().execute({'command': 'ls <HOME>/Developer/bridge_app/pubspec.yaml'});
+      final r = await RunTerminalTool().execute({'command': 'ls /Users/alice/Developer/bridge_app/pubspec.yaml'});
       expect(called, 0, reason: '一般指令零探針開銷');
       expect(r.success, isTrue);
     });

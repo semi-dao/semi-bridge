@@ -24,6 +24,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:bridge_app/services/hermes_migration_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -79,6 +80,14 @@ void main() {
 
     // ── 假 Hermes 家目錄（fixture，全暫存）──
     hermesHome = Directory('${tmpDir.path}/hermes')..createSync();
+    // [公開版 2026-12-28] scan() 走 static hermesHome——注入 tmp fixture，並建
+    // cron/jobs.json（W2 排程波要讀到才會 schedulesScanned>0；本尊是靠真檔綠）。
+    HermesMigrationService.hermesHomeOverride = hermesHome.path;
+    Directory('${hermesHome.path}/cron').createSync();
+    File('${hermesHome.path}/cron/jobs.json').writeAsStringSync(
+        '{"jobs":[{"id":"fixture_daily","name":"fixture 排程","prompt":"x",'
+        '"schedule":{"kind":"daily","hour":8,"minute":0},'
+        '"enabled":true,"created_at":"2026-11-01T00:00:00Z"}]}');
     Directory('${hermesHome.path}/memories').createSync();
     // 頂層記憶：MEMORY.md 3 條＋USER.md 2 條（§ 分隔，真格式）
     File('${hermesHome.path}/memories/MEMORY.md').writeAsStringSync(
@@ -101,6 +110,7 @@ void main() {
   });
 
   tearDownAll(() {
+    HermesMigrationService.hermesHomeOverride = null;
     BrainDatabase.instance.close();
     raw.close();
     if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
@@ -202,7 +212,8 @@ void main() {
 
   // ═══════════ E. jobs.json 唯讀鐵則（真檔快照對照） ═══════════
   test('E1 全流程跑完——真 jobs.json 一字未動（複製不是剪貼）', () async {
-    final real = File('<HOME>/.hermes/cron/jobs.json');
+    final real =
+        File('${Platform.environment['HOME']}/.hermes/cron/jobs.json');
     if (!real.existsSync()) return; // 無真檔環境：誠實略過
     final before = real.readAsStringSync();
     await svc().runAll();
