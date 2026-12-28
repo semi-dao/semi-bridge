@@ -1,0 +1,65 @@
+name: Golden Rebuild (manual)
+
+# [2026-12-28 Blue 令 A 方案] 一次性基準圖重建——macOS→ubuntu。
+# 之後 golden-baseline（design_system_check.yml）以 ubuntu 零容忍把關。
+# 手動觸發（workflow_dispatch），產出的 commit 推到 golden-rebuild 分支，
+# 由 Blue 過目後 merge。
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: '基準圖 commit 推到哪個分支'
+        default: 'golden-rebuild'
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install CJK fonts（與 golden-baseline 同環境）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk fonts-noto-color-emoji fonts-dejavu-core
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.4'
+          channel: stable
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Rebuild goldens
+        run: flutter test --update-goldens test/golden/
+        env:
+          CI: 'false'
+          GITHUB_ACTIONS: 'true'
+          TZ: Asia/Taipei
+
+      - name: Verify（重建後再跑一次，必須零容忍全綠）
+        run: flutter test test/golden/
+        env:
+          CI: 'false'
+          GITHUB_ACTIONS: 'true'
+          TZ: Asia/Taipei
+
+      - name: Commit & push to branch
+        run: |
+          git config user.name "xiaokui-bot"
+          git config user.email "xiaokui@users.noreply.github.com"
+          git checkout -B "${{ inputs.branch }}"
+          git add test/golden/goldens/ test/golden/mobile_poc_goldens/
+          git commit -m "golden: 基準圖 macOS→ubuntu 重建（A 方案；diff 100% 字形柵格化，版面零差異；CI 同環境產同環境比）" || echo "no changes"
+          git push -f origin "${{ inputs.branch }}"
+
+      - name: Upload before/after strip
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: goldens-after
+          path: test/golden/goldens/
+          retention-days: 14
