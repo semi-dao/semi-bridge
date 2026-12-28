@@ -26,14 +26,21 @@ on:
 
 jobs:
   memory-benchmark:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
+    env:
+      BRIDGE_APP_HOME: ${{ github.workspace }}
+      # [2026-12-28] 夢窗 02:00-05:00 用本地 hour——runner 預設 UTC 會讓台灣白天 CI 落夢窗、消化類測試必紅
+      TZ: Asia/Taipei
     steps:
       - uses: actions/checkout@v4
+
+      - name: Linux deps
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.0'
+          flutter-version: '3.44.4'
           channel: stable
 
       - name: Install dependencies

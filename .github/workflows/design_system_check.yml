@@ -4,6 +4,11 @@ name: Design System Check
 # - 寫死 hex 顏色
 # - 寫死 Material Colors
 # - 其他魔術數字（可擴充）
+#
+# [2026-12-28 公開版] 拆兩 job：
+#   guard  → ubuntu（快、容量足）：靜態檢查 + analyze + tokens 測試
+#   golden → macos（基準圖是 macOS 產的，Linux 無 CJK 字型必紅 0.8%——跨平台 golden 本質限制）
+# 移掉原「--update-goldens 對 baseline」步驟：CI 不會 commit 回去，只會把 runner 的失敗蓋掉＝假綠。
 
 on:
   pull_request:
@@ -13,14 +18,17 @@ on:
 
 jobs:
   design-system-guard:
-    runs-on: macos-latest  # Flutter macOS 慣用環境
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Linux deps
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.0'
+          flutter-version: '3.44.4'
           channel: stable
 
       - name: Install dependencies
@@ -30,20 +38,13 @@ jobs:
         run: dart run tool/check_design_system.dart
 
       - name: Run flutter analyze
-        run: flutter analyze 2>&1 | tail -20
+        run: flutter analyze --no-fatal-warnings --no-fatal-infos
 
-      - name: Run tests
-        run: |
-          flutter test test/bridge_ds_tokens_test.dart
-          flutter test test/golden/
-
-      - name: Verify golden test baseline
-        run: flutter test test/golden/ --update-goldens
-        # 注意：實際 CI 用 --update-goldens 對 baseline，
-        # PR 更新 baseline 需要人工 review 圖片差異。
+      - name: Run token tests
+        run: flutter test test/bridge_ds_tokens_test.dart
 
       - name: Comment on PR
-        if: failure()
+        if: failure() && github.event_name == 'pull_request'
         uses: actions/github-script@v6
         with:
           script: |
@@ -51,5 +52,45 @@ jobs:
               issue_number: context.issue.number,
               owner: context.repo.owner,
               repo: context.repo.repo,
-              body: '❌ 設計系統檢查失敗。請執行 `dart run tool/check_design_system.dart` 查看違規詳情。'
+              body: '❌ 設計系統檢查失敗（guard 或 golden baseline）。請本機跑 `dart run tool/check_design_system.dart` 與 `flutter test test/golden/` 查看詳情。'
             });
+
+  golden-baseline:
+    # [2026-12-28 Blue 令 A 方案] macOS runner 12-26 起一個都拿不到（22 個 job
+    # 排 37 小時+）——golden 改 ubuntu＋系統 CJK 字型，基準圖以 ubuntu 重建。
+    # golden 鎖的是版面結構不是 macOS 字型；同產同比就一致。
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install CJK fonts（Noto Sans TC——App bundled 字型同名家族，系統 fallback 用）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk fonts-noto-color-emoji fonts-dejavu-core
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.4'
+          channel: stable
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run golden tests（零容忍——本 workflow 是設計鎖，CI=true 的 0.1% 容忍在此關閉）
+        run: flutter test test/golden/
+        env:
+          # flutter_test_config 的容忍 comparator 只認 CI=true；這裡用 BRIDGE_CI 假名讓它不生效
+          CI: 'false'
+          GITHUB_ACTIONS: 'true'
+          TZ: Asia/Taipei
+
+      - name: Upload failure artifacts（diff/master/test 三圖對照，供重建基準圖前過目）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-failures
+          path: test/golden/failures/
+          retention-days: 14
+
