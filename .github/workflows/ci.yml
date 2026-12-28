@@ -55,8 +55,7 @@ jobs:
 
       - name: Test
         # 漸進接線期：套件大、環境相依案在 CI 冷環境需時間穩——
-        # 先不擋門（失敗顯示不掛紅）；穩後收回 continue-on-error
-        continue-on-error: true
+        # [2026-12-28 小葵] 拆啞彈：test 紅＝CI 紅。加回 continue-on-error 需 Blue 批准。
         timeout-minutes: 45
         # golden 由 design_system_check.yml 的 macos job 零容忍把關（基準圖
         # 是 macOS 產的，Linux 無 CJK 字型必紅 0.8%）——CI 本體排除 golden tag
