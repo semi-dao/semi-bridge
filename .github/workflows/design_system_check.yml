@@ -56,9 +56,18 @@ jobs:
             });
 
   golden-baseline:
-    runs-on: macos-13
+    # [2026-12-28 Blue 令 A 方案] macOS runner 12-26 起一個都拿不到（22 個 job
+    # 排 37 小時+）——golden 改 ubuntu＋系統 CJK 字型，基準圖以 ubuntu 重建。
+    # golden 鎖的是版面結構不是 macOS 字型；同產同比就一致。
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install CJK fonts（Noto Sans TC——App bundled 字型同名家族，系統 fallback 用）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk fonts-noto-color-emoji fonts-dejavu-core
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -75,4 +84,13 @@ jobs:
           # flutter_test_config 的容忍 comparator 只認 CI=true；這裡用 BRIDGE_CI 假名讓它不生效
           CI: 'false'
           GITHUB_ACTIONS: 'true'
+          TZ: Asia/Taipei
+
+      - name: Upload failure artifacts（diff/master/test 三圖對照，供重建基準圖前過目）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-failures
+          path: test/golden/failures/
+          retention-days: 14
 
