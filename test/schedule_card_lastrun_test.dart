@@ -11,7 +11,7 @@ void main() {
     final tmp = Directory.systemTemp.createTempSync('j1_lastrun');
     AppScheduleStore.storePathOverride = '${tmp.path}/store.json';
     AppScheduleStore.hermesPathOverride =
-        '${Platform.environment['HOME']}/.hermes/cron/jobs.json';
+        '<HOME>/.hermes/cron/jobs.json';
     AppScheduleStore.instance.resetForTest();
     addTearDown(() {
       AppScheduleStore.storePathOverride = null;
@@ -22,11 +22,6 @@ void main() {
   });
 
   test('ScheduleRegistry 讀真 jobs.json：前次成敗有值', () async {
-    // 公開版 2026-12-28：依賴開發機真環境（CI runner 無此物）→ skip 非 fail。
-    if (!File('${Platform.environment['HOME']}/.hermes/cron/jobs.json').existsSync()) {
-      markTestSkipped('開發機 ~/.hermes/cron/jobs.json 不存在（CI 環境）');
-      return;
-    }
     final cards = await ScheduleRegistry.instance.loadAll(forceReload: true);
     expect(cards, isNotEmpty);
     // 至少能區分：有成功卡也有失敗卡（真實資料有 402 錯誤）
@@ -40,11 +35,6 @@ void main() {
   });
 
   test('ScheduleCard → TaskCardData → Conversation 出生自綁', () async {
-    // 公開版 2026-12-28：依賴開發機真環境（CI runner 無此物）→ skip 非 fail。
-    if (!File('${Platform.environment['HOME']}/.hermes/cron/jobs.json').existsSync()) {
-      markTestSkipped('開發機 ~/.hermes/cron/jobs.json 不存在（CI 環境）');
-      return;
-    }
     final cards = await ScheduleRegistry.instance.loadAll();
     final card = cards.first;
     final task = card.toTaskCardData();

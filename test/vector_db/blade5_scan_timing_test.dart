@@ -14,13 +14,10 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   test('[刀五d] 同根兩輪 fullScan 時測（第二輪應 <10s）', () async {
     final svc = AssetIndexService();
-    final root = '/Volumes/DATA/橋樑計劃';
+    final root = '/data/橋樑計劃';
 
-    // 公開版 2026-12-28：依賴開發機真環境（CI runner 無此物）→ skip 非 fail。
-    if (!FileSystemEntity.isDirectorySync(root)) {
-      markTestSkipped('外接碟未掛載（$root）——CI 環境無此根');
-      return;
-    }
+    expect(FileSystemEntity.isDirectorySync(root), isTrue,
+        reason: '測試 root 必須存在（外接碟掛載中）');
 
     Future<(int, int)> timedScan() async {
       final sw = Stopwatch()..start();

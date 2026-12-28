@@ -58,6 +58,7 @@ import '../compass/spirit_diagram_judge.dart'; // [第二刀 2026-11-27] 精靈�
 import 'context_store.dart' as context_store; // [Spike 002] CLM 形狀 context 管理
 import '../calibration_breaker.dart'; // [小葵 2026-10-14 M3] 校準熔斷
 import 'answer_confidence_scorer.dart'; // [T12-① D2 2026-10-17] answer_confidence 唯一寫者
+import 'completion_guard.dart'; // [封頂刀 V1/H1 2026-12-28] 完成前先驗＋卡住會喊
 import '../provider_router.dart'; // [修智慧選模 2026-11-27] 工具軌道旗標
 
 /// Agent Loop 結果
@@ -154,6 +155,23 @@ class _ToolPatternResult {
 }
 
 /// Agent Loop 引擎
+/// [封頂刀 C1 2026-12-28] 明確工具請求正則——top-level 供單元測試鎖住。
+final RegExp explicitToolRequestPattern = RegExp(
+      r'用.{0,24}工具|memory_write|generate_image|幫我寫入|幫我記住|存成信念|寫成 L4|寫入 L4|'
+      // [封頂刀 C1 2026-12-28] 舊版「幫我(建|刪|…)」要求動詞緊貼「幫我」——
+      // 病例 14:31「幫我在畫布上建一個文字節點」→ 正則漏網 → K1 判 chat →
+      // 直通道（禁工具 prompt）→ 模型幻覺「已經幫你放到畫布上了」＝零工具假成功。
+      // 同型漏網：「幫我排一個排程」「幫我用終端機列出」「幫我在畫布上加」。
+      // 修：「幫我」＋12 字內出現行動動詞（受詞前容許修飾語）；補排/列/加/翻/找/
+      // 設定/測試等動詞。「幫我想一下／幫我個忙」仍走聊天（想/忙不是行動）。
+      r'幫我.{0,12}?(建|刪|改|存|送|執行|跑|查|搜尋|開|關|截圖|生成|產生|加|排|列|寫|讀|翻|找|貼|移|搬|測|確認|檢查|設定|安裝|更新|刷新)'
+      r'|幫(我把|我將|我給|我拿).{0,12}?(寫|存|記|建|刪|改|加|排|列|翻|找|移|測|設定)|'
+      // [DGX 2026-12-01 直通道誤路由] 病例：16:27「好啊，刷新一下，看看
+      // 現在最新的前三條」被判 chat 直通道（禁工具 prompt）→ 模型口頭
+      // 答應刷新後永遠不動。延續語境的行動請求（刷新/重抓/再看一次/
+      // 更新）本質是工具任務——口頭回應＝假成功。
+      r'(刷新|重抓|再抓|再查|再看一次|重新看|更新一下|查最新|看最新)');
+
 class AgentLoop {
   /// [小葵 2026-09-22] 最近一次 K1 判定——輕裝路徑判斷用
   K1Decision? _lastK1Decision;
@@ -818,16 +836,7 @@ class AgentLoop {
     // 寫成 L4」被 K1 規則判 need_memory_lookup（含「記住」類詞）→ isChatMode
     // 成立 → 直通道（無工具）→ E4B 口頭答應 = 假成功（DB 驗無此 L4）。
     // 修：明確的工具請求（工具名/操作動詞+受詞的祈使句）不走直通道。
-    final RegExp explicitToolRequest = RegExp(
-        r'用.{0,24}工具|memory_write|generate_image|幫我寫入|幫我記住|存成信念|寫成 L4|寫入 L4|'
-        r'幫我(建|刪|改|存|送|執行|跑|查一下|搜尋|開|關|截圖|生成|產生)|'
-        r'幫(我把|我將).{0,12}(寫|存|記|建|刪|改|加)|'
-        // [DGX 2026-12-01 直通道誤路由] 病例：16:27「好啊，刷新一下，看看
-        // 現在最新的前三條」被判 chat 直通道（禁工具 prompt）→ 模型口頭
-        // 答應刷新後永遠不動。延續語境的行動請求（刷新/重抓/再看一次/
-        // 更新）本質是工具任務——口頭回應＝假成功。
-        r'(刷新|重抓|再抓|再查|再看一次|重新看|更新一下|查最新|看最新)');
-    final hasToolRequest = explicitToolRequest.hasMatch(userMessage);
+    final hasToolRequest = explicitToolRequestPattern.hasMatch(userMessage);
     // [A案三層訊號 2026-11-27 Blue 令] 逐輪升級訊號——模式從牆降為傾向：
     // 本輪訊息命中分析型意圖詞表（依賴/結構/架構/畫圖類）→ 本輪是「任務輪」，
     // 即使 ChatMode=自由對話（且 K1 判 chat），也不走對話直通道，走完整裝備
@@ -1313,6 +1322,17 @@ class AgentLoop {
     // 查證 nudge 管「零工具不收工」，畫圖收尾令管「有實據但沒出圖」——互斥觸發。
     int drawingNudges = 0;
     const drawingNudgeCap = 2;
+    // [封頂刀 V1/H1 2026-12-28] 完成前先驗 nudge 計數（上限 1）；卡住會喊已標記
+    int verifyBeforeDoneNudges = 0;
+    bool stuckReported = false;
+    // turns → completion_guard 輸入（run_terminal 帶 command 給 shell 意圖分類）
+    List<GuardTurn> guardTurns() => [
+          for (final t in turns)
+            if (t.toolCall != null && t.toolResult != null)
+              (tool: t.toolCall!.name,
+               success: t.toolResult!.success,
+               cmd: t.toolCall!.args['command']?.toString()),
+        ];
     // [intent-ack 2026-12-05 Blue 令] 意圖句續跑閘門——計數（規格 §二：單回合
     // 上限 2 次，防無限迴圈）＋設定讀取（三態字串預設 true，Blue 已拍板全開）。
     // 偵測契約與 Hermes 端 agent_runtime_helpers.py 同規格：宣告了動作
@@ -1952,6 +1972,25 @@ class AgentLoop {
       // （措辭點名「判了要查卻沒查」，比通用續跑 nudge 更精準）。
       // 上限 5 次照續跑 nudge 規矩；用盡仍零工具→放行收工，讓
       // evidenceGrade 誠實標籤顯示（最後一道誠實線，非護身符）。
+      // ── [封頂刀 V1 2026-12-28 Blue 令「讓它誠實」] 完成前先驗 ──────────────
+      // 病例（12-28 00:17 排程題）：canvas_add_node 後直接 [[TASK_DONE]]「排好了」，
+      // 沒讀回 params——那顆節點 date 空字串永遠不會響。rubric_shadow 判得出
+      // 「宣稱完成但未過」卻只記帳不干預；本刀是確定性版本（純函數 completion_guard）。
+      // 規則：帶 [[TASK_DONE]] 收工 ＋ 本輪有推進型成功 ＋ 最後推進後零驗證動作
+      //   → 注入驗證 nudge 一次。模型仍硬收工就放行（stopReason 標 unverified_done，
+      //   誠實記錄不無限攔）。純邏輯在 completion_guard.dart，附單元測試。
+      if (toolCalls.isEmpty &&
+          !isChatMode &&
+          llmOutput.contains('[[TASK_DONE]]') &&
+          verifyBeforeDoneNudges < 1 &&
+          turn < effectiveMax - 1 &&
+          needsVerifyBeforeDone(guardTurns())) {
+        verifyBeforeDoneNudges++;
+        debugPrint('[AgentLoop] 🔍 刀V1 完成前先驗 nudge——推進後零驗證就宣稱完成');
+        messages.add({'role': 'assistant', 'content': llmOutput});
+        messages.add({'role': 'user', 'content': verifyNudge()});
+        continue;
+      }
       if (toolCalls.isEmpty &&
           analysisVerifyRequired &&
           analysisVerifyNudges < 5 &&
@@ -2234,6 +2273,27 @@ class AgentLoop {
           cancelled: false,
           elapsed: stopwatch.elapsed,
         );
+      }
+
+      // ── [封頂刀 H1 2026-12-28 Blue 令「讓它誠實」] 卡住會喊 ──────────────────
+      // 病例（12-27 23:35 排程題）：20 刀每刀「成功」（find/ls/cat 都有回東西）
+      // 但零進展，被看門狗咬→abort→重發→又卡。軍醫只看 success=false、
+      // 連續同工具閘只看同參數——工具亮綠燈任務沒前進，兩者都抓不到。
+      // 規則：尾巴連續 ≥6 刀純探索（探索型工具或 run_terminal 跑 find/ls/cat）
+      //   → 丟掉本輪工具呼叫，強制收場 nudge：告訴使用者卡在哪、建議換法。
+      //   只喊一次（stuckReported）；喊完模型若再挖就交給既有牆鐘/看門狗。
+      //   純邏輯在 completion_guard.dart，附單元測試。
+      if (toolCalls.isNotEmpty &&
+          !stuckReported &&
+          turn < effectiveMax - 1 &&
+          explorationStreak(guardTurns()) >= 6) {
+        stuckReported = true;
+        final streak = explorationStreak(guardTurns());
+        debugPrint('[AgentLoop] 🛑 刀H1 卡住會喊——連續 $streak 刀純探索，強制收場');
+        onStage?.call('error', detail: '連續 $streak 刀探索零進展，強制回報卡點');
+        messages.add({'role': 'assistant', 'content': llmOutput});
+        messages.add({'role': 'user', 'content': stuckNudge(streak)});
+        continue;
       }
 
       // 有 tool call = 執行第一個（v1 一次只執行一個）

@@ -40,7 +40,6 @@ import 'provider_router.dart'; // [教練 Agent 2026-07-22] 動態 Agent 路由
 import 'provider_registry.dart'; // [教練 Agent 2026-07-30] 動態模型選擇
 import 'api_service.dart'; // [教練 Agent 2026-07-18] 預設模型查詢
 import 'brain_container/embedding/embedding_service.dart'; // [教練 Agent 2026-07-22] embedding for knowledge retrieval
-import 'package:bridge_app/core/dev_paths.dart';
 
 /// [急救刀E3 2026-12-25] run 註冊表条目——該 run 的中斷手段（一個閉包）。
 /// 旗標翻轉天然冪等，不需额外收尾狀態。
@@ -737,7 +736,7 @@ class NativeAgentLoop {
           // 2. 找到 App binary 並重啟
           //    flutter run 模式下 binary 在專案目錄；容器模式下在 Resources/
           //    先試專案路徑，再試容器路徑
-          final projectPath = repoRoot;
+          const projectPath = '<HOME>/Developer/bridge_app';
           final appPath = '$projectPath/build/macos/Build/Products/Debug/bridge_app.app';
           debugPrint('[TaskChain] 準備重啟: $appPath');
 

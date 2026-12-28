@@ -219,12 +219,6 @@ void main() {
 
     test('外部任務路：abortExternalRun(taskId) 於下一輪邊界停（端到端）',
         () async {
-      // 公開版 2026-12-28：端到端依賴 path_provider plugin（getApplicationSupportDirectory），
-      // CI runner 無 plugin 實作 → MissingPluginException → skip 非 fail。
-      if (Platform.environment['CI'] == 'true') {
-        markTestSkipped('CI 無 path_provider plugin 實作');
-        return;
-      }
       final bus = AgentEventBus();
       final llm = _ScriptedLLM();
       final agentLoop = AgentLoop(toolRegistry: registry, llmClient: llm);

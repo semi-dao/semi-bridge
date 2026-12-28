@@ -202,7 +202,7 @@ class VectorSketchService {
       debugPrint('[VectorSketch] memories 寫入失敗: $e');
     }
     try {
-      final f = File('${Platform.environment['HOME']}/Developer/bridge_app/docs/向量資料素描.md');
+      final f = File('<HOME>/Developer/bridge_app/docs/向量資料素描.md');
       await f.writeAsString(md);
       debugPrint('[VectorSketch] ✅ 素描寫檔 ${f.path}');
     } catch (e) {

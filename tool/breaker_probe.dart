@@ -1,9 +1,8 @@
-import 'dart:io';
 import 'package:sqlite3/sqlite3.dart';
 
 void main() {
   final db = sqlite3.open(
-    '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/brain_container.db',
+    '<HOME>/Library/Application Support/<APP_SUPPORT_DIR>/brain_container.db',
   );
 
   // schema of belief_gate_log

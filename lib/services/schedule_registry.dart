@@ -1,4 +1,3 @@
-import 'dart:io';
 // H4 2026-10-08 — 排程登記處（Schedule Registry）
 // [J1 Hermes 獨立化 2026-11-27] 真相源已搬進 App（AppScheduleStore）：
 // loadAll/setJobEnabled 全走 App schedule_store.json；Hermes jobs.json
@@ -30,7 +29,7 @@ class ScheduleRegistry {
   /// 權威 store 路徑（讀寫共用單一真相源）
   static String get jobsPath =>
       jobsPathOverride ??
-      '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/schedule_store.json';
+      '<HOME>/Library/Application Support/<APP_SUPPORT_DIR>/schedule_store.json';
 
   /// [SPEC §9.5] 改單一 job 的 enabled（上線/下架）。
   ///

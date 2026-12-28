@@ -112,5 +112,5 @@
 
 - 工作樹目前有許多未提交修改，包含多個水流累積內容。接手前請先看 `git status`。
 - Flutter 全域 cache 可能需要非沙盒權限才能 build。
-- 桌面捷徑 `<HOME>/Desktop/橋樑APP.app` 是 symlink，指向 `build/macos/Build/Products/Debug/bridge_app.app`。
+- 桌面捷徑 `/Users/semiwasabi/Desktop/橋樑APP.app` 是 symlink，指向 `build/macos/Build/Products/Debug/bridge_app.app`。
 - 使用者未來不打算保留 Web 作正式產品；Web 目前主要是開發預覽。正式目標是桌面 App + 手機 App + 智慧眼鏡 App。

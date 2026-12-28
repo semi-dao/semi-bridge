@@ -189,9 +189,25 @@ class CompassToolSeekTool extends AgentTool {
   );
   static RegExp get scheduleIntentPattern => _scheduleIntentPattern;
   /// 排程意圖命中等強制配備的畫布工具（排程正門）
+  /// [封頂刀 K2 2026-12-28] 舊清單 canvas_place/canvas_connect 是已拔的 stub
+  /// （刀Sched-1 同病）——補了等於沒補。正門＝canvas_add_node（刀Sched-4
+  /// schedule 參數直寫 params）＋canvas_get_node_params（刀V1 驗證用）。
   static const List<String> _scheduleCoreTools = [
-    'canvas_place',
+    'canvas_add_node',
+    'canvas_get_node_params',
     'canvas_connect',
+  ];
+  /// [封頂刀 K2 2026-12-28] 畫布建/加節點意圖——「畫布…建／加／放一個節點」
+  /// 病例 14:47「幫我在畫布上建一個文字節點」：canvas lite kit 只有
+  /// look/list/load/save/create，沒 add_node → 模型誠實拒答「手上沒工具」
+  /// （誠實對了，但任務沒完成）。安全網強制補 add_node。
+  static final RegExp _canvasBuildIntentPattern = RegExp(
+      r'(畫布.{0,8}(建|加|放|新增|插入)|((建|加|放|新增|插入).{0,8}節點)|文字節點|'
+      r'新增一個|加一個(節點|卡片|方塊))');
+  static RegExp get canvasBuildIntentPattern => _canvasBuildIntentPattern;
+  static const List<String> _canvasBuildCoreTools = [
+    'canvas_add_node',
+    'canvas_get_node_params',
   ];
   /// [需求即最高指令 2026-12-26 Blue 令] 動作詞表對外單一真相源——
   /// agent_loop 分流閘（任務態勢升級）與本檔安全網共用同一把尺。
@@ -278,9 +294,14 @@ class CompassToolSeekTool extends AgentTool {
     // [刀D 2026-12-26] 動作詞安全網——帶內漏了核心動作工具就補（上限 3）。
     // 只在 relativeBand 啟用＋意圖含明確動作動詞時生效；純聊天句不觸發。
     // [刀Sched-3] 排程意圖安全網——排程/提醒/定時強制補畫布正門工具。
-    if (relativeBand != null && _scheduleIntentPattern.hasMatch(intent)) {
+    if (relativeBand != null &&
+        (_scheduleIntentPattern.hasMatch(intent) ||
+            _canvasBuildIntentPattern.hasMatch(intent))) {
+      final names = _scheduleIntentPattern.hasMatch(intent)
+          ? _scheduleCoreTools
+          : _canvasBuildCoreTools;
       final schedInKit = kit.map((t) => t.name).toSet();
-      for (final name in _scheduleCoreTools) {
+      for (final name in names) {
         if (schedInKit.contains(name)) continue;
         final t = pool.where((x) => x.name == name).firstOrNull;
         if (t == null) continue;

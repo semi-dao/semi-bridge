@@ -66,7 +66,7 @@ void main() {
         fileName: 'IMG_5221_龍舌蘭全株.jpeg',
         fileExt: '.jpeg',
         absolutePath:
-            '/Volumes/DATA/農場資料庫/01_現況紀錄/照片紀錄/營本部/2026-10-05/以勒小日子/龍舌蘭/IMG_5221_龍舌蘭全株.jpeg',
+            '/data/農場資料庫/01_現況紀錄/照片紀錄/營本部/2026-10-05/以勒小日子/龍舌蘭/IMG_5221_龍舌蘭全株.jpeg',
       );
       expect(r.room, FileRoom.doors);
       expect(r.confidence, 0.9);
@@ -77,7 +77,7 @@ void main() {
         fileName: 'inspection-record-1786351590733-IMG_9655.jpeg',
         fileExt: '.jpeg',
         absolutePath:
-            '/Volumes/DATA/農場資料庫/01_現況紀錄/照片紀錄/營本部/2026-08-10/Peter陽台/糯米椒/inspection-record-1786351590733-IMG_9655.jpeg',
+            '/data/農場資料庫/01_現況紀錄/照片紀錄/營本部/2026-08-10/Peter陽台/糯米椒/inspection-record-1786351590733-IMG_9655.jpeg',
       );
       expect(r.room, FileRoom.doors);
       expect(r.confidence, 0.9);
@@ -87,7 +87,7 @@ void main() {
       final r = FileClassifier.instance.classify(
         fileName: 'IMG_5140.JPG',
         fileExt: '.jpg',
-        absolutePath: '/Volumes/DATA/農場資料庫/03_工程施工/Bamboo U/IMG_5140.JPG',
+        absolutePath: '/data/農場資料庫/03_工程施工/Bamboo U/IMG_5140.JPG',
       );
       expect(r.room, FileRoom.doors);
       expect(r.confidence, 0.9);
@@ -107,7 +107,7 @@ void main() {
       final r = FileClassifier.instance.classify(
         fileName: 'IMG_E5565.MOV',
         fileExt: '.mov',
-        absolutePath: '/Volumes/DATA/農場資料庫/03_工程施工/Bamboo U/IMG_E5565.MOV',
+        absolutePath: '/data/農場資料庫/03_工程施工/Bamboo U/IMG_E5565.MOV',
       );
       expect(r.room, FileRoom.doors);
     });
@@ -117,7 +117,7 @@ void main() {
         fileName: 'bridge_image_1784305749559.png',
         fileExt: '.png',
         absolutePath:
-            '/Users/alice/Documents/bridge_media/images/bridge_image_1784305749559.png',
+            '<HOME>/Documents/bridge_media/images/bridge_image_1784305749559.png',
       );
       expect(r.room, FileRoom.fraile);
       expect(r.confidence, 0.4);
@@ -128,7 +128,7 @@ void main() {
         fileName: 'W21_P1_封面.png',
         fileExt: '.png',
         absolutePath:
-            '/Volumes/DATA/農場資料庫/07_對外素材與輸出/山門若水營運/W21/定稿/W21_P1_封面.png',
+            '/data/農場資料庫/07_對外素材與輸出/山門若水營運/W21/定稿/W21_P1_封面.png',
       );
       expect(r.room, FileRoom.fraile);
       expect(r.confidence, 0.4);
@@ -139,7 +139,7 @@ void main() {
         fileName: 'W09_P5_下週計畫.png',
         fileExt: '.png',
         absolutePath:
-            '/Volumes/DATA/農場資料庫/07_對外素材與輸出/山門若水營運/IG待發佈素材匣/W09/定稿/W09_P5_下週計畫.png',
+            '/data/農場資料庫/07_對外素材與輸出/山門若水營運/IG待發佈素材匣/W09/定稿/W09_P5_下週計畫.png',
       );
       expect(r.room, FileRoom.fraile);
       expect(r.confidence, 0.4);

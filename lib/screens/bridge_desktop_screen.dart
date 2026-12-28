@@ -7255,7 +7255,7 @@ label: '主題',
     String? token;
     try {
       final f = File(
-        '${Platform.environment['HOME']}/Library/Application Support/<APP_SUPPORT_DIR>/mcp_token',
+        '<HOME>/Library/Application Support/<APP_SUPPORT_DIR>/mcp_token',
       );
       if (f.existsSync()) token = f.readAsStringSync().trim();
     } catch (_) {}

@@ -5,8 +5,6 @@
 //      每頁素材量＝面積密度響應式：視窗越大磚數越多、不是磚變大。
 // 公式與 bridge_desktop_screen.dart（LayoutBuilder 內）/
 // now_wall_panel.dart（_itemsPerPageFor）同步維護。
-// [2026-12-28] CI 本體（ubuntu）排除；macos golden job 零容忍把關
-@Tags(['golden'])
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 

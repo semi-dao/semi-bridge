@@ -59,7 +59,6 @@ import 'package:bridge_app/services/decision/k1_gatekeeper.dart';
 import 'budget_ledger.dart'; // [急救刀 E4 2026-12-25] loop_vitals——近 60 秒 LLM call 記帳尾數
 import 'conversation_activity_store.dart'; // [急救刀 E4 2026-12-25] loop_vitals——在冊迴路登記表
 import 'paid_action_gate.dart'; // [急救刀 E4 2026-12-25] loop_vitals——PaidActionKind.llm 過濾
-import 'package:bridge_app/core/dev_paths.dart';
 
 /// 畫布 MCP Server — 暴露畫布狀態和操作給 Agent。
 ///
@@ -2670,7 +2669,7 @@ Future<Response> _handleInjectEnrich(Request request) async {
   static Future<void> get eoActionLogChainForTest => _eoActionLogChain;
 
   static void _eoActionLogEnqueue(String line) =>
-      eoActionLogEnqueueForTest(line, '${Platform.environment['HOME']}/.handeye/action-log.jsonl');
+      eoActionLogEnqueueForTest(line, '<HOME>/.handeye/action-log.jsonl');
 
   @visibleForTesting
   static void eoActionLogEnqueueForTest(String line, String path) {
@@ -3831,7 +3830,7 @@ requestAnimationFrame(loop);
 
 /// GET /avatar_engine.js — [小葵 2026-09-24 出道令] 懸浮小葵 WebGL 引擎
   Future<Response> _handleGetAvatarEngine(Request req) async {
-    final f = File('${Platform.environment['HOME']}/Developer/bridge_app/morning-tea/avatar_engine.js');
+    final f = File('<HOME>/Developer/bridge_app/morning-tea/avatar_engine.js');
     if (!await f.exists()) {
       return Response(404, body: 'avatar_engine.js not found');
     }
@@ -3849,7 +3848,7 @@ requestAnimationFrame(loop);
       return Response(400, body: 'bad name');
     }
     final f = File(
-        '${Platform.environment['HOME']}/Library/Containers/<APP_SUPPORT_DIR>/Data/Documents/bridge_media/animations/$name');
+        '<HOME>/Library/Containers/<APP_SUPPORT_DIR>/Data/Documents/bridge_media/animations/$name');
     if (!await f.exists()) {
       return Response(404, body: 'not found');
     }
@@ -3865,7 +3864,7 @@ requestAnimationFrame(loop);
         '[hit] t=${DateTime.now().toIso8601String()} ua=${req.headers['user-agent'] ?? '?'}\n',
         mode: FileMode.append);
     try {
-      final f = File('${Platform.environment['HOME']}/Developer/bridge_app/assets/galaxy/vendor/three.module.js');
+      final f = File('<HOME>/Developer/bridge_app/assets/galaxy/vendor/three.module.js');
       if (!f.existsSync()) return Response(404);
       return Response.ok(f.readAsStringSync(), headers: {
         'Content-Type': 'application/javascript',
@@ -3879,7 +3878,7 @@ requestAnimationFrame(loop);
   /// GET /three.core.js — [v63] three r167+ 的第二個檔案（module 內部 import）
   Future<Response> _handleGetThreeCore(Request req) async {
     try {
-      final f = File('${Platform.environment['HOME']}/Developer/bridge_app/assets/galaxy/vendor/three.core.js');
+      final f = File('<HOME>/Developer/bridge_app/assets/galaxy/vendor/three.core.js');
       if (!f.existsSync()) return Response(404);
       return Response.ok(f.readAsStringSync(), headers: {
         'Content-Type': 'application/javascript',
@@ -3894,9 +3893,7 @@ requestAnimationFrame(loop);
   /// 頁面 runtime 也帶同一指紋；webview 若載到舊 DOM，兩者不符 → 頁面自動 reload
   // [v232] 星系參數——記憶體+磁碟持久化
   static Map<String, dynamic>? _galaxyParams;
-  static const _galaxyParamsPathTpl =
-      '~/Library/Application Support/<APP_SUPPORT_DIR>/galaxy_params.json';
-  static String get _galaxyParamsPath => resolveDevPath(_galaxyParamsPathTpl);
+  static const _galaxyParamsPath = '<HOME>/Library/Application Support/<APP_SUPPORT_DIR>/galaxy_params.json';
   Map<String, dynamic> _loadGalaxyParams() {
     if (_galaxyParams != null) return _galaxyParams!;
     try {
@@ -4091,7 +4088,7 @@ requestAnimationFrame(loop);
 
   Future<Response> _handleGetGalaxyVersion(Request req) async {
     try {
-      final f = File('${Platform.environment['HOME']}/Developer/bridge_app/assets/galaxy/galaxy.html');
+      final f = File('<HOME>/Developer/bridge_app/assets/galaxy/galaxy.html');
       if (!f.existsSync()) return Response.ok('{"fp":""}', headers: _jsonHeaders);
       final m = RegExp(r"FINGERPRINT='([^']+)'").firstMatch(f.readAsStringSync());
       return Response.ok('{"fp":"${m?.group(1) ?? ''}"}', headers: _jsonHeaders);

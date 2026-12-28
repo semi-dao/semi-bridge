@@ -147,19 +147,19 @@ void main() {
       cb.resetForTest();
       cb.testClock = DateTime.now;
 
-      cb.noteRootIoError('/users/alice/Downloads', 'EINTR');
-      cb.noteRootIoError('/users/alice/Downloads', 'EINTR');
-      expect(cb.isRootDegraded('/users/alice/Downloads'), isFalse,
+      cb.noteRootIoError('/users/semiwasabi/Downloads', 'EINTR');
+      cb.noteRootIoError('/users/semiwasabi/Downloads', 'EINTR');
+      expect(cb.isRootDegraded('/users/semiwasabi/Downloads'), isFalse,
           reason: '2 輪未達門檻（單次 EINTR 不降級）');
 
-      cb.noteRootIoError('/users/alice/Downloads', 'EINTR');
-      expect(cb.isRootDegraded('/users/alice/Downloads'), isTrue,
+      cb.noteRootIoError('/users/semiwasabi/Downloads', 'EINTR');
+      expect(cb.isRootDegraded('/users/semiwasabi/Downloads'), isTrue,
           reason: '連續 3 輪 → 毒根降級');
 
       // 不連坐：其他根完全不受影響
-      expect(cb.isRootDegraded('/Volumes/DATA/農場資料庫'), isFalse,
+      expect(cb.isRootDegraded('/data/農場資料庫'), isFalse,
           reason: '毒根不連坐——其他根照常巡邏');
-      expect(cb.isRootOpen('/Volumes/DATA/農場資料庫'), isFalse);
+      expect(cb.isRootOpen('/data/農場資料庫'), isFalse);
 
       cb.resetForTest();
     });
@@ -171,13 +171,13 @@ void main() {
       cb.testClock = () => fakeNow;
 
       for (var i = 0; i < 3; i++) {
-        cb.noteRootIoError('/users/alice/Downloads', 'EINTR');
+        cb.noteRootIoError('/users/semiwasabi/Downloads', 'EINTR');
       }
-      expect(cb.isRootDegraded('/users/alice/Downloads'), isTrue);
+      expect(cb.isRootDegraded('/users/semiwasabi/Downloads'), isTrue);
 
       // 撥快 31 分鐘 → 冷卻到期，放行一輪
       fakeNow = fakeNow.add(const Duration(minutes: 31));
-      expect(cb.isRootDegraded('/users/alice/Downloads'), isFalse,
+      expect(cb.isRootDegraded('/users/semiwasabi/Downloads'), isFalse,
           reason: '30 分鐘到期：毒根自動重試一輪');
 
       cb.testClock = DateTime.now;
@@ -192,16 +192,16 @@ void main() {
       final sub = cb.events.listen(events.add);
 
       for (var i = 0; i < 3; i++) {
-        cb.noteRootIoError('/users/alice/Downloads', 'EINTR');
+        cb.noteRootIoError('/users/semiwasabi/Downloads', 'EINTR');
       }
-      expect(cb.isRootDegraded('/users/alice/Downloads'), isTrue);
+      expect(cb.isRootDegraded('/users/semiwasabi/Downloads'), isTrue);
 
-      cb.noteRootScanSuccess('/users/alice/Downloads');
-      expect(cb.isRootDegraded('/users/alice/Downloads'), isFalse,
+      cb.noteRootScanSuccess('/users/semiwasabi/Downloads');
+      expect(cb.isRootDegraded('/users/semiwasabi/Downloads'), isFalse,
           reason: '成功即復原');
       expect(cb.degradedRoots, isEmpty, reason: '計數清空');
 
-      cb.noteRootScanSuccess('/users/alice/Downloads'); // 冪等：再呼不炸
+      cb.noteRootScanSuccess('/users/semiwasabi/Downloads'); // 冪等：再呼不炸
       await sub.cancel();
       cb.resetForTest();
     });
@@ -217,7 +217,7 @@ void main() {
 
       cb.tripScan('/data/root', 12000);
       for (var i = 0; i < 3; i++) {
-        cb.noteRootIoError('/users/alice/Downloads', 'EINTR');
+        cb.noteRootIoError('/users/semiwasabi/Downloads', 'EINTR');
       }
       expect(cb.hasOpenState, isTrue, reason: '熔斷或毒根任一 → UI 掛牌');
 

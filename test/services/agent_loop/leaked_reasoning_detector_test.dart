@@ -6,7 +6,7 @@ import 'package:bridge_app/services/agent_loop/agent_loop.dart';
 void main() {
   group('reasoning 洩漏偵測（DGX 2026-12-04 病例實錄）', () {
     test('病例①：Commands: 開頭的英文自言自語 → 命中', () {
-      const s = "Commands: 1. `cat -n /Users/alice/Developer/bridge_app/"
+      const s = "Commands: 1. `cat -n <HOME>/Developer/bridge_app/"
           "lib/widgets/desktop/desktop_domino_wall.dart | sed -n '1,99p'` — "
           "structure/head. 2. Hmm, `\$` in sed within JSON string fine. "
           "Or use wc -l first. Let me just do sed -n '220,480p'...";

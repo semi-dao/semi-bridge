@@ -34,7 +34,6 @@ import 'package:bridge_app/services/brain_container/brain_database.dart';
 import 'package:bridge_app/services/brain_container/brain_schema_sql.dart';
 import 'package:bridge_app/services/brain_container/memory_provenance_service.dart';
 import 'package:bridge_app/services/hermes_incremental_update_service.dart';
-import 'package:bridge_app/services/hermes_migration_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -119,9 +118,6 @@ void main() {
       .first['c'] as int;
 
   // ═══════════ A. runAll 端對端（假 fixture 全波） ═══════════
-  // 公開版 2026-12-28：記憶／SOUL／appSupport 全走注入暫存，CI 可跑；
-  // 唯讀真 jobs.json 的斷言（W2 schedulesScanned>0）在 test 內以「真檔存在」為條件。
-
   test('A1 runAll 第一次：記憶 5＋profile 3 入庫、SOUL 誠實跳過、失敗清單全綠',
       () async {
     final report = await svc().runAll();
@@ -136,11 +132,7 @@ void main() {
         reason: '無夥伴＝誠實跳過（真環境才有覆寫路徑，非 bug）');
     expect(report.soulUpdated, isFalse);
     // W2 排程重掃：讀真 jobs.json（唯讀）→ 寫沙盒 pending v2
-    // 公開版 2026-12-28：真 jobs.json 是開發機才有——CI 上 schedulesScanned=0 是誠實結果，不是 bug。
-    final realJobs = File('${HermesMigrationService.hermesHomeResolved}/cron/jobs.json');
-    if (realJobs.existsSync()) {
-      expect(report.schedulesScanned, greaterThan(0));
-    }
+    expect(report.schedulesScanned, greaterThan(0));
     final pending =
         File('${appSupport.path}/migration_pending_schedules.json');
     expect(pending.existsSync(), isTrue, reason: 'pending v2 必須寫進注入的沙盒目錄');
@@ -210,7 +202,7 @@ void main() {
 
   // ═══════════ E. jobs.json 唯讀鐵則（真檔快照對照） ═══════════
   test('E1 全流程跑完——真 jobs.json 一字未動（複製不是剪貼）', () async {
-    final real = File('${Platform.environment['HOME']}/.hermes/cron/jobs.json');
+    final real = File('<HOME>/.hermes/cron/jobs.json');
     if (!real.existsSync()) return; // 無真檔環境：誠實略過
     final before = real.readAsStringSync();
     await svc().runAll();

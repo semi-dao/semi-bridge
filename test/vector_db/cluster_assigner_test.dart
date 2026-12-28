@@ -31,9 +31,9 @@ void main() {
       final hit = assignCluster(
         vector: v,
         centroids: {'農場日記': v}, // 質心=自己 → sim=1.0
-        folderRoot: '/Volumes/DATA/農場資料庫',
+        folderRoot: '/data/農場資料庫',
         clusterRootCounts: {
-          '農場日記': {'/Volumes/DATA/農場資料庫': 100},
+          '農場日記': {'/data/農場資料庫': 100},
         },
       );
       expect(hit, '農場日記');
@@ -46,9 +46,9 @@ void main() {
       final hit = assignCluster(
         vector: v,
         centroids: {'quiet-2': cvec},
-        folderRoot: '/Volumes/DATA/橋樑計劃',
+        folderRoot: '/data/橋樑計劃',
         clusterRootCounts: {
-          'quiet-2': {'/Volumes/DATA/農場資料庫': 50},
+          'quiet-2': {'/data/農場資料庫': 50},
         },
       );
       expect(hit, isNull);
@@ -61,9 +61,9 @@ void main() {
       final hit = assignCluster(
         vector: v,
         centroids: {'quiet-2': v},
-        folderRoot: '/Volumes/DATA/橋樑計劃',
+        folderRoot: '/data/橋樑計劃',
         clusterRootCounts: {
-          'quiet-2': {'/Volumes/DATA/農場資料庫': 90},
+          'quiet-2': {'/data/農場資料庫': 90},
         },
       );
       expect(hit, isNull, reason: '跨 root 高相似＝檔名 token 噪訊，擋');
@@ -74,11 +74,11 @@ void main() {
       final hit = assignCluster(
         vector: v,
         centroids: {'生成圖像': v},
-        folderRoot: '/Users/alice/Documents/bridge_media/images',
+        folderRoot: '<HOME>/Documents/bridge_media/images',
         clusterRootCounts: {
           '生成圖像': {
-            '/Users/alice/Documents/bridge_media': 343,
-            '/Users/alice/Documents/bridge_media/images': 394,
+            '<HOME>/Documents/bridge_media': 343,
+            '<HOME>/Documents/bridge_media/images': 394,
           },
         },
       );

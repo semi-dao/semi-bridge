@@ -9,10 +9,8 @@
 
 import 'dart:io';
 import '../agent_tool.dart';
-import 'package:bridge_app/core/dev_paths.dart';
 
-const _projectRoot = repoRootPlaceholder;
-String get _projectRootResolved => resolveDevPath(_projectRoot);
+const _projectRoot = '<HOME>/Developer/bridge_app';
 
 class PatchSourceFileTool extends AgentTool {
   @override
@@ -63,7 +61,7 @@ class PatchSourceFileTool extends AgentTool {
       // 解析路徑
       final fullPath = _resolvePath(relativePath);
       if (fullPath == null) {
-        return AgentToolResult.failure('路徑不在專案目錄內。專案根目錄：$_projectRootResolved');
+        return AgentToolResult.failure('路徑不在專案目錄內。專案根目錄：$_projectRoot');
       }
 
       final file = File(fullPath);
@@ -114,7 +112,7 @@ class PatchSourceFileTool extends AgentTool {
         final analyzeResult = await Process.run(
           'dart',
           ['analyze', fullPath],
-          workingDirectory: _projectRootResolved,
+          workingDirectory: _projectRoot,
         );
         final analyzeOutput = analyzeResult.stdout.toString();
         final analyzeError = analyzeResult.stderr.toString();
@@ -155,9 +153,9 @@ class PatchSourceFileTool extends AgentTool {
 
   String? _resolvePath(String relativePath) {
     final cleaned = relativePath.replaceAll('..', '').replaceAll('//', '/');
-    final fullPath = '$_projectRootResolved/$cleaned';
+    final fullPath = '$_projectRoot/$cleaned';
     final normalized = File(fullPath).absolute.path;
-    if (!normalized.startsWith(_projectRootResolved)) return null;
+    if (!normalized.startsWith(_projectRoot)) return null;
     return normalized;
   }
 

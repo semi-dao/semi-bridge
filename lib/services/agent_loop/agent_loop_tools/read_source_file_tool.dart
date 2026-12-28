@@ -6,11 +6,9 @@
 
 import 'dart:io';
 import '../agent_tool.dart';
-import 'package:bridge_app/core/dev_paths.dart';
 
 /// 專案根目錄——Agent 只能讀這個目錄底下的檔案
-const _projectRoot = repoRootPlaceholder;
-String get _projectRootResolved => resolveDevPath(_projectRoot);
+const _projectRoot = '<HOME>/Developer/bridge_app';
 
 class ReadSourceFileTool extends AgentTool {
   @override
@@ -56,7 +54,7 @@ class ReadSourceFileTool extends AgentTool {
       final fullPath = _resolvePath(relativePath);
       if (fullPath == null) {
         return AgentToolResult.failure(
-          '路徑不在專案目錄內。專案根目錄：$_projectRootResolved',
+          '路徑不在專案目錄內。專案根目錄：$_projectRoot',
         );
       }
 
@@ -100,11 +98,11 @@ class ReadSourceFileTool extends AgentTool {
   String? _resolvePath(String relativePath) {
     // 淨化路徑：移除 ../ 等目錄穿越攻擊
     final cleaned = relativePath.replaceAll('..', '').replaceAll('//', '/');
-    final fullPath = '$_projectRootResolved/$cleaned';
+    final fullPath = '$_projectRoot/$cleaned';
 
     // 確認解析後的路徑仍在專案目錄內
     final normalized = File(fullPath).absolute.path;
-    if (!normalized.startsWith(_projectRootResolved)) {
+    if (!normalized.startsWith(_projectRoot)) {
       return null;
     }
     return normalized;
