@@ -9,7 +9,7 @@
 //
 // 鎖的契約：
 // 1. 尾段逾時脫困：fullScan 的 manifest 落盤/入庫掛死時，護甲 Timer
-//    觸發後輪次照常返回（不永凍）——注入 debugScanTimeoutOverride
+//    觸發後輪次照常返回（不永凍）——注入 debugTailTimeoutOverride（blade8 獨立開關——blade6 指紋護甲共用 debugScanTimeoutOverride，用錯會在指紋層先炸）
 //    短逾時模擬掛死環境（Duration.zero：Timer 在事件迴圈下一個 turn
 //    開槍，先於跨 isolate 的 IO 回包＝「掛死」的確定性模擬）。
 // 2. 尾段毒化留痕但不降級不熔斷：noteRootIoError 有記（留痕）、
@@ -35,9 +35,9 @@ void main() {
     tmp = await Directory.systemTemp.createTemp('blade8_tail_');
     IngestCircuitBreaker.instance.resetForTest();
     AssetIndexService().debugScanLimitOverride = null;
-    AssetIndexService().debugScanTimeoutOverride = null;
+    AssetIndexService().debugTailTimeoutOverride = null;
     addTearDown(() async {
-      AssetIndexService().debugScanTimeoutOverride = null;
+      AssetIndexService().debugTailTimeoutOverride = null;
       AssetIndexService().debugScanLimitOverride = null;
       IngestCircuitBreaker.instance.resetForTest();
       IngestCircuitBreaker.instance.testClock = DateTime.now;
@@ -51,7 +51,7 @@ void main() {
 
     await File('${tmp.path}/a.txt').writeAsString('a');
     // Duration.zero：護甲 Timer 在 IO 完成前開槍＝尾段掛死模擬
-    svc.debugScanTimeoutOverride = Duration.zero;
+    svc.debugTailTimeoutOverride = Duration.zero;
 
     // 若無 blade8 護甲：尾段（_saveManifest await 掛死）會讓這個
     // await 永不返回（測試逾時炸）。護甲在 Timer 觸發後放行。
@@ -66,7 +66,7 @@ void main() {
     final cb = IngestCircuitBreaker.instance;
 
     await File('${tmp.path}/a.txt').writeAsString('a');
-    svc.debugScanTimeoutOverride = Duration.zero;
+    svc.debugTailTimeoutOverride = Duration.zero;
     await svc.fullScan(tmp.path);
 
     expect(cb.isRootOpen(tmp.path), isFalse,
@@ -98,14 +98,14 @@ void main() {
     final cb = IngestCircuitBreaker.instance;
 
     await File('${tmp.path}/a.txt').writeAsString('a');
-    svc.debugScanTimeoutOverride = Duration.zero;
+    svc.debugTailTimeoutOverride = Duration.zero;
     // 第一輪：尾段毒化（manifest 沒落盤）
     await svc.fullScan(tmp.path);
     expect(cb.degradedRoots, contains(tmp.path));
 
     // 第二輪（恢復正常逾時）：同一棵樹重掃——尾段毒化丟的資料
     // 由下一輪補回（冪等契約：不是丟了就沒了）
-    svc.debugScanTimeoutOverride = null;
+    svc.debugTailTimeoutOverride = null;
     final r = await svc.fullScan(tmp.path);
     expect(r.totalFiles, 1,
         reason: '下輪重掃補回（尾段毒化=本輪丟棄，非永久遺失）');

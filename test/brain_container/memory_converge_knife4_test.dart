@@ -109,7 +109,10 @@ void main() {
           .toSet();
       expect(cols, containsAll(['superseded_by', 'expires_at']),
           reason: 'production schema 路（migration 全跑）兩欄就緒');
-      expect(kBrainSchemaVersion, '21');
+      // [小葵 2026-12-28] 原鎖死 '21'——v22（星系治理 asset_index.ghost_at）落地即紅。
+      // knife4 要保證的是「v21 補欄已在鏈上且版本不低於 21」，不是永遠停在 21。
+      expect(int.parse(kBrainSchemaVersion), greaterThanOrEqualTo(21),
+          reason: '刀4 v21 補欄在鏈上；後續 migration 只往上加');
     });
   });
 

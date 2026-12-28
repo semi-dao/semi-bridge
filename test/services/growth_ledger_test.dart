@@ -1,3 +1,6 @@
+// [小葵 2026-12-28 時間炸彈修] 原測試 now 固定 2026-11-27，但 LifeTreeStore.activeLessons()
+// 用 DateTime.now() 當 7 天窗口 cutoff、backdate() 也用真實 now——測試寫的當天綠，
+// 7 天後必紅（兩個時鐘不同步）。改 T0=今天 21:00（避開夢窗）讓兩邊時鐘一致。
 // growth_ledger_test.dart
 // [RSI P1+P2 2026-11-27] GrowthLedger 匯流／消化引擎／遞迴指標／降權回歸鎖。
 //
@@ -195,7 +198,7 @@ void main() {
         ));
       }
       final actions =
-          GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 27, 21));
+          GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)));
       expect(actions, greaterThan(0));
       // 教訓卡進 activeLessons（decision=maintain 自動裁決入候補）
       final lessons = LifeTreeStore.instance.activeLessons();
@@ -220,7 +223,7 @@ void main() {
         success: false,
         at: DateTime.now(),
       ));
-      GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 27, 21));
+      GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)));
       expect(LifeTreeStore.instance.recentDreams(limit: 50)
           .where((d) => d.conclusion.contains('格式失敗')), isEmpty);
       // 素材保留在佇列（沒銷帳）
@@ -239,8 +242,8 @@ void main() {
           at: DateTime.now(),
         ));
       }
-      GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 27, 21));
-      GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 27, 22));
+      GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)));
+      GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)).add(const Duration(hours: 1)));
       final cards = LifeTreeStore.instance
           .recentDreams(limit: 50)
           .where((d) => d.conclusion.contains('格式失敗'));
@@ -265,7 +268,7 @@ void main() {
       );
       // run() 的 onForkRecorded 未掛（測試環境）→ 鏡像尚未發生
       expect(LifeTreeStore.instance.snapshot()['thoughtBranches'], 0);
-      GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 27, 21));
+      GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)));
       expect(LifeTreeStore.instance.snapshot()['thoughtBranches'], 1,
           reason: 'digestTick 復用 P0 鏡像邏輯把 fork 帳長枝');
       expect(GrowthLedger.instance.undigested(kind: 'fork'), isEmpty);
@@ -273,19 +276,19 @@ void main() {
 
     test('消化③紅旗停帳 >7 天 → forced_scan 每日一次', () {
       GrowthEngine.stallDaysReader = () => 22; // 22 天停帳懸案重現
-      expect(GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 27, 21)),
+      expect(GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0))),
           greaterThan(0));
       final scans = GrowthLedger.instance.undigested(kind: 'forced_scan');
       expect(scans.length, 1);
       expect(scans.single.payload['stall_days'], 22);
       // 同日再 tick → 不重複掃描
-      GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 27, 21, 30));
+      GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)).add(const Duration(minutes: 30)));
       expect(GrowthLedger.instance.undigested(kind: 'forced_scan').length, 1);
     });
 
     test('停帳 ≤7 天不觸發強制掃描', () {
       GrowthEngine.stallDaysReader = () => 3;
-      GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 27, 21));
+      GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)));
       expect(GrowthLedger.instance.undigested(kind: 'forced_scan'), isEmpty);
     });
 
@@ -300,7 +303,7 @@ void main() {
           at: DateTime.now(),
         ));
       }
-      expect(GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 28, 3)),
+      expect(GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)).add(const Duration(hours: 6))),
           0);
       expect(GrowthLedger.instance
           .undigested(kind: 'tool_format_failure').length, 3,
@@ -324,16 +327,16 @@ void main() {
           at: DateTime.now(),
         ));
       }
-      GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 27, 21));
+      GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)));
       // 時間機器：把該動作全部帳推回 8 天前
       backdate('action_metric', 8);
       backdate('tool_format_failure', 8);
       // 指標不動（無新枝產生）→ 降權
-      GrowthEngine.instance.digestTick(now: DateTime(2026, 12, 5, 21));
+      GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)).add(const Duration(days: 8)));
       final demoted = GrowthLedger.instance.demotedActions();
       expect(demoted.any((a) => a.contains(':toolfmt:')), isTrue);
       // 冪等：再掃一次不重複降權
-      GrowthEngine.instance.digestTick(now: DateTime(2026, 12, 6, 21));
+      GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)).add(const Duration(days: 9)));
       expect(
           GrowthLedger.instance
               .undigested(kind: 'action_demoted')
@@ -362,7 +365,7 @@ void main() {
           at: DateTime.now(),
         ));
       }
-      GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 27, 21));
+      GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)));
       expect(
           LifeTreeStore.instance
               .recentDreams(limit: 50)
@@ -382,7 +385,7 @@ void main() {
           at: DateTime.now(),
         ));
       }
-      GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 27, 21));
+      GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)));
       backdate('action_metric', 8);
       backdate('tool_format_failure', 8);
       // 動作之後長了新枝（教訓真的改變行為）
@@ -391,7 +394,7 @@ void main() {
         thought: '動作之後自己長出的新枝',
         createdAt: DateTime.now(),
       ));
-      GrowthEngine.instance.digestTick(now: DateTime(2026, 12, 5, 21));
+      GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)).add(const Duration(days: 8)));
       expect(GrowthLedger.instance.demotedActions().where((a) => a.contains(':toolfmt:')),
           isEmpty,
           reason: '指標移動＝改進有效，不降權');
@@ -418,7 +421,7 @@ void main() {
         ));
       }
       final actions =
-          GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 28, 9));
+          GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)));
       expect(actions, greaterThan(0));
       final lessons = LifeTreeStore.instance.activeLessons();
       final tf = lessons.where((d) => d.conclusion.contains('工具連續失敗'));
@@ -447,7 +450,7 @@ void main() {
         ));
       }
       backdate('tool_failure', 8); // 時間機器：推回 8 天前（過期）
-      GrowthEngine.instance.digestTick(now: DateTime(2026, 12, 6, 9));
+      GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)).add(const Duration(days: 8)));
       expect(GrowthLedger.instance.undigested(kind: 'tool_failure'), isEmpty,
           reason: '過期筆必須銷帳——佇列不無限膨脹');
       expect(
@@ -467,7 +470,7 @@ void main() {
         success: false,
         at: DateTime.now(),
       ));
-      GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 28, 9));
+      GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)));
       expect(GrowthLedger.instance.undigested(kind: 'tool_failure').length, 1,
           reason: '未過期未達門檻→續等（不能誤銷）');
     });
@@ -481,7 +484,7 @@ void main() {
         kind: 'dream_card',
         payload: {'conclusions': 2},
       );
-      GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 28, 9));
+      GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)));
       expect(GrowthLedger.instance.undigested(kind: 'dream_card'), isEmpty,
           reason: 'dream_card 有消化路了（⑥流程銷帳）');
       expect(GrowthLedger.instance.actionFirstSeen().keys
@@ -503,7 +506,7 @@ void main() {
       GrowthLedger.instance.emit(
           sourceOrgan: 'dream_scheduler', kind: 'dream_card',
           payload: {'conclusions': 1});
-      expect(GrowthEngine.instance.digestTick(now: DateTime(2026, 11, 28, 3)),
+      expect(GrowthEngine.instance.digestTick(now: (DateTime.now().copyWith(hour: 21, minute: 0, second: 0)).add(const Duration(hours: 6))),
           0);
       expect(GrowthLedger.instance.undigested(kind: 'tool_failure').length, 5,
           reason: '夢窗內不消化（地雷④行為對新路同樣生效）');

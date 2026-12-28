@@ -790,8 +790,14 @@ class AssetIndexService {
       } catch (e) {
         debugPrint('[AssetIndex] 死鏈標記失敗 ($root): $e');
       }
-      tailCompleted = true;
-      if (!tailTimedOut.isCompleted) tailTimedOut.complete(true);
+      // [小葵 2026-12-28 修 blade8 留痕失效] Timer 開槍後 try 體仍會跑完
+      // （manifest 寫完、DB 跳過）並把 tailCompleted 蓋成 true → 毒化通報
+      // 被跳過＝degradedRoots 空、腦活動中心看不到「尾段卡過」。
+      // 修：只有在 Timer 尚未判逾時時才算「全程跑完」；已判逾時＝留痕。
+      if (!tailTimedOut.isCompleted) {
+        tailCompleted = true;
+        tailTimedOut.complete(true);
+      }
     } finally {
       tailTimer.cancel();
     }
@@ -822,7 +828,9 @@ class AssetIndexService {
     // noteRootScanSuccess 會清毒根計數，直接呼叫 =「記了又立刻擦掉」，
     // 連續 3 輪永遠湊不滿 → 降級制失效（12-11 測試實抓）。輪次圓滿
     // 才復原；降級輪的計數交給 _degradedAt 的 30 分鐘冷卻治理。
-    if (!degradedThisRound) {
+    // [小葵 2026-12-28] 尾段毒化輪同樣不算成功——否則「記了又立刻擦掉」
+    // （blade8 留痕失效第二刀；degradedRoots 永遠空、連 3 輪永遠湊不滿）。
+    if (!degradedThisRound && tailCompleted) {
       IngestCircuitBreaker.instance.noteRootScanSuccess(root);
     }
 
