@@ -192,6 +192,12 @@ class CanvasStore {
     }
   }
 
+  /// [小葵 2026-12-28 修並發原子寫競態] tmp 檔名只用毫秒時間戳——兩個
+  /// 並發 _writeAll（如 MCP 連續 create_canvas）落在同一毫秒 → 同名 tmp
+  /// → A rename 搬走、B rename 時來源已不存在 → PathNotFoundException
+  /// （mcp_lingering_r27 測試實抓：第二個 create 回 error）。加序號保唯一。
+  static int _writeSeq = 0;
+
   static Future<void> _writeAll(List<CanvasMetadata> canvases) async {
     final file = await _storageFile();
     canvases.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
@@ -199,7 +205,8 @@ class CanvasStore {
     // 打斷即截斷——今天 canvases.json 被砍成 [] 的真兇。
     // 改：先寫 .tmp 再 rename（rename 在同一檔案系統上是原子的，
     // 要麼舊檔完整要麼新檔完整，不存在半截狀態）。
-    final tmp = File('${file.path}.tmp${DateTime.now().millisecondsSinceEpoch}');
+    final tmp = File('${file.path}.tmp${DateTime.now().millisecondsSinceEpoch}'
+        '.${_writeSeq++}');
     await tmp.writeAsString(
       jsonEncode(canvases.map((c) => c.toJson()).toList()),
       flush: true,
