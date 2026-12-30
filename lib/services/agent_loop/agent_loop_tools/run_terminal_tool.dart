@@ -23,9 +23,13 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import '../../../core/dev_paths.dart';
 import '../agent_tool.dart';
 
-const _projectRoot = '<HOME>/Developer/bridge_app';
+const _projectRoot = repoRootPlaceholder;
+
+/// 執行期展開的專案根（$HOME 或 BRIDGE_APP_HOME 覆寫）——所有 cwd / 顯示走這個
+final String _projectRootResolved = resolveDevPath(_projectRoot);
 
 /// 允許的指令前綴白名單
 const _allowedCommands = [
@@ -304,7 +308,7 @@ class RunTerminalTool extends AgentTool {
       final result = await Process.start(
         '/bin/sh',
         ['-c', command],
-        workingDirectory: _projectRoot,
+        workingDirectory: _projectRootResolved,
       );
       // [刀T2] 登記現役行程——abort 咽喉點連坐殺用。
       _activeProcesses[result.pid] = result;
@@ -336,7 +340,7 @@ class RunTerminalTool extends AgentTool {
       // 組裝結果
       final buffer = StringBuffer();
       buffer.writeln('指令：$command');
-      buffer.writeln('工作目錄：$_projectRoot');
+      buffer.writeln('工作目錄：$_projectRootResolved');
       buffer.writeln('Exit code: $exitCode');
       if (stdout.isNotEmpty) {
         buffer.writeln('--- stdout ---');
