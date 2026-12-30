@@ -34,6 +34,13 @@ class SpiritWeaponCard {
   /// 通道型別：'skill'（skill_load）| 'slot'（slot_invoke）
   final String channel;
 
+  /// [pstack 借鑑 2026-12-29 Blue 拍板 A] 卡的種類：
+  /// 'playbook'（流程卡：任務類型分流，<1.5KB 短 skill，先於武器卡遞出）
+  /// | 'weapon'（既有 skill/slot 卡，預設）。
+  /// 同一張卡可同時是 skill 通道＋playbook 種類——channel 管「怎麼拿」，
+  /// kind 管「是什麼」。精靈回傳時 playbook 排前面。
+  final String kind;
+
   /// 一行描述（摘要卡模式同款）
   final String description;
 
@@ -45,15 +52,19 @@ class SpiritWeaponCard {
     required this.channel,
     required this.description,
     required this.needsCloud,
+    this.kind = 'weapon',
   });
+
+  bool get isPlaybook => kind == 'playbook';
 
   /// 注入下一輪 context 的可用摘要（一張卡一行：名字＋描述＋怎麼用）
   String get summaryLine {
     final cloudTag = needsCloud ? '〔需雲端〕' : '〔本地可用〕';
+    final kindTag = isPlaybook ? '〔流程〕' : '';
     final usage = channel == 'skill'
         ? '用法：skill_load("$name") 取完整程序'
         : '用法：slot_invoke(slot_name: "$name", instruction: "你的指令")';
-    return '· $name $cloudTag — $description（$usage）';
+    return '· $name$kindTag $cloudTag — $description（$usage）';
   }
 }
 
@@ -118,6 +129,10 @@ class SlotSpirit {
           cards.add(SpiritWeaponCard(
             name: e.name,
             channel: 'skill',
+            // [pstack 借鑑 2026-12-29] category=playbook 的短 skill 是流程卡：
+            // 先於武器卡遞出（任務類型分流），agent 照步驟走、步驟引用
+            // 的原則再 skill_load 按需讀。
+            kind: e.category == 'playbook' ? 'playbook' : 'weapon',
             description: e.description,
             // skill 卡有本地被動注入通道（localMode 800 字截斷）＝本地可用
             needsCloud: false,
@@ -170,7 +185,11 @@ class SlotSpirit {
       // fail-open
     }
 
-    return cards.take(maxResults).toList();
+    // [pstack 借鑑 2026-12-29] 流程卡（playbook）先遞：stable sort 保序，
+    // 同類內仍照原分數；非 playbook 卡 kind 全是 'weapon'＝零回歸。
+    final ordered = [...cards]..sort(
+        (a, b) => (b.isPlaybook ? 1 : 0).compareTo(a.isPlaybook ? 1 : 0));
+    return ordered.take(maxResults).toList();
   }
 
   /// 插槽卡燈號判定（Blue 拍板④：本地可用/需雲端）。

@@ -1,7 +1,7 @@
 // memory_intent_classifier.dart
 // [向量庫補完計劃 §A1 2026-12-19] 對話意圖分類器——規則式，免嵌入免模型。
 //
-// 案卷：/data/農場資料庫/Blue資料區/作戰室/BRIDGE/向量庫補完計劃-v1.md §A1
+// 案卷：/Volumes/DATA/農場資料庫/Blue資料區/作戰室/BRIDGE/向量庫補完計劃-v1.md §A1
 // 定位：注入前先分意圖（純 Dart 線索詞規則，零 I/O、零網路、確定性）：
 //   · 事實類 fact              → 近鄰單發（現行 search() 路徑不動）
 //   · 決策史類 decision_history → 未來接 A3 軌跡查詢（現在先打標籤）

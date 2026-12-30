@@ -22,6 +22,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show Random;
 import '../confirm_countdown_service.dart'; // [confirm 倒數膠囊 2026-12-22] 對話歸屬接縫
+import 'agent_loop_prompt_builder.dart'; // [時間感 L3 B案 2026-12-29] nowLabel 共用
+import 'agent_loop_tools/clock_tool.dart'; // [時間感 L3 B案] parseDate 共用
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:dio/dio.dart' show DioException, DioExceptionType; // [強制結束刀 2026-12-03] 識別主動掐斷
 import 'package:flutter/foundation.dart';
@@ -170,7 +172,58 @@ final RegExp explicitToolRequestPattern = RegExp(
       // 現在最新的前三條」被判 chat 直通道（禁工具 prompt）→ 模型口頭
       // 答應刷新後永遠不動。延續語境的行動請求（刷新/重抓/再看一次/
       // 更新）本質是工具任務——口頭回應＝假成功。
-      r'(刷新|重抓|再抓|再查|再看一次|重新看|更新一下|查最新|看最新)');
+      r'(刷新|重抓|再抓|再查|再看一次|重新看|更新一下|查最新|看最新)'
+      // [時間感 L3 2026-12-29] 病例：Q1「現在是幾月幾日星期幾？早上還晚上？」
+      // 被判 chat → 直通道（禁工具）→ clock 叫不出來 → 答錯星期（日期明明在 prompt）。
+      // 時間問句＝必須查時鐘＝工具任務。涵蓋：幾月幾日/幾號/星期幾/幾點/距離 X 幾天。
+      r'|(現在|今天|目前).{0,6}?(幾月幾日|幾月幾號|幾號|幾日|星期幾|禮拜幾|幾點|什麼時候|幾年)'
+      r'|距(離|今).{0,12}?幾天|幾天(前|後|了)|距今');
+
+/// [時間感 L3 B案 2026-12-29] 時間問句正則——命中＝程式先算好時鐘答案附進 user 訊息。
+/// 與 explicitToolRequestPattern 的時間分支同源（保持同步）。
+final RegExp timeQuestionPattern = RegExp(
+    r'(現在|今天|目前).{0,6}?(幾月幾日|幾月幾號|幾號|幾日|星期幾|禮拜幾|幾點|什麼時候|幾年)'
+    r'|距(離|今).{0,12}?幾天|幾天(前|後|了)|距今');
+
+/// [時間感 L3 B案] 確定性時鐘答案——回 null 代表不是時間問句（不注入）。
+///
+/// 只做兩件事：①「現在」完整人話時刻 ②訊息裡有明確 `YYYY-MM-DD` 且問差距→天數。
+/// 不含天數問題就不算天數（避免腦補「幾天前說的」是哪天——那要模型讀歷史前綴）。
+String? deterministicTimeAnswer(
+  String userMessage, {
+  DateTime Function()? nowProvider,
+  DateTime Function()? todayProvider,
+}) {
+  if (!timeQuestionPattern.hasMatch(userMessage)) return null;
+  final now = (nowProvider ?? DateTime.now)();
+  final today = (todayProvider ?? () => DateTime(now.year, now.month, now.day))();
+  final buf = StringBuffer();
+  final tomorrow = now.add(const Duration(days: 1));
+  final yesterday = now.subtract(const Duration(days: 1));
+  buf.writeln('現在：${AgentLoopPromptBuilder.nowLabel(now)}');
+  buf.writeln('今天＝${_ymd(now)}；明天＝${_ymd(tomorrow)}；昨天＝${_ymd(yesterday)}');
+  // 明確日期差（訊息含 YYYY-MM-DD 或 YYYY/MM/DD 或 民國年不處理）
+  final dateM = RegExp(r'(\d{4})[-/](\d{1,2})[-/](\d{1,2})').firstMatch(userMessage);
+  if (dateM != null) {
+    final t = ClockTool.parseDate('${dateM.group(1)}-${dateM.group(2)}-${dateM.group(3)}');
+    if (t != null) {
+      final td = DateTime(t.year, t.month, t.day);
+      final diff = today.difference(td).inDays;
+      buf.writeln(diff == 0
+          ? '${_ymd(t)} 就是今天'
+          : diff > 0
+              ? '${_ymd(t)} 距今 $diff 天（已過去）'
+              : '距離 ${_ymd(t)} 還有 ${-diff} 天（在未來）');
+    }
+  }
+  return buf.toString().trim();
+}
+
+String _ymd(DateTime d) =>
+    '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}'
+    '（${d.month} 月 ${d.day} 日${_weekdayCn(d)}）';
+
+String _weekdayCn(DateTime d) => const ['一', '二', '三', '四', '五', '六', '日'][d.weekday - 1];
 
 class AgentLoop {
   /// [小葵 2026-09-22] 最近一次 K1 判定——輕裝路徑判斷用
@@ -867,6 +920,7 @@ class AgentLoop {
         !analysisTaskTurn &&
         // [需求即最高指令] 本輪命中執行動詞→任務輪（詞表=刀D安全網同款）
         !taskVerbTaskTurn;
+    var _upgradedFromBypass = false; // [閒聊逐步升級 2026-12-29] 直通道喊需要工具→落回主迴圈
     if (isChatMode && hasToolRequest) {
       debugPrint('[AgentLoop] 工具請求繞過直通道——走 agent loop（有工具）');
     }
@@ -894,6 +948,31 @@ class AgentLoop {
     if (causalFeedback != null && causalFeedback.isNotEmpty) {
       debugPrint('[AgentLoop] 因果帳本反饋附入 user 訊息（'
           '${causalFeedback.length} 字）');
+    }
+
+    // ── [Blue 12-30 三刀令·刀3] 主人已裁定（法令注入）──────────────────
+    // 使用者裁決的結論＝系統法令：同樣的事不再糾結。真相源＝
+    // life_tree_dreams.adjudication（刀2 同步寫 L5 記憶層）。附 user 訊息
+    // 必讀位置；無裁定＝不注入（誠實邊界）。上限 8 條、每條截 120 字防爆。
+    String? verdictFeedback;
+    try {
+      if (LifeTreeStore.instance.hasAdjudications) {
+        final verdicts = LifeTreeStore.instance.adjudicatedVerdicts(limit: 8);
+        if (verdicts.isNotEmpty) {
+          final buf = StringBuffer('\n# 主人已裁定（系統法令——同樣的事不再糾結）\n');
+          buf.writeln('以下是你過去提出、主人已親口裁決的議題。視為定案，不要再重提或再問：');
+          for (final v in verdicts) {
+            final c = v['conclusion'] ?? '';
+            final vd = v['verdict'] ?? '';
+            final cs = c.length > 120 ? '${c.substring(0, 120)}…' : c;
+            final vs = vd.length > 120 ? '${vd.substring(0, 120)}…' : vd;
+            buf.writeln('- 議題：$cs → 裁決：$vs');
+          }
+          verdictFeedback = buf.toString();
+        }
+      }
+    } catch (e) {
+      debugPrint('[AgentLoop] 裁決法則注入失敗（fail-open 跳過）: $e');
     }
 
     // ── [小葵 2026-09-22 Blue 令] 輕裝路徑（lite path）──────────
@@ -1178,9 +1257,22 @@ class AgentLoop {
     var effectiveUserMessage = causalFeedback == null
         ? userMessage
         : '$userMessage\n$causalFeedback';
+    // [刀3 12-30] 主人已裁定法則——同位附入（必讀位置）
+    if (verdictFeedback != null) {
+      effectiveUserMessage = '$effectiveUserMessage$verdictFeedback';
+    }
     // [M0] 四槽位記憶注入——同位附入（模型必讀位置）
     if (m0InjectBlock != null) {
       effectiveUserMessage = '$effectiveUserMessage$m0InjectBlock';
+    }
+    // [時間感 L3 B案 2026-12-29] 時間問句＝確定性接手：程式算好時鐘答案附在
+    // user 訊息尾部（必讀位置），模型照抄即可，不給它心算的機會。
+    // 病例：Q1 日期在 prompt 裡正確仍答錯星期；clock 工具叫不叫看模型心情。
+    // 這裡只附「現在時刻」與「明確日期差」——不取代模型回答，只取代它的心算。
+    final timeAnswer = deterministicTimeAnswer(userMessage);
+    if (timeAnswer != null) {
+      effectiveUserMessage =
+          '$effectiveUserMessage\n\n〔系統已查時鐘，以下為真值，直接引用不要自己算〕\n$timeAnswer';
     }
     final messages = <Map<String, dynamic>>[
       {'role': 'system', 'content': effectiveSystemPrompt},
@@ -1238,6 +1330,20 @@ class AgentLoop {
             );
         consecutiveTimeouts = 0; // [T10④] 成功回應——重置連續 timeout 計數
         var clean = _stripTaskDoneArtifacts(reply);
+        // [閒聊逐步升級 2026-12-29 Blue 令] 直通道「〔需要工具〕」接線——
+        // 病根：lite 路徑有 _liteNeedsTool 升級，直通道沒有→模型在直通道
+        // 喊「需要工具」直接送出去，零升級。閒聊聊出行動意圖（「那我們來
+        // 做吧」）就永遠停在口頭答應。修：命中→剝標記、落回主迴圈（有工具）。
+        if (_liteNeedsTool.hasMatch(clean)) {
+          debugPrint('[AgentLoop] 🪜 直通道喊需要工具——升級主迴圈（有工具）');
+          _upgradedFromBypass = true;
+          _lastK1Decision = null; // 解除 chat 判定
+          clean = clean.replaceFirst(_liteNeedsTool, '').trim();
+          if (clean.isNotEmpty) {
+            userMessage = '$userMessage\n〔延續語境：模型指出需要工具——$clean〕';
+          }
+          stopwatch.start(); // 升級主迴圈——碼表繼續
+        } else {
         // [獨白洩漏根治 2026-11-28] 直通道出口同閘——命中獨白→剝除，
         // 剝光→誠實話術（直通道無工具實據可重生成，不硬凹）。
         if (MonologueGuard.looksLikeMonologue(clean)) {
@@ -1270,6 +1376,7 @@ class AgentLoop {
           elapsed: stopwatch.elapsed,
           usedChatBypass: true,
         );
+        } // else（非升級）結束——升級路徑落回主迴圈
       } catch (e) {
         // [強制結束刀 2026-12-03] 直通道被掐斷＝取消，不回退主迴圈
         // （回退＝停止鍵按了幽靈輪換條路繼續跑，永遠停不下來）。

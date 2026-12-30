@@ -2,7 +2,7 @@
 // [向量庫補完計劃 §C4 2026-12-20] 注入軌意圖分派——chat_controller L2113
 // 凍結法觸點背後的實作本體（薄殼放這裡，重活全部在 facade 側，凍結域 diff 最小化）。
 //
-// 案卷：/data/農場資料庫/Blue資料區/作戰室/BRIDGE/C4-意圖路由接注入軌-案卷.md
+// 案卷：/Volumes/DATA/農場資料庫/Blue資料區/作戰室/BRIDGE/C4-意圖路由接注入軌-案卷.md
 // 契約（fact 路零漂移）：意圖=fact 或分類器拋錯時，本函數的召回組裝與
 // 舊直調路「同一實作同一物件」——facade.contextFormatted() 對
 // BrainContainerService.getFormattedContext 是純直通（同單例同參數），

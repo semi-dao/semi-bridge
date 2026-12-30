@@ -9,6 +9,7 @@ import '../../services/now/now_wall_rules.dart';
 import '../../services/now/wall_room_classifier.dart';
 import '../../services/now/wall_room_columns.dart';
 import '../../theme/bridge_design_system.dart';
+import '../home/home_calendar_card.dart';
 import '../mobile/tourbillon_dial_widget.dart';
 
 /// [2026-12-08 五環節版位落地·刀三] 牆字級恆定鎖——此刻牆（paper 模式
@@ -54,6 +55,7 @@ class DesktopDominoWall extends StatelessWidget {
     this.interviews = const [],
     this.onInterviewTap,
     this.visionCache = const {},
+    this.calendarBuilder,
   });
 
   final List<Map<String, dynamic>> files;
@@ -104,6 +106,11 @@ class DesktopDominoWall extends StatelessWidget {
   /// [刀5] 橋專訪卡點擊＝開現成詳情（比照鐘擺/夢境卡 Dialog 模式）。
   final ValueChanged<List<Map<String, String>>>? onInterviewTap;
 
+  /// [Blue 12-29 令·刀一] 鐘擺欄行事曆建造器（測試注入用——預設建
+  /// `HomeCalendarCard(fill: true)`，會讀活體 store；測試傳假 builder 免碰）。
+  /// 引擎端只負責把 builder 放進 Expanded 吃滿欄體。
+  final Widget Function()? calendarBuilder;
+
   /// [12-07 雜誌化·刀乙] 夢境卡點擊＝開現成詳情（手機版走 _openDreams
   /// bottom sheet；桌面比照 _openText Dialog 模式，路由現成不自創頁）。
   final ValueChanged<List<Map<String, String>>>? onDreamTap;
@@ -113,10 +120,15 @@ class DesktopDominoWall extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (files.isEmpty) return const SizedBox.shrink();
     // [2026-12-02 Blue 自然語言排版框架] 全部尺寸/配置讀 NowWallRules
     // （盤上真相源，agent 經 wall_rules 工具改→輪詢重畫，零重啟）
     final R = NowWallRules.instance;
+    // [Blue 12-29 令·刀一] roomColumns 制：鐘擺欄＝行事曆，不靠 feed——
+    // 空池不再整牆 shrink（否則行事曆跟著消失）；六欄照常、其餘五欄
+    // 走既有 fail-open 骨架磚。其他版面制空池行為不變。
+    if (files.isEmpty && R.layoutMode != 'roomColumns') {
+      return const SizedBox.shrink();
+    }
     final gap = R.gapPx;
     final images = <Map<String, dynamic>>[];
     final texts = <Map<String, dynamic>>[];
@@ -933,8 +945,11 @@ class DesktopDominoWall extends StatelessWidget {
       final header = _roomHeader(room, colors);
       final feed = feeds[room]!;
 
-      // ── [刀D] fail-open：0 料→骨架磚 ──
-      if (!feed.hasMaterial) {
+      // ── [Blue 12-29 令·刀一] 鐘擺欄整欄＝行事曆（Expanded 填滿）──
+      // 行事曆不靠 feed（資料源＝schedule_store＋畫布 schedule 節點，與
+      // 牆磚池無關）→ 不論該房有料/零料都走這條，先於骨架分支。
+      // 欄體 Expanded 吃滿欄高；卡體 fill 版寬高撐滿（見 HomeCalendarCard）。
+      if (room == 'pendulums') {
         cols.add(SizedBox(
           width: colW,
           child: Column(
@@ -942,10 +957,10 @@ class DesktopDominoWall extends StatelessWidget {
             children: [
               header,
               Expanded(
-                child: Align(
-                  alignment: Alignment.topCenter,
-                  widthFactor: 1.0,
-                  child: _roomSkeletonBrick(room, colW, colors),
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: calendarBuilder?.call() ??
+                      const HomeCalendarCard(fill: true),
                 ),
               ),
             ],
@@ -953,6 +968,12 @@ class DesktopDominoWall extends StatelessWidget {
         ));
         continue;
       }
+
+      // ── [刀D] fail-open：0 料→骨架磚 ──
+      // [Blue 12-29 令·刀二配套] 骨架磚改為「欄體替代品」而非整欄提早
+      // continue：心腦欄 0 料時，夢境/反思卡（不靠 feed）仍要掛欄頭——
+      // 原本 continue 會連五環節卡一起跳過（實機 0 料＝卡消失）。
+      final skeleton = !feed.hasMaterial;
 
       // ── 有料：欄體 BSP 報紙制（_paperRegion 欄內直排）──
       // 游標：欄內素材序列（池序新→舊，wallRoomSelect 已保序）。
@@ -988,32 +1009,10 @@ class DesktopDominoWall extends StatelessWidget {
             colors: colors,
             onTextTap: onTextTap));
       }
-      // 門輪播（dream 槽＝門欄輪播素材，五環節·刀3 語意沿用）：
-      // 門欄頂放夢境欄卡（_sectionCard）——資料源 pickRecentRealDreams
-      // 7 日輪播池，面板端傳入。
-      if (room == 'doors' && slotOn('dream') && dreams.isNotEmpty) {
-        final d = dreams[_cardIndexFor(seedKey, 'dream', dreams.length)];
-        headCard.add(SizedBox(
-          height: 150,
-          child: _sectionCard(
-            tag: '夢境欄',
-            accent: colors.accentYellow,
-            d: d,
-            maxW: double.infinity,
-            colors: colors,
-          ),
-        ));
-      }
-      // 鐘擺條（pendulum 槽）：鐘擺欄頂走馬條（_pendulumTicker 樣式直排）
-      if (room == 'pendulums' && slotOn('pendulum') && pendulums.isNotEmpty) {
-        headCard.add(SizedBox(
-          height: 40,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: _pendulumTicker(colors: colors),
-          ),
-        ));
-      }
+      // 門輪播（dream 槽）：[Blue 12-29 令·刀二] 夢境欄卡已移往心腦欄頭
+      // （「牆上只在心腦欄出現一次」）——門欄頭不再掛夢境卡，欄頂讓給磚體。
+      // 鐘擺條（pendulum 槽）：[Blue 12-29 令·刀三] 鐘擺欄整欄已是行事曆，
+      // 走馬條與行事曆「即將提醒」重複 → 欄頭走馬條除名（不留空壳）。
       // 心腦欄頭卡＝橋專訪（bridge 槽；conversations.json 專訪源）
       // [刀1 收尾] 使用清洗後的 cleanInterviews（髒磚閘過濾 tool_call
       // 殘骸；全髒＝空表→不出卡，欄頭退回池選材 fail-open）。
@@ -1032,6 +1031,37 @@ class DesktopDominoWall extends StatelessWidget {
           ),
         ));
       }
+      // [Blue 12-29 令·刀二] 夢境欄卡＋反思（安靜時刻）卡歸心腦欄頭——
+      // 夢境＝潛意識的聲音、反思＝自省的文字，語意上屬「對話與記憶」；
+      // 掛在橋專訪之後（專訪每面≤1 為主，夢/反思為輔）。受 sectionSlots
+      // dream/reflection 槽閘（槽關＝不出卡，fail-open 讓位欄體）。
+      if (room == 'heartMind' && slotOn('dream') && dreams.isNotEmpty) {
+        final d = dreams[_cardIndexFor(seedKey, 'dream', dreams.length)];
+        headCard.add(SizedBox(
+          height: 150,
+          child: _sectionCard(
+            tag: '夢境欄',
+            accent: colors.accentYellow,
+            d: d,
+            maxW: double.infinity,
+            colors: colors,
+          ),
+        ));
+      }
+      if (room == 'heartMind' && slotOn('reflection') && reflections.isNotEmpty) {
+        final r =
+            reflections[_cardIndexFor(seedKey, 'reflection', reflections.length)];
+        headCard.add(SizedBox(
+          height: 130,
+          child: _sectionCard(
+            tag: '安靜時刻',
+            accent: colors.accentBlue,
+            d: r,
+            maxW: double.infinity,
+            colors: colors,
+          ),
+        ));
+      }
       // 靈魂欄：心流驚喜（flow 槽）置頂
       if (room == 'fraile' && slotOn('flow') && flowCard != null) {
         headCard.add(SizedBox(
@@ -1042,6 +1072,24 @@ class DesktopDominoWall extends StatelessWidget {
             colors: colors,
           ),
         ));
+      }
+
+      // ── [Blue 12-29 令·刀二配套] 欄頭高度預算閘 ──
+      // 欄結構＝header(26)＋定高卡群＋Expanded 欄體；卡群總高（含每卡
+      // 上下 4+4 縫）若吃滿欄高，欄體被擠成 0 甚至負值＝RenderFlex
+      // overflow。心腦欄現掛三卡（專訪 170＋夢境 150＋反思 130＝450＋縫
+      // 24＝474）——矮牆（H<620）必爆。規則：卡群上限＝欄高−26−最小欄體
+      // 120；超出由「後加的先收」（反思→夢境→專訪）順序收卡，主卡保留
+      // 最久。牆高 ≥ 644 三卡全出、< 644 收反思、< 470 收夢境、< 294 連
+      // 專訪也收（欄體回歸純磚，fail-open 不硬塞）。
+      final headBudget = H - 26 - 120;
+      while (headCard.isNotEmpty) {
+        var used = 0.0;
+        for (final c in headCard) {
+          used += ((c is SizedBox) ? (c.height ?? 0) : 0.0) + 8;
+        }
+        if (used <= headBudget) break;
+        headCard.removeLast();
       }
 
       cols.add(SizedBox(
@@ -1056,24 +1104,31 @@ class DesktopDominoWall extends StatelessWidget {
                   child: c),
             ],
             Expanded(
-              child: ClipRect(
-                // [12-08 矮窗overflow刀] 原 H:600 佔位值在矮扁窗（欄實高~336）
-                // 與實約束不符→_paperRegion 內部按 H 算 SizedBox 高>實高必爆。
-                // 改 LayoutBuilder 餵實高，任何視窗高度都一致。
-                child: LayoutBuilder(builder: (context, c) => _paperRegion(
-                  depth: 1, // 欄內直入 depth1（欄體恆縱切首刀＝欄寬已定）
-                  W: colW,
-                  H: c.maxHeight.isFinite ? c.maxHeight : 600,
-                  gap: gap,
-                  cursor: cursor,
-                  imageCache: imageCache,
-                  textCache: textCache,
-                  rng: colRand,
-                  colors: colors,
-                  onImageTap: onImageTap,
-                  onTextTap: onTextTap,
-                )),
-              ),
+              child: skeleton
+                  // 零料：欄體＝房間骨架磚（fail-open，絕不空黑欄）
+                  ? Align(
+                      alignment: Alignment.topCenter,
+                      widthFactor: 1.0,
+                      child: _roomSkeletonBrick(room, colW, colors),
+                    )
+                  : ClipRect(
+                      // [12-08 矮窗overflow刀] 原 H:600 佔位值在矮扁窗（欄實高~336）
+                      // 與實約束不符→_paperRegion 內部按 H 算 SizedBox 高>實高必爆。
+                      // 改 LayoutBuilder 餵實高，任何視窗高度都一致。
+                      child: LayoutBuilder(builder: (context, c) => _paperRegion(
+                        depth: 1, // 欄內直入 depth1（欄體恆縱切首刀＝欄寬已定）
+                        W: colW,
+                        H: c.maxHeight.isFinite ? c.maxHeight : 600,
+                        gap: gap,
+                        cursor: cursor,
+                        imageCache: imageCache,
+                        textCache: textCache,
+                        rng: colRand,
+                        colors: colors,
+                        onImageTap: onImageTap,
+                        onTextTap: onTextTap,
+                      )),
+                    ),
             ),
           ],
         ),
@@ -1648,15 +1703,20 @@ class DesktopDominoWall extends StatelessWidget {
                 children: [
                   Row(
                     children: [
-                      Text('橋專訪',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              fontSize: kWallMinFont,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 1.4,
-                              color: colors.accentNavy)),
-                      const Spacer(),
+                      // [Blue 12-29 令·刀二配套] Flexible+ellipsis：超窄心腦欄
+                      // （700 寬窗 × 12% ≈ 79px，扣內距後 ≈ 22px）下「橋專訪」
+                      // 3 字硬塞會把 Row 撐爆 39px——裁字不爆條。
+                      Flexible(
+                        child: Text('橋專訪',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: kWallMinFont,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 1.4,
+                                color: colors.accentNavy)),
+                      ),
+                      const SizedBox(width: 6),
                       Text('Q',
                           style: TextStyle(
                               fontSize: kWallMinFont,

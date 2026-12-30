@@ -1,6 +1,6 @@
 // two_rod_task_tool_test.dart
 // [兩棒制引擎常駐化 2026-12-18 Blue 立案] 單元測試
-// 案卷：/data/農場資料庫/Blue資料區/作戰室/BRIDGE/兩棒制引擎常駐化-立案-v0.md
+// 案卷：/Volumes/DATA/農場資料庫/Blue資料區/作戰室/BRIDGE/兩棒制引擎常駐化-立案-v0.md
 //
 // 驗證兩個核心路徑（mock Dio 攔截器假 SSE 流＋mock 驗收官指令執行器）：
 // 1. 打回迴圈：第 1 輪驗收失敗 → 失敗證據注入第 2 輪實作棒 prompt →

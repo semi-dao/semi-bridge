@@ -69,6 +69,8 @@ class TaskPromptEnhancer {
       'screen_capture', 'ui_get_state', 'ui_navigate', 'ui_tap',
       'read_source_file', 'patch_source_file', 'run_terminal',
       'read_app_log', 'restart_app', 'web_search', 'image_recognition',
+      'github_lookup',
+      'clock',
       'generate_image', 'create_document',
     ];
     for (final name in toolNames) {

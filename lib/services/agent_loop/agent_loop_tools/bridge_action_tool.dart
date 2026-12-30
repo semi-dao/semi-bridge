@@ -4,8 +4,12 @@
 /// browse, vision, generate_image, document, desktop_files
 /// （generate_music/generate_video 目前 needsProvider，不註冊）
 
+import 'package:dio/dio.dart';
+
 import '../agent_tool.dart';
 import '../../bridge_action_executor.dart';
+import '../../bridge_adapters/tavily_browser_adapter.dart'
+    show verifySearchResults;
 import '../../../models/bridge_action.dart';
 
 /// 共用基底：把 BridgeActionExecutor 包成 AgentTool
@@ -78,26 +82,136 @@ class _BridgeActionToolBase extends AgentTool {
 }
 
 /// 網頁搜尋
+///
+/// [2026-12-28 web_search 證據鏈] 拿到搜尋結果後**回抓原頁驗證**——前 3 個 URL
+/// 各 GET 一次（dio，10s timeout），去標籤取前 600 字。回抓結果寫進
+/// metadata（`evidenceVerified`／`verifiedCount`／`verifiedSources`），並把
+/// 成功的摘錄附進餵給 LLM 的 content——模型真的「看過原頁」而非只讀搜尋摘要。
+/// 來源相容：Tavily `metadata['results']` ／ OpenAI `metadata['searchSources']`。
+/// 回抓失敗不影響工具成功（搜尋本身成功）；只是 evidenceVerified=false。
 class BrowseTool extends _BridgeActionToolBase {
-  BrowseTool(BridgeActionExecutor executor)
-      : super(
-          executor: executor,
-          actionType: BridgeActionType.browse,
-          toolName: 'web_search',
-          description: '搜尋網路資訊。用於查詢最新消息、事實查證、尋找資料。',
-          paramSpecs: [
-            AgentToolParamSpec(
-              name: 'query',
-              description: '搜尋關鍵字',
-              required: true,
-            ),
-          ],
-        );
+  BrowseTool(
+    BridgeActionExecutor executor, {
+    Dio? dio,
+    Duration fetchTimeout = const Duration(seconds: 10),
+    int verifyLimit = 3,
+    int excerptChars = 600,
+  }) : _dio = dio ?? Dio(),
+       _fetchTimeout = fetchTimeout,
+       _verifyLimit = verifyLimit,
+       _excerptChars = excerptChars,
+       super(
+         executor: executor,
+         actionType: BridgeActionType.browse,
+         toolName: 'web_search',
+         description: '搜尋網路資訊。用於查詢最新消息、事實查證、尋找資料。',
+         paramSpecs: [
+           AgentToolParamSpec(
+             name: 'query',
+             description: '搜尋關鍵字',
+             required: true,
+           ),
+         ],
+       );
+
+  final Dio _dio;
+  final Duration _fetchTimeout;
+  final int _verifyLimit;
+  final int _excerptChars;
 
   @override
   Future<AgentToolResult> execute(Map<String, dynamic> args) async {
     final query = args['query']?.toString() ?? args['prompt']?.toString() ?? '';
-    return super.execute({'prompt': query, if (args['provider'] != null) 'provider': args['provider']});
+    final result = await super.execute({
+      'prompt': query,
+      if (args['provider'] != null) 'provider': args['provider'],
+    });
+    if (!result.success) return result;
+
+    // ── 證據鏈：回抓原頁 ──
+    final meta = Map<String, dynamic>.from(result.metadata ?? const {});
+    final sources = _collectSources(meta);
+    if (sources.isEmpty) {
+      meta['evidenceVerified'] = false;
+      meta['verifiedCount'] = 0;
+      return AgentToolResult.success(
+        result.content,
+        mediaUrl: result.mediaUrl,
+        metadata: meta,
+      );
+    }
+    List<Map<String, dynamic>> verified;
+    try {
+      verified = await verifySearchResults(
+        _dio,
+        sources,
+        limit: _verifyLimit,
+        timeout: _fetchTimeout,
+        maxChars: _excerptChars,
+      );
+    } catch (_) {
+      verified = [for (final s in sources) {...s, 'verified': false}];
+    }
+    final ok = verified.where((v) => v['verified'] == true).toList();
+    meta['verifiedSources'] = verified;
+    meta['verifiedCount'] = ok.length;
+    meta['evidenceVerified'] = ok.isNotEmpty;
+
+    final content = ok.isEmpty
+        ? result.content
+        : '${result.content}\n\n'
+              '【已回抓原頁驗證（${ok.length} 筆）】\n'
+              '${ok.map((v) => _formatVerifiedSource(v)).join('\n')}';
+
+    return AgentToolResult.success(
+      content,
+      mediaUrl: result.mediaUrl,
+      metadata: meta,
+    );
+  }
+
+  /// [2026-12-28 page-freshness→模型可讀] 把每筆回抓結果組成模型看得懂的一行。
+  /// 病例 E3 重考：stale/publishedAt 只放 metadata 模型看不到 → 它照抄「今天 7/1 高溫 35℃」。
+  /// 這裡把日期與新舊寫進 content：有出版日就標「發布 YYYY-MM-DD（N 天前）」，
+  /// stale 的加「⚠️ 舊聞」；沒日期的不標（即時頁無日期仍過關）。
+  static String _formatVerifiedSource(Map<String, dynamic> v, {DateTime? now}) {
+    final title = v['title']?.toString().trim() ?? '';
+    final url = v['url']?.toString().trim() ?? '';
+    final excerpt = (v['excerpt'] as String?)?.replaceAll('\n', ' ') ?? '';
+    final headline = title.isEmpty ? url : title;
+    final pubRaw = v['publishedAt']?.toString();
+    if (pubRaw == null || pubRaw.isEmpty) return '· $headline\n  $excerpt';
+    final pub = DateTime.tryParse(pubRaw);
+    if (pub == null) return '· $headline\n  $excerpt';
+    final today = now ?? DateTime.now();
+    final days = today.difference(pub).inDays;
+    final date = '${pub.year}-${pub.month.toString().padLeft(2, '0')}-${pub.day.toString().padLeft(2, '0')}';
+    final stale = v['stale'] == true || days > 7;
+    final tag = stale ? '⚠️ 舊聞（${days}天前）' : (days <= 0 ? '今天' : '${days}天前');
+    return '· $headline [發布 $date $tag]\n  $excerpt';
+  }
+
+  /// 從 adapter metadata 萃取 `{title,url}` 清單（Tavily／OpenAI 兩形）。
+  static List<Map<String, dynamic>> _collectSources(
+    Map<String, dynamic> meta,
+  ) {
+    final out = <Map<String, dynamic>>[];
+    void addFrom(List? raw) {
+      if (raw is! List) return;
+      for (final r in raw) {
+        if (r is! Map) continue;
+        final url = r['url']?.toString().trim() ?? '';
+        if (url.isEmpty) continue;
+        out.add({
+          'title': r['title']?.toString().trim() ?? '',
+          'url': url,
+        });
+      }
+    }
+
+    addFrom(meta['results']); // Tavily
+    addFrom(meta['searchSources']); // OpenAI url_citation
+    return out;
   }
 }
 

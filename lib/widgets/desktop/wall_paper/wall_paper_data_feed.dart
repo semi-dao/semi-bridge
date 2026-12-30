@@ -213,7 +213,7 @@ class WallPaperDataFeed {
   /// 營本部今日任務 JSON（DATA 碟優先；不存在 → null）。
   static Map<String, dynamic>? _readTasksJson() {
     const path =
-        '/data/農場資料庫/營本部/核心文件/yingbenbu-today-tasks.json';
+        '/Volumes/DATA/農場資料庫/營本部/核心文件/yingbenbu-today-tasks.json';
     try {
       final f = File(path);
       if (!f.existsSync()) return null; // exists 先探（sync 快速失敗）
@@ -390,8 +390,8 @@ class WallPaperDataFeed {
   // -----------------------------------------------------------------------
   static MiniSlot? _buildMini({Map<String, String>? sink}) {
     try {
-      final dreamMaps = pickRecentRealDreams(limit: 3);
-      final quietMaps = pickRecentReflections(limit: 3);
+      final dreamMaps = pickRecentRealDreams(limit: 5); // [12-29 令] 04 心腦主體版：上限 5
+      final quietMaps = pickRecentReflections(limit: 5);
       final dreams = dreamMaps
           .map((d) => dreamHeadline(d['conclusion'] as String? ?? ''))
           .toList();
@@ -411,6 +411,15 @@ class WallPaperDataFeed {
       return MiniSlot(
         dreamTitles: dreams.isEmpty ? null : dreams,
         quietTitles: quiets.isEmpty ? null : quiets,
+        // [刀1 12-30] 回應入口：id＋全文同序帶出
+        dreamIds: [for (final d in dreamMaps) d['id'] as int? ?? 0],
+        quietIds: [for (final r in quietMaps) r['id'] as int? ?? 0],
+        dreamConclusions: [
+          for (final d in dreamMaps) (d['conclusion'] as String? ?? '').trim()
+        ],
+        quietConclusions: [
+          for (final r in quietMaps) (r['conclusion'] as String? ?? '').trim()
+        ],
       );
     } catch (_) {
       return null;

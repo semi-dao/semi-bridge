@@ -56,7 +56,7 @@ void main() {
         _t('compass_seek'),
         _t('run_terminal', cmd: 'find ~/Library/Application\ Support -name "*.json"'),
         _t('run_terminal', cmd: 'cat schedule_store.json'),
-        _t('run_terminal', cmd: 'ls -la ~/Library/Application\ Support/com.example.bridge'),
+        _t('run_terminal', cmd: 'ls -la ~/Library/Application\ Support/farm.test.bridgeApp'),
         _t('run_terminal', cmd: 'grep -rn "schedule" lib/services/'),
         _t('run_terminal', cmd: 'cat schedule_jobs.json'),
       ];

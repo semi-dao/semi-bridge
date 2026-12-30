@@ -1,7 +1,7 @@
 # 案卷：RSI-B+ 遞迴全接通（教訓回灌通道＋使用者回饋通道＋慢迴路拍板閘）
 
 > 2026-12-10｜大搬家前效果基線（Blue 12-10 批 B+）
-> 設計正本：/data/農場資料庫/Blue資料區/rsi-research/rsi-position-paper.md
+> 設計正本：/Volumes/DATA/農場資料庫/Blue資料區/rsi-research/rsi-position-paper.md
 > 三缺角對位：使用者回饋（Reflexion 外部訊號／2608.03392 §10 外部稽核論）、
 > 證據量閘（R²Flow §4.3 defer 語意）、慢迴路（MetaSkill-Evolve §3.5＋DGM §5 human oversight）
 

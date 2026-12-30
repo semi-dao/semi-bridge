@@ -98,6 +98,8 @@ class AgentSafetyConstraints {
     'compass_seek', // 唯讀：查羅盤
     'compass_read', // 唯讀：讀羅盤卡
     'web_search', // 唯讀：網搜（冪等）
+    'github_lookup', // 唯讀：GitHub 公開 API（冪等）
+    'clock', // 唯讀：本機時鐘（冪等）
     'image_recognition', // 唯讀：辨識（不改變被辨識物）
     'canvas_capture', // 唯讀：截圖畫布狀態
   };

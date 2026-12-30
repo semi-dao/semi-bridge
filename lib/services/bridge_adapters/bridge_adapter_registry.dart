@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import '../../models/bridge_action.dart';
 import 'bridge_action_adapter.dart';
 import 'gemini_image_adapter.dart';
+import 'local_browser_adapter.dart'; // [2026-12-28 local-browse]
 import 'local_desktop_files_adapter.dart';
 import 'local_document_adapter.dart';
 import 'minimax_image_adapter.dart';
@@ -13,6 +14,7 @@ import 'openai_browse_adapter.dart';
 import 'openai_image_adapter.dart';
 import 'openai_vision_adapter.dart';
 import 'replicate_image_adapter.dart';
+import 'tavily_browser_adapter.dart'; // [2026-12-28 tavily-browse]
 
 class BridgeAdapterRegistry {
   BridgeAdapterRegistry({List<BridgeActionAdapter>? adapters})
@@ -20,6 +22,8 @@ class BridgeAdapterRegistry {
           adapters ??
           [
             OpenAiBrowseAdapter(),
+            TavilyBrowseAdapter(), // [2026-12-28 tavily-browse] 有 key 才 ready，否則落 local_browser
+            LocalBrowserAdapter(), // [2026-12-28 local-browse] 無 key 使用者的 browse 主路（排在 openai 之後）
             OpenAiImageAdapter(),
             OpenAiVisionAdapter(),
             ReplicateImageAdapter(),
@@ -36,6 +40,8 @@ class BridgeAdapterRegistry {
     return BridgeAdapterRegistry(
       adapters: [
         OpenAiBrowseAdapter(dio: dio),
+        TavilyBrowseAdapter(dio: dio), // [2026-12-28 tavily-browse]
+        LocalBrowserAdapter(), // [2026-12-28 local-browse] 無 key 使用者的 browse 主路（排在 openai 之後）
         OpenAiImageAdapter(dio: dio),
         OpenAiVisionAdapter(dio: dio),
         ReplicateImageAdapter(dio: dio),

@@ -6,7 +6,7 @@
 // 左側標籤面板 + 右側詳情面板
 // 三模式搜尋：全文 / 語意 / 標籤
 //
-// 設計文件：/data/橋樑計劃/02-架構設計/向量資料庫與畫布交互設計.md
+// 設計文件：/Volumes/DATA/橋樑計劃/02-架構設計/向量資料庫與畫布交互設計.md
 
 import 'dart:io';
 import 'package:bridge_app/services/material_pool_service.dart';

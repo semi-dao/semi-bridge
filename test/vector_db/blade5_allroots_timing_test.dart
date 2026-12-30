@@ -12,13 +12,13 @@ void main() {
     final svc = AssetIndexService();
     final roots = [
       '/data/橋樑計劃',
-      '<HOME>/Documents/bridge_media',
-      '<HOME>/Documents/bridge_media/images',
+      '/Users/alice/Documents/bridge_media',
+      '/Users/alice/Documents/bridge_media/images',
       '/data/農場資料庫',
-      '<HOME>/Documents/bridge_media/documents/proposals',
-      '<HOME>/Documents/bridge_media/documents/rules',
-      '<HOME>/Documents/bridge_media/documents/specs',
-      '<HOME>/Documents/bridge_media/documents/reports',
+      '/Users/alice/Documents/bridge_media/documents/proposals',
+      '/Users/alice/Documents/bridge_media/documents/rules',
+      '/Users/alice/Documents/bridge_media/documents/specs',
+      '/Users/alice/Documents/bridge_media/documents/reports',
     ];
     // [公開版 2026-12-28] 外接碟/媒體庫是開發機私有資料——不存在就誠實略過
     if (!FileSystemEntity.isDirectorySync(roots.first)) {

@@ -6,7 +6,7 @@
 //   1. masthead：此刻牆 serif30＋AT THIS MOMENT muted／六詞導航（鐘擺、靈魂＝ember 點，
 //      其餘 sage@.7）／右側日期「二〇二六・十二月九日　星期二」＋「第 NNN 期」
 //   2. board：Row（左 42% hero 槽）＋右側三帶 Column（8:6:4）
-//      帶1＝door(55%)｜clock+mini 直排(45%)；帶2＝mind(43%)｜soul(57%)；帶3＝bridge 橫貫
+//      帶1＝door(55%)｜行事曆整欄(45%)；帶2＝mind+mini 直排(43%)｜soul(57%)；帶3＝bridge 橫貫
 //   3. footer：編輯注＋「● 圖像將由你的生活補上」
 //
 // 七個槽位 widget 參數（hero/door/clock/mini/mind/soul/bridge）由工單B/C/D 塞卡；
@@ -497,8 +497,7 @@ class _Board extends StatelessWidget {
                           SizedBox(width: WallPaperTheme.gridGap),
                           Expanded(
                             child: _ClockMiniColumn(
-                              clock: clock,
-                              mini: mini,
+                              calendar: clock, // [Blue 12-29 令] 03 鐘擺整欄＝行事曆（panel 塞 HomeCalendarCard）
                               onSlotTap: onSlotTap,
                             ),
                           ),
@@ -514,6 +513,10 @@ class _Board extends StatelessWidget {
                         children: [
                           SizedBox(
                             width: rightWidth * 0.43,
+                            height: band2, // 單殼全高：無高度約束會縮為內容高
+                            // [Blue 12-29 令·合併] 04 心腦＝單殼全高：夢境列表＋
+                            // 安靜時刻為主體（panel 塞 MiniListsCard(expanded)，
+                            // 深談卡長期無內容→退役；mini 槽不再另開殼。
                             child: _SlotShell(
                               slotKey: 'mind',
                               onSlotTap: onSlotTap,
@@ -553,16 +556,18 @@ class _Board extends StatelessWidget {
   }
 }
 
-/// 帶1 右側：clock（7×5）＋mini（7×3）直排（span 語意 5:3；各自獨立卡殼）。
+/// 帶1 右側：[Blue 12-29 令] 03 鐘擺**整欄**＝行事曆（吃滿帶高）。
+/// 原 clock＋mini 直排退役：clock 槽改塞行事曆；mini（夢境＋安靜時刻）
+/// 移到帶2 mind 槽（04 心腦／對話與記憶）直排。
 class _ClockMiniColumn extends StatelessWidget {
   const _ClockMiniColumn({
-    required this.clock,
-    required this.mini,
+    required this.calendar,
+    this.mini,
     required this.onSlotTap,
   });
 
-  final Widget? clock;
-  final Widget? mini;
+  final Widget? calendar;
+  final Widget? mini; // 退役保留（帶2 使用），此欄不再吃
   final void Function(String slotKey)? onSlotTap;
 
   @override
@@ -571,20 +576,10 @@ class _ClockMiniColumn extends StatelessWidget {
       builder: (context, constraints) {
         final h = constraints.maxHeight;
         if (!h.isFinite || h <= 0) return const SizedBox.shrink();
-        // clock:mini = 5:3（grid rows）
-        const ratio = 5.0 + 3.0;
-        final clockH = (h - WallPaperTheme.gridGap) * 5 / ratio;
-        return Column(
-          children: [
-            SizedBox(
-              height: clockH,
-              child: _SlotShell(slotKey: 'clock', onSlotTap: onSlotTap, child: clock),
-            ),
-            SizedBox(height: WallPaperTheme.gridGap),
-            Expanded(
-              child: _SlotShell(slotKey: 'mini', onSlotTap: onSlotTap, child: mini),
-            ),
-          ],
+        return _SlotShell(
+          slotKey: 'clock',
+          onSlotTap: onSlotTap,
+          child: calendar,
         );
       },
     );

@@ -118,7 +118,7 @@ void main() {
         reason: '未裁決 propose 不回灌');
 
     // 裁決
-    final ok = store.adjudicate(pid, '同意，照做');
+    final ok = store.adjudicate(pid, '同意，照做', remember: false);
     expect(ok, isTrue);
 
     // 裁決後讀回——時間戳＋文字都在

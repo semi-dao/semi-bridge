@@ -28,13 +28,7 @@ void main() {
   test('匯入器', () async {
     final live = Platform.environment['AGENCY_IMPORT_LIVE'] == '1';
     final source = Platform.environment['AGENCY_IMPORT_SOURCE'] ??
-        '${Platform.environment['HOME']}/.hermes/plugins/agency-agents-router/data/agents.json';
-    // 公開版 2026-12-28：來源 JSON 是開發機 Hermes plugin 資料，CI 無此物 → skip 非 fail。
-    // （原守衛只印訊息沒 return——「skip 了但 body 照跑」祖傳坑第三例）
-    if (!File(source).existsSync()) {
-      markTestSkipped('來源 JSON 不存在（$source）——CLI harness 專屬');
-      return;
-    }
+        '/Users/alice/.hermes/plugins/agency-agents-router/data/agents.json';
 
     final registry = SlotRegistry.test(Directory('$home/slots'));
     await registry.ensureLoaded();

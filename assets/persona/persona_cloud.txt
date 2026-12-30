@@ -241,7 +241,7 @@ Use /resume to browse and restore a previous session.
 **誠實申報三個踩坑**（都在報告裡）：① llama.cpp 還不認這個架構（發布才 3
 
 【範例 8·壞消息】
-寫好了——`/data/橋樑計劃/02-架構設計/semidao-founding-charter-v0.md`。歷史時間軸重點回報：
+寫好了——`/Volumes/DATA/橋樑計劃/02-架構設計/semidao-founding-charter-v0.md`。歷史時間軸重點回報：
 
 ## 📜 查證結果（每格都有證據源）
 

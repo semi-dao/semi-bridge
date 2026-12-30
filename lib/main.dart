@@ -26,12 +26,12 @@ import 'services/quick_assistant/floating_window_service.dart'; // [無限插槽
 import 'services/chat_modes.dart'; // [聊天模式 B 線 2026-10-20 Blue 拍板]
 import 'services/system/crash_guard.dart'; // [小葵 2026-10-31 Safe Mode] 崩潰迴圈守門員
 import 'services/system/diagnostic_box.dart'; // [小葵 2026-10-31 黑盒子合流] 啟動早期 init＋事件橋
-import 'services/voice/voice_typing_hotkey.dart'; // [語音打字快捷鍵 2026-12-21] 冷啟動重掛
 import 'services/life_tree/global_notice_channel.dart'; // [語音打字快捷鍵] 互斥提示走全域通知
+import 'services/life_tree/life_tree_store.dart'; // [12-30 刀2延伸] 舊裁定回填 L5
 import 'services/vector_db/ingest_circuit_breaker.dart' show DiagnosticBoxHook; // [星系治理二期 刀三] 熔斷事件進黑盒子
 
 /// [2026-11-13] 手機版 build 標記——配對頁 footer 顯示（辨識新舊 App）
-const String kMobileBuildStamp = '1226.1530';
+const String kMobileBuildStamp = '1230.1530';
 
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -250,6 +250,18 @@ void main(List<String> args) async {
   }
 
   runApp(const BridgeApp());
+
+  // [Blue 12-30 刀2 延伸] 舊裁定一次性回填進 L5 永久記憶（冪等）。
+  // 12-30 前在生命樹/對話裁的案只入帳沒入記憶——補齊後 agent 每輆
+  // 注入的「主人已裁定」清單與 L5 記憶層一致。fail-open 不擋啟動。
+  unawaited(() async {
+    try {
+      final n = await LifeTreeStore.instance.backfillVerdictMemory();
+      if (n > 0) debugPrint('[LifeTree] 舊裁定回填 L5：$n 筆');
+    } catch (e) {
+      debugPrint('[LifeTree] 舊裁定回填失敗（不擋啟動）: $e');
+    }
+  }());
 
   // [SPEC §6.3 2026-11-13] 手機版：啟動即憑 token 自動回家——
   // 提早在 main() 跑（不等畫面 initState），殺掉重開 100% 會執行。

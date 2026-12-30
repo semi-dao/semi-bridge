@@ -10,9 +10,13 @@ import 'wall_paper_theme.dart';
 
 /// 一節＝小標＋可捲內文。
 class QuietReadSection {
-  const QuietReadSection({this.label, required this.text});
+  const QuietReadSection({this.label, required this.text, this.replyId});
   final String? label;
   final String text;
+
+  /// [刀1 Blue 12-30 令] 非 null＝這條可回應（夢卡/反思卡 id）——底部長出
+  /// 回應框；送出後 onReply(id, 文字)。乒乓球的第一拍。
+  final int? replyId;
 }
 
 class QuietReadDialog extends StatelessWidget {
@@ -23,6 +27,7 @@ class QuietReadDialog extends StatelessWidget {
     this.sections = const [],
     this.placeholder,
     this.fullWidth = false,
+    this.onReply,
   });
 
   /// 卡 kicker（例「01 水流／生活流水帳」）＝彈窗標題。
@@ -38,6 +43,9 @@ class QuietReadDialog extends StatelessWidget {
   /// [12-09 刀A·結果即節點] 全幅模式——畫布交付節點的結果全文用
   /// （內容長、寬一點好讀）。false＝報紙牆原行為（640 上限），零回歸。
   final bool fullWidth;
+
+  /// [刀1 12-30] 回應送出（id＝夢卡/反思卡 id）。null＝純靜讀無回應入口。
+  final Future<bool> Function(int id, String text)? onReply;
 
   @override
   Widget build(BuildContext context) {
@@ -118,6 +126,13 @@ class QuietReadDialog extends StatelessWidget {
                                       .copyWith(
                                           color: colors.textPrimary,
                                           height: 1.75)),
+                              if (s.replyId != null && onReply != null) ...[
+                                const SizedBox(height: 6),
+                                _ReplyBox(
+                                  onSend: (t) => onReply!(s.replyId!, t),
+                                ),
+                                const SizedBox(height: 14),
+                              ],
                             ],
                           ],
                         ),
@@ -127,6 +142,130 @@ class QuietReadDialog extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// [刀1 12-30] 回應框——折疊式：預設只一顆「回應」幽靈鈕，點開才長輸入。
+/// 送出後收合＋顯示「已送出 ✓」（寧紅字不假成功：失敗顯示原因）。
+class _ReplyBox extends StatefulWidget {
+  const _ReplyBox({required this.onSend});
+  final Future<bool> Function(String text) onSend;
+  @override
+  State<_ReplyBox> createState() => _ReplyBoxState();
+}
+
+class _ReplyBoxState extends State<_ReplyBox> {
+  bool _open = false;
+  bool _sending = false;
+  bool _done = false;
+  String? _error;
+  final _ctl = TextEditingController();
+
+  Future<void> _submit() async {
+    final t = _ctl.text.trim();
+    if (t.isEmpty || _sending) return;
+    setState(() {
+      _sending = true;
+      _error = null;
+    });
+    final ok = await widget.onSend(t);
+    if (!mounted) return;
+    setState(() {
+      _sending = false;
+      if (ok) {
+        _done = true;
+        _open = false;
+      } else {
+        _error = '送出失敗，請再試一次';
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = BridgeDSColors.of(context);
+    final body = TierStyle.of(context, Tier.cardBody).toTextStyle();
+    if (_done) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Text('已送出 ✓ 裁決已入帳，Agent 下一輪對話就會記得。',
+            style: body.copyWith(color: colors.accentGreen, fontSize: 12)),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!_open)
+          TextButton.icon(
+            key: ValueKey('reply-open-${identityHashCode(this)}'),
+            onPressed: () => setState(() => _open = true),
+            icon: const Icon(Icons.arrow_back, size: 14),
+            label: const Text('回應', style: TextStyle(fontSize: 12)),
+            style: TextButton.styleFrom(
+                foregroundColor: colors.textSecondary,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 28)),
+          )
+        else ...[
+          TextField(
+            key: ValueKey('reply-input-${identityHashCode(this)}'),
+            controller: _ctl,
+            minLines: 2,
+            maxLines: 4,
+            autofocus: true,
+            style: body,
+            decoration: InputDecoration(
+              hintText: '打回去——你的裁決會成為系統法令',
+              hintStyle: body.copyWith(color: colors.textMuted, fontSize: 12),
+              isDense: true,
+              contentPadding: const EdgeInsets.all(10),
+              border: OutlineInputBorder(
+                borderRadius: const BorderRadius.all(Radius.circular(10)),
+                borderSide: BorderSide(color: colors.borderDefault.withValues(alpha: .6)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: const BorderRadius.all(Radius.circular(10)),
+                borderSide: BorderSide(color: colors.borderDefault.withValues(alpha: .6)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: const BorderRadius.all(Radius.circular(10)),
+                borderSide: BorderSide(color: colors.accentBlue, width: 1.4),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              if (_error != null) ...[
+                Text(_error!,
+                    style: body.copyWith(color: colors.accentRed, fontSize: 12)),
+                const SizedBox(width: 10),
+              ],
+              TextButton(
+                onPressed: _sending ? null : () => setState(() => _open = false),
+                child: const Text('取消', style: TextStyle(fontSize: 12)),
+              ),
+              const SizedBox(width: 6),
+              FilledButton(
+                key: ValueKey('reply-send-${identityHashCode(this)}'),
+                onPressed: _sending ? null : _submit,
+                style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 14)),
+                child: Text(_sending ? '送出中…' : '送出裁決',
+                    style: const TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+        ],
+      ],
     );
   }
 }

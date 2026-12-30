@@ -49,6 +49,8 @@ import 'agent_loop_tools/read_source_file_tool.dart';
 import 'agent_loop_tools/patch_source_file_tool.dart';
 import 'agent_loop_tools/run_terminal_tool.dart';
 import 'agent_loop_tools/read_app_log_tool.dart';
+import 'agent_loop_tools/clock_tool.dart';
+import 'agent_loop_tools/github_lookup_tool.dart'; // [2026-12-28 github-lookup] Blue 令：agent 要能查 repo 內部資源
 import 'agent_loop_tools/restart_app_tool.dart';
 import 'agent_loop_tools/ui_automation_tool.dart';
 import 'agent_loop_tools/app_senses_tools.dart'; // [開光 v0.4] 內建感官
@@ -199,6 +201,8 @@ class AgentToolRegistry {
 
     // BridgeAction 工具
     tools.add(BrowseTool(bridgeActionExecutor));
+    tools.add(GithubLookupTool()); // [2026-12-28 github-lookup] Blue 令：agent 要能查 repo 內部資源
+    tools.add(ClockTool()); // [時間感 L3 2026-12-28] 隨手時鐘＋程式算天數（禁心算）
     tools.add(VisionTool(bridgeActionExecutor));
     tools.add(GenerateImageTool(bridgeActionExecutor));
     tools.add(DocumentTool(bridgeActionExecutor));

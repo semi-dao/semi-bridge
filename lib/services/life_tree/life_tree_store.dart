@@ -16,6 +16,13 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'package:bridge_app/services/brain_container/memory_gateway.dart';
+import 'package:bridge_app/services/brain_container/brain_database.dart'; // [12-30 刀2延伸] 回填冪等閘查 agent_memories
+import 'package:bridge_app/services/brain_container/embedding/embedding_service.dart'; // [12-30 刀2延伸] 回填前嵌入服務 init
+import 'package:bridge_app/models/brain_container/brain_room.dart';
+import 'package:bridge_app/services/memory_layer_service.dart';
+import 'package:bridge_app/models/brain_container/memory_source.dart';
+
 import 'package:sqlite3/sqlite3.dart';
 
 /// 夢境主幹的結論卡
@@ -397,10 +404,150 @@ class LifeTreeStore {
     }
   }
 
+  /// [Blue 12-30 三刀令·刀3] 已裁定清單——agent_loop 每輪注入「主人已裁定」。
+  /// 同一件事不再糾結的法令真相源（adjudication IS NOT NULL）。上限 N 條。
+  bool get hasAdjudications {
+    try {
+      final db = _open();
+      final r = db.select(
+          "SELECT COUNT(*) c FROM life_tree_dreams WHERE adjudication IS NOT NULL AND adjudication != ''");
+      return (r.first['c'] as int? ?? 0) > 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  List<Map<String, String>> adjudicatedVerdicts({int limit = 8}) {
+    try {
+      final db = _open();
+      final rows = db.select(
+          'SELECT conclusion, adjudication, adjudicated_at '
+          'FROM life_tree_dreams '
+          "WHERE adjudication IS NOT NULL AND adjudication != '' "
+          'ORDER BY adjudicated_at DESC LIMIT ?',
+          [limit]);
+      return [
+        for (final r in rows)
+          {
+            'conclusion': (r['conclusion'] as String? ?? '').trim(),
+            'verdict': (r['adjudication'] as String? ?? '').trim(),
+            'at': (r['adjudicated_at'] as String? ?? '').trim(),
+          }
+      ];
+    } catch (e) {
+      debugPrint('[LifeTree] adjudicatedVerdicts 失敗（fail-open 回空）: $e');
+      return const [];
+    }
+  }
+
+  /// [Blue 12-30 三刀令·刀2] 裁決入永久記憶——樹的帳寫成功後，同步寫一筆
+  /// L5 決策層（MemoryGateway 正門；agent 記憶檢索原生撈得到）。
+  /// 「使用者裁決的結論＝系統法令」不再只躺在 life_tree_dreams 表裡。
+  /// fail-open：記憶寫入失敗不擋裁決（帳已入）。
+  Future<bool> adjudicateAndRemember(int dreamId, String verdict,
+      {String? issueConclusion}) async {
+    final ok = adjudicate(dreamId, verdict, remember: false);
+    if (!ok) return false;
+    await _writeVerdictMemory(dreamId, verdict, issueConclusion);
+    return true;
+  }
+
+  /// [Blue 12-30 三刀令·刀2 延伸] 裁決→L5 永久記憶（單一出口）。
+  /// 三條裁決路（04 回應／生命樹直按／對話隱含裁決）全經這裡，不再有漏網。
+  Future<void> _writeVerdictMemory(
+      int dreamId, String verdict, String? issueConclusion) async {
+    String issue;
+    final String given = (issueConclusion ?? '').trim();
+    if (given.isNotEmpty) {
+      issue = given;
+    } else {
+      try {
+        final row = _open().select(
+            'SELECT conclusion FROM life_tree_dreams WHERE id = ?', [dreamId]);
+        issue = (row.first['conclusion'] as String? ?? '').trim();
+      } catch (_) {
+        issue = '';
+      }
+    }
+    try {
+      await MemoryGateway.instance.writeFact(
+        content: issue.isEmpty
+            ? '主人裁定：$verdict'
+            : '主人裁定——議題：$issue／裁決：$verdict',
+        layer: MemoryLayer.l5Decisions,
+        owner: 'shared',
+        source: MemorySource.chat,
+        speaker: MemorySpeaker.user,
+        title: '主人裁決',
+        tags: const ['dream_adjudication', 'user_verdict'],
+        room: BrainRoom.stream,
+      );
+    } catch (e) {
+      debugPrint('[LifeTree] 裁決入記憶失敗（fail-open）: $e');
+    }
+  }
+
+  /// [Blue 12-30] 舊裁定回填——已入帳但沒進 L5 的裁決補寫進記憶層。
+  /// 回傳成功寫入筆數。測試用 [remember] 參數可關（見 [adjudicate]）。
+  Future<int> backfillVerdictMemory({int limit = 200}) async {
+    try {
+      // BrainDatabase 冪等 init（runApp 後立即呼叫時可能尚未開庫）
+      await BrainDatabase.instance.initialize();
+      // Embedding 服務冪等 init——不 init 則 isModelAvailable=false → 寫空向量
+      // （12-30 實機踩雷：15 筆回填全無嵌入，向量檢索撈不到）
+      await EmbeddingService.instance.initialize();
+      // 冪等閘：曾回填過就不再跑（tags 含 'backfill' 的記憶存在即跳過）
+      // ⚠️ agent_memories 在 brain_container.db（非 causal_ledger）——走 BrainDatabase
+      try {
+        final probe = BrainDatabase.instance.db.select(
+            "SELECT COUNT(*) c FROM agent_memories WHERE tags LIKE '%backfill%'");
+        if ((probe.first['c'] as int? ?? 0) > 0) return 0;
+      } catch (_) {
+        // 測試庫無 agent_memories 表＝繼續回填（writeFact 會 fail-open）
+      }
+      final db = _open();
+      final rows = db.select(
+          'SELECT id, conclusion, adjudication FROM life_tree_dreams '
+          "WHERE adjudication IS NOT NULL AND adjudication != '' "
+          'ORDER BY adjudicated_at ASC LIMIT ?',
+          [limit]);
+      var n = 0;
+      for (final r in rows) {
+        r['id'] as int; // 保留欄位對齊（未用）
+        final issue = (r['conclusion'] as String? ?? '').trim();
+        final verdict = (r['adjudication'] as String? ?? '').trim();
+        if (verdict.isEmpty) continue;
+        try {
+          await MemoryGateway.instance.writeFact(
+            content: issue.isEmpty
+                ? '主人裁定：$verdict'
+                : '主人裁定——議題：$issue／裁決：$verdict',
+            layer: MemoryLayer.l5Decisions,
+            owner: 'shared',
+            source: MemorySource.chat,
+            speaker: MemorySpeaker.user,
+            title: '主人裁決',
+            tags: const ['dream_adjudication', 'user_verdict', 'backfill'],
+            room: BrainRoom.stream,
+          );
+          n++;
+        } catch (_) {
+          // 單筆失敗不擋整批
+        }
+      }
+      return n;
+    } catch (e) {
+      debugPrint('[LifeTree] backfillVerdictMemory 失敗: $e');
+      return 0;
+    }
+  }
+
   /// [小葵 2026-10-05 Blue 令] 裁決 propose 卡——使用者直接在卡上回覆。
   /// 寫入裁決文字＋時間戳；回傳成功與否。
   /// 訊息送達 Agent 夥伴由 UI 層負責（本方法只管樹的帳）。
-  bool adjudicate(int dreamId, String verdict) {
+  /// [Blue 12-30 刀2 延伸] 預設同步寫 L5 永久記憶（remember: false 關）——
+  /// 三條裁決路（生命樹直按／對話隱含／04 回應）從此單一出口全入記憶。
+  bool adjudicate(int dreamId, String verdict, {bool remember = true}) {
     try {
       final db = _open();
       db.execute(
@@ -410,7 +557,12 @@ class LifeTreeStore {
       );
       final row = db.select(
           'SELECT adjudication FROM life_tree_dreams WHERE id = ?', [dreamId]);
-      return row.isNotEmpty && row.first['adjudication'] == verdict;
+      final ok = row.isNotEmpty && row.first['adjudication'] == verdict;
+      if (ok && remember) {
+        // 同步函數內觸發 async 寫入——不 await（fail-open，錯誤在內部吞）
+        _writeVerdictMemory(dreamId, verdict, null);
+      }
+      return ok;
     } catch (e) {
       debugPrint('[LifeTree] adjudicate 失敗: $e');
       return false;

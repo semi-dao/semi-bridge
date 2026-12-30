@@ -14,7 +14,7 @@
 //                          預覽/開資料夾顯示「檔案已不在碟上」而非白屏）
 //   重現 → ghost_at=NULL 復活（向量/身份全保留，零重嵌入）
 //
-// 誠實邊界（毒鐵則——/data 整碟離線 ≠ 幽靈）：
+// 誠實邊界（毒鐵則——/Volumes/DATA 整碟離線 ≠ 幽靈）：
 //   probe 碟根（folder_root 第一段）不可達 → 該 root 全部列 UNKNOWN，
 //   不動任何標記。磁碟回來後下一輪自然同步。
 //   探測用同步 File.exists + 逾時守門：existsSync 在掛載點殭屍時可能
@@ -44,7 +44,7 @@ GhostVerdict classifyGhost({
   bool Function(String path)? fileExists,
 }) {
   // 根目錄死了（整碟卸載/掛載失聯）→ 未知，絕不標幽靈。
-  // 這是「/data 離線 ≠ 幽靈」鐵則的落點。
+  // 這是「/Volumes/DATA 離線 ≠ 幽靈」鐵則的落點。
   if (!rootAlive) return GhostVerdict.unknownRoot;
   final exists = (fileExists ?? (p) => File(p).existsSync())(fullPath);
   return exists ? GhostVerdict.alive : GhostVerdict.ghost;

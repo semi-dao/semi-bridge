@@ -116,6 +116,11 @@ const _observingTools = <String>{
   'ui_get_state',
   'ui_inspect',
   'list_moves',
+  // [2026-12-28 web_search 證據鏈] 網頁搜尋成功＝一次觀測（讀到搜尋引擎真實回應）。
+  // 病史：web_search 不在任何清單 → toolTier 0 → 有查證的回合 evidenceGrade 仍恆 0
+  // 「推測」，與「誠實標籤由結構判定」的宗旨矛盾。更嚴格的「回抓原頁才算」版本
+  // 見 gradeForTurns(verifiedFlags:)——凍結檔呼叫端未傳旗標時走本條寬鬆規則。
+  'web_search',
 };
 
 /// 一筆介入帳本條目
@@ -423,11 +428,24 @@ class CausalLedger {
 
   /// 從本輪 turns 計算訊息的證據等級。
   /// 輸入：(工具名, 成功?) 序列——純函式，可測試。
-  static EvidenceGrade gradeForTurns(List<(String?, bool?)> turns) {
+  ///
+  /// [2026-12-28 web_search 證據鏈] 可選 [verifiedFlags]：與 [turns] 等長，
+  /// 第 i 位＝該 turn 是否「回抓原頁成功」。傳入時進入嚴格模式——
+  /// `web_search` 只有 verified=true 才計 1 觀測（搜尋摘要是二手，原頁才是一手）；
+  /// 未傳（凍結檔呼叫端現況）＝寬鬆規則，web_search 成功即 1。
+  static EvidenceGrade gradeForTurns(
+    List<(String?, bool?)> turns, {
+    List<bool>? verifiedFlags,
+  }) {
+    final strict = verifiedFlags != null && verifiedFlags.length == turns.length;
     var best = 0;
-    for (final (name, ok) in turns) {
+    for (var i = 0; i < turns.length; i++) {
+      final (name, ok) = turns[i];
       if (ok != true) continue; // 失敗的工具不構成證據
-      final tier = toolTier(name);
+      var tier = toolTier(name);
+      if (strict && name == 'web_search' && verifiedFlags[i] != true) {
+        tier = 0; // 嚴格：沒回抓到原頁的搜尋不算一手證據
+      }
       if (tier > best) best = tier;
       if (best >= 3) break; // [L4] 最高等級已達——反事實模擬
     }

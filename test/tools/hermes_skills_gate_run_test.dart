@@ -8,14 +8,8 @@ void main() {
 
   test('Hermes skills 入境安檢跑批', () async {
     final home = Platform.environment['HOME']!;
-    // [公開版 2026-12-28] 讀開發機真 Hermes skills——不存在就誠實略過
-    final hermesDir = Directory('$home/.hermes/skills');
-    if (!hermesDir.existsSync()) {
-      markTestSkipped('本機無 ~/.hermes/skills（CI/乾淨機器預期）');
-      return;
-    }
-    final localSkillsDir = Directory('$home/Documents/skills');
-    final localSkills = (localSkillsDir.existsSync() ? localSkillsDir.listSync() : const [])
+    final localSkills = Directory('$home/Documents/skills')
+        .listSync()
         .whereType<File>()
         .map((f) => f.path.split('/').last.replaceAll('.md', ''))
         .toSet();

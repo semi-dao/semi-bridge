@@ -1,6 +1,6 @@
 // two_rod_task_tool.dart
 // [兩棒制引擎常駐化 2026-12-18 Blue 立案] 案卷：
-// /data/農場資料庫/Blue資料區/作戰室/BRIDGE/兩棒制引擎常駐化-立案-v0.md
+// /Volumes/DATA/農場資料庫/Blue資料區/作戰室/BRIDGE/兩棒制引擎常駐化-立案-v0.md
 //
 // 把「兩棒制」（偵察棒→實作棒→驗收官打回重做）從小葵層的派工 SOP
 // 降級為引擎常駐的一個 graph 節點（AgentTool）。任何任務都能走

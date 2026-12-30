@@ -1,6 +1,6 @@
 # 架構鐵令：器官兩層論（ARCHITECTURE MANDATE）
 
-> 正本：`/data/農場資料庫/Blue資料區/rsi-research/CASE.md`（人類視角案卷）
+> 正本：`/Volumes/DATA/農場資料庫/Blue資料區/rsi-research/CASE.md`（人類視角案卷）
 > 本檔為 repo 鏡像（開源開發者視角），agent runtime 摘錄注入在
 > `lib/services/agent_loop/agent_loop_prompt_builder.dart` 靜態區。三處同步。
 > 立法：Blue 2026-11-28（RSI 研發憲章）；兩層註記：2026-11-29。

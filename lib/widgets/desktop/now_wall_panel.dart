@@ -17,6 +17,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -25,6 +26,7 @@ import '../../services/now/now_content.dart';
 import '../../services/now/now_wall.dart';
 import '../../services/now/now_wall_rules.dart';
 import 'wall_paper/newspaper_wall.dart';
+import 'wall_paper/calendar_slot_card.dart'; // [Blue 12-29 令] 03 鐘擺整欄＝行事曆（含 WallSectionLabel 殼）
 import 'wall_paper/hero_card.dart';
 import 'wall_paper/door_card.dart';
 import 'wall_paper/clock_card.dart';
@@ -32,6 +34,8 @@ import 'wall_paper/mini_lists_card.dart';
 import 'wall_paper/mind_card.dart';
 import 'wall_paper/soul_card.dart';
 import 'wall_paper/bridge_card.dart';
+import 'package:bridge_app/services/life_tree/life_tree_store.dart';
+import 'package:bridge_app/screens/bridge_desktop_screen.dart';
 import 'wall_paper/quiet_read_dialog.dart';
 import 'wall_paper/wall_paper_data.dart';
 import 'wall_paper/wall_paper_data_feed.dart';
@@ -47,6 +51,14 @@ import '../../theme/tier_style.dart';
 
 class NowWallPanel extends StatefulWidget {
   const NowWallPanel({super.key});
+
+  /// [測試掛鉤] 預熱靜讀快取——widget test 用假資料 pump 整個 panel，
+  /// 驗「點殼→彈窗全文」活體鏈（不觸 DB、不碰產品路徑）。
+  @visibleForTesting
+  static void debugWarmPaper(WallPaperData data) {
+    _NowWallPanelState._cachePaper = data;
+    _NowWallPanelState._cacheWarmed = true;
+  }
 
   @override
   State<NowWallPanel> createState() => _NowWallPanelState();
@@ -745,9 +757,12 @@ class _NowWallPanelState extends State<NowWallPanel> {
                     onSlotTap: _openQuietRead,
                     hero: HeroCard(slot: _paperData.hero, date: DateTime.now()),
                     door: DoorCard(slot: _paperData.door),
-                    clock: ClockCard(slot: _paperData.clock),
-                    mini: MiniListsCard(slot: _paperData.mini),
-                    mind: MindCard(data: _paperData.mind),
+                    // [Blue 12-29 令] 03 鐘擺整欄＝行事曆（真相源 schedule_store
+                    // ＋畫布 schedule 節點；ClockCard 退役不再塞牆）。
+                    clock: const CalendarSlotCard(),
+                    // [Blue 12-29 令] 04 心腦主體＝夢境列表＋安靜時刻（整欄）。
+                    // MindCard（深談卡）長期無內容→退役；資料仍走 _paperData.mini。
+                    mind: MiniListsCard(slot: _paperData.mini, expanded: true),
                     soul: SoulCard(data: _paperData.soul),
                     bridge: BridgeCard(data: _paperData.bridge),
                   )
@@ -1046,15 +1061,57 @@ class _NowWallPanelState extends State<NowWallPanel> {
                     : [QuietReadSection(text: full)],
                 placeholder: '（枕邊還是空的）'));
       case 'mind':
+        // [刀1 Blue 12-30 三刀令] 乒乓球第一拍——每條夢境/反思帶「回應」入口。
+        // 送出＝adjudicateAndRemember（刀2：樹的帳＋L5 記憶層）＋
+        // sendDirectMessage（Agent 當輪就看見）。刀3 在 agent_loop 每輪注入。
+        final mini = d.mini;
+        final sections = <QuietReadSection>[];
+        final dIds = mini?.dreamIds ?? const [];
+        final dFull = mini?.dreamConclusions ?? const [];
+        for (var k = 0; k < dFull.length; k++) {
+          sections.add(QuietReadSection(
+            label: '【夢境】${k + 1}',
+            text: dFull[k].isEmpty ? '（無全文）' : dFull[k],
+            replyId: (k < dIds.length && dIds[k] > 0) ? dIds[k] : null,
+          ));
+        }
+        final qIds = mini?.quietIds ?? const [];
+        final qFull = mini?.quietConclusions ?? const [];
+        for (var k = 0; k < qFull.length; k++) {
+          sections.add(QuietReadSection(
+            label: '【安靜時刻】${k + 1}',
+            text: qFull[k].isEmpty ? '（無全文）' : qFull[k],
+            replyId: (k < qIds.length && qIds[k] > 0) ? qIds[k] : null,
+          ));
+        }
         showDialog(
             context: context,
             builder: (ctx) => QuietReadDialog(
-                kicker: '04 心腦／對話與記憶',
-                title: d.mind?.question,
-                sections: full == null
-                    ? const []
-                    : [QuietReadSection(label: '晨間拾穗全文', text: full)],
-                placeholder: '（今天的拾穗還沒落筆）'));
+                kicker: '04 心腦／夢境列表與安靜時刻',
+                sections: sections,
+                placeholder: '（枕邊還是空的）',
+                onReply: (id, text) async {
+                  // 議題全文帶入記憶（刀2 寫「議題／裁決」對）
+                  String issue = '';
+                  for (var k = 0; k < dIds.length; k++) {
+                    if (dIds[k] == id && k < dFull.length) issue = dFull[k];
+                  }
+                  for (var k = 0; k < qIds.length; k++) {
+                    if (qIds[k] == id && k < qFull.length) issue = qFull[k];
+                  }
+                  final ok = await LifeTreeStore.instance
+                      .adjudicateAndRemember(id, text, issueConclusion: issue);
+                  if (ok) {
+                    final chat = BridgeDesktopScreen.activeChatController.value;
+                    final msg = '主人剛在 04 心腦回應了你的'
+                        '${issue.isEmpty ? '' : '「${dreamHeadline(issue)}」'}：$text';
+                    if (chat != null) {
+                      chat.sendDirectMessage(msg);
+                    }
+                    _refreshPaperData(); // 牆面同步（已裁決卡不再洗版）
+                  }
+                  return ok;
+                }));
       case 'soul':
         showDialog(
             context: context,

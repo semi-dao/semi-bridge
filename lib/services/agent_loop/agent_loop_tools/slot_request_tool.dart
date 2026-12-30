@@ -59,10 +59,20 @@ class SlotRequestTool extends AgentTool {
       );
     }
     final lines = cards.map((c) => c.summaryLine).join('\n');
+    // [pstack 借鑑 2026-12-29] 流程卡帶使用指引：先 skill_load 走流程，
+    // 流程中引用的原則再按需 skill_load——不一次灌全文。
+    final hasPlaybook = cards.any((c) => c.isPlaybook);
+    final playbookTip = hasPlaybook
+        ? '\n〔流程卡〕先 skill_load 流程卡照步驟走；步驟提到的原則或工具'
+            '再用 skill_load／slot_request 按需取，不要一次全載。'
+        : '';
     return AgentToolResult.success(
       '羅盤精靈為你遞上 ${cards.length} 張武器卡：\n$lines\n'
-      '選一張用；不合用就換說法再 slot_request 問。',
-      metadata: {'cards': cards.map((c) => c.name).toList()},
+      '選一張用；不合用就換說法再 slot_request 問。$playbookTip',
+      metadata: {
+        'cards': cards.map((c) => c.name).toList(),
+        if (hasPlaybook) 'playbooks': cards.where((c) => c.isPlaybook).map((c) => c.name).toList(),
+      },
     );
   }
 }

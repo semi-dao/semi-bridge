@@ -132,7 +132,7 @@ void main() {
           reason: 'footer hint 已刪');
     });
 
-    testWidgets('board 比例鎖：七卡殼、hero 42%、帶 8:6:4、帶內切分', (tester) async {
+    testWidgets('board 比例鎖：六卡殼、hero 42%、帶 8:6:4、帶內切分', (tester) async {
       await pumpWall(
         tester,
         NewspaperWall(
@@ -148,10 +148,11 @@ void main() {
       );
       expect(tester.takeException(), isNull);
 
-      // 七張卡＝七個 ClipRRect 殼（A1：clock 與 mini 各自獨立卡）
+      // [Blue 12-29 令] 六張卡＝六個 ClipRRect 殼：03 整欄行事曆（clock 槽）、
+      // 04 心腦單殼＝夢境列表＋安靜時刻主體（mini 槽退役、併入 mind）。
       final clips =
           tester.widgetList<ClipRRect>(find.byType(ClipRRect)).toList();
-      expect(clips.length, 7, reason: '七卡殼（hero/door/clock/mini/mind/soul/bridge）');
+      expect(clips.length, 6, reason: '六卡殼（hero/door/clock/mind/soul/bridge）');
 
       Rect rectOf(Finder f) => tester.getTopLeft(f) & tester.getSize(f);
       final rects = [for (final c in clips) rectOf(find.byWidget(c))];
@@ -193,13 +194,17 @@ void main() {
       expect(doorW / (doorW + rightColW + WallPaperTheme.gridGap),
           closeTo(0.55, 0.01), reason: 'door 佔帶1 55%');
 
-      // clock:mini = 5:3
+      // [Blue 12-29 令] 帶1 右欄＝行事曆**整欄**（原 clock＋mini 5:3 直排退役；
+      // mini 搬帶2）。右欄只一個殼、吃滿帶1 高。
       final clockRect = band1Rects.last;
-      final miniRect = rects.firstWhere((r) =>
-          r.left == clockRect.left && r.top > clockRect.top && r.width == clockRect.width);
-      // [12-12 七刷] 外殼 1px 框＋padding 扣高 4px → 帶內比微漂，容差 0.01→0.02
-      expect(clockRect.height / miniRect.height, closeTo(5 / 3, 0.02),
-          reason: 'clock:mini 高比 5:3');
+      expect(clockRect.height, closeTo(band1H, 1.0),
+          reason: '行事曆整欄吃滿帶1 高');
+      expect(
+          rects.where((r) =>
+              r.left == clockRect.left && r.top > clockRect.top && r.width == clockRect.width &&
+              r.top < doorRect.bottom),
+          isEmpty,
+          reason: '帶1 右欄不得再有直排子卡（mini 已搬帶2）');
 
       // 帶2：mind 43%｜soul 57%
       final mindRect = rects.firstWhere((r) =>
@@ -208,6 +213,10 @@ void main() {
           r.top == mindRect.top && r.left > mindRect.left);
       expect(mindRect.width / (mindRect.width + soulRect.width + WallPaperTheme.gridGap),
           closeTo(0.43, 0.01), reason: 'mind 佔帶2 43%');
+      // [Blue 12-29 令·合併] 04 心腦＝單殼全高（夢境列表＋安靜時刻主體）
+      // band2H 由帶1/帶3 殼 rect 反推（殼框各扣 8）→ 直接與同帶 soul 殼等高比對
+      expect(mindRect.height, closeTo(soulRect.height, 1.0),
+          reason: 'mind 殼吃滿帶2 高（與 soul 殼等高）');
 
       // 帶3：bridge 橫貫（寬＝右欄全寬）
       expect(bridgeRect.left > rects[0].right, isTrue);
@@ -233,8 +242,8 @@ void main() {
     testWidgets('(f) D1 降級：全槽 null → 七卡殼仍在、無內容文字', (tester) async {
       await pumpWall(tester, const NewspaperWall());
       expect(tester.takeException(), isNull);
-      // 每個殼都是素色佔位：七個 ClipRRect 仍在（span 固定不隨資料增減）
-      expect(find.byType(ClipRRect), findsNWidgets(7));
+      // 每個殼都是素色佔位：六個 ClipRRect 仍在（span 固定不隨資料增減）
+      expect(find.byType(ClipRRect), findsNWidgets(6));
       // 佔位殼不渲染任何內容槽文字——masthead/footer 固定字數上限鎖：
       // 4 個 masthead 字（標題/副標/日期/期數）。
       // [Blue 12-18 令] 六詞導航下架：原 10 字 → 4 字（footer 15 刷已刪）
@@ -243,7 +252,7 @@ void main() {
           reason: '降級時只有 masthead(4) 固定文字（六詞下架＋footer 已刪）');
     });
 
-    testWidgets('(g) 七槽 widget 參數接通＋onSlotTap 回呼', (tester) async {
+    testWidgets('(g) 六槽 widget 參數接通＋onSlotTap 回呼', (tester) async {
       final tapped = <String>[];
       await pumpWall(
         tester,
@@ -253,7 +262,6 @@ void main() {
           hero: const Text('HERO_CARD'),
           door: const Text('DOOR_CARD'),
           clock: const Text('CLOCK_CARD'),
-          mini: const Text('MINI_CARD'),
           mind: const Text('MIND_CARD'),
           soul: const Text('SOUL_CARD'),
           bridge: const Text('BRIDGE_CARD'),
@@ -261,7 +269,7 @@ void main() {
       );
       expect(tester.takeException(), isNull);
       for (final label in const [
-        'HERO_CARD', 'DOOR_CARD', 'CLOCK_CARD', 'MINI_CARD',
+        'HERO_CARD', 'DOOR_CARD', 'CLOCK_CARD',
         'MIND_CARD', 'SOUL_CARD', 'BRIDGE_CARD',
       ]) {
         expect(find.text(label), findsOneWidget, reason: '槽位卡 $label 已塞入');
@@ -314,7 +322,7 @@ void main() {
       );
       expect(tester.takeException(), isNull, reason: '窄版零佈局例外');
       expect(find.text('此刻牆'), findsOneWidget);
-      expect(find.byType(ClipRRect), findsNWidgets(7));
+      expect(find.byType(ClipRRect), findsNWidgets(6));
     });
   });
 }

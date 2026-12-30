@@ -1,6 +1,6 @@
 // system_auth_service.dart
 // [A6 2026-12-10 Blue 拍板] 系統層認證綁定——敏感操作二次認證委託 OS。
-// 案卷：/data/農場資料庫/Blue資料區/作戰室/BRIDGE/系統層認證綁定-案卷-v1.md
+// 案卷：/Volumes/DATA/農場資料庫/Blue資料區/作戰室/BRIDGE/系統層認證綁定-案卷-v1.md
 //
 // 核心原則（Blue 原話）：不自建密碼體系。macOS＝LAContext（Touch ID
 // 或登入密碼），家庭成員各自登陸自己的系統帳號 → 權限隔離由 OS 保證，

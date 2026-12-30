@@ -157,9 +157,9 @@ void main() {
           reason: '連續 3 輪 → 毒根降級');
 
       // 不連坐：其他根完全不受影響
-      expect(cb.isRootDegraded('/data/農場資料庫'), isFalse,
+      expect(cb.isRootDegraded('/Volumes/DATA/農場資料庫'), isFalse,
           reason: '毒根不連坐——其他根照常巡邏');
-      expect(cb.isRootOpen('/data/農場資料庫'), isFalse);
+      expect(cb.isRootOpen('/Volumes/DATA/農場資料庫'), isFalse);
 
       cb.resetForTest();
     });

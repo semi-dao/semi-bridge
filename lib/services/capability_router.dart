@@ -113,6 +113,7 @@ class CapabilityRouter {
   Future<bool> _isProviderReady(String provider) async {
     if (provider == 'local_document') return true;
     if (provider == 'local_desktop_files') return true;
+    if (provider == 'local_browser') return true; // [2026-12-28 local-browse] 無 key 使用者的 browse 主路
     final token = await StorageService.getToken(provider: provider);
     var ready = token != null && token.trim().isNotEmpty;
     // [小葵 2026-09-24 Blue 抓包①] 金鑰匙原則——衍生 provider 共用主帳號 key：

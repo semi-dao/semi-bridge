@@ -32,7 +32,10 @@ List<Map<String, dynamic>> pickRecentRealDreams({int limit = 3}) {
       final dreams = LifeTreeStore.instance.recentDreams(limit: scan);
       for (final d in dreams) {
         final c = d.conclusion.trim();
+        // [12-30] 反思卡（含「深夢想到」）歸「安靜時刻」欄——夢境列表排除，
+        // 否則同一條同時出現在兩欄（實機抓包：兩欄文字完全相同）。
         final isShell = c.isEmpty ||
+            c.contains('深夢想到') ||
             (c.startsWith('（') && kDreamShellMarkers.any(c.contains)) ||
             shellMarkerHit(c);
         final dayKey = '${d.createdAt.year}-${d.createdAt.month}-${d.createdAt.day}';
@@ -45,6 +48,7 @@ List<Map<String, dynamic>> pickRecentRealDreams({int limit = 3}) {
         seenDays.add(dayKey);
         seenHeadlines.add(hl);
         picked.add({
+          'id': d.id, // [刀1 12-30] 彈窗回應入口需要夢卡 id
           'conclusion': d.conclusion,
           'decision': d.decision,
           'createdAt': d.createdAt.toIso8601String(),
@@ -116,6 +120,7 @@ List<Map<String, dynamic>> pickRecentReflections({int limit = 2}) {
       if (c.isEmpty || seen.contains(c)) continue;
       seen.add(c);
       picked.add({
+        'id': d.id, // [刀1 12-30] 彈窗回應入口需要反思卡 id
         'conclusion': d.conclusion,
         'decision': d.decision,
         'createdAt': d.createdAt.toIso8601String(),

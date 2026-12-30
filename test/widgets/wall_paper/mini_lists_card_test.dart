@@ -62,7 +62,7 @@ void main() {
       );
       expect(tester.takeException(), isNull);
       expect(find.text('夢境列表'), findsOneWidget);
-      expect(find.text('安靜時刻列表'), findsOneWidget);
+      expect(find.text('安靜時刻'), findsOneWidget);
       for (final t in const [
         '海邊的紅色電梯',
         '回到舊教室',
@@ -113,7 +113,7 @@ void main() {
     testWidgets('左欄 h3 sage、右欄 h3 ember（B4）', (tester) async {
       await pumpMini(tester, const MiniListsCard());
       final left = tester.widget<Text>(find.text('夢境列表'));
-      final right = tester.widget<Text>(find.text('安靜時刻列表'));
+      final right = tester.widget<Text>(find.text('安靜時刻'));
       expect(left.style!.color, WallPaperTheme.sage);
       expect(right.style!.color, WallPaperTheme.ember);
       expect(left.style!.fontSize, WallPaperTheme.base, reason: '全 14px');
@@ -165,7 +165,7 @@ void main() {
       await pumpMini(tester, const MiniListsCard());
       expect(tester.takeException(), isNull);
       expect(find.text('夢境列表'), findsOneWidget);
-      expect(find.text('安靜時刻列表'), findsOneWidget);
+      expect(find.text('安靜時刻'), findsOneWidget);
       expect(find.text('—'), findsNWidgets(2), reason: '空列表 muted「—」');
     });
 

@@ -216,10 +216,14 @@ class Eg2ReembedService {
   }
 
   /// [小葵 2026-10-15 T6] agent_memories 重嵌——搬家行囊教訓層。
+  /// [Blue 12-30 刀2延伸] 條件擴大：無嵌入（embedding IS NULL）也補——
+  /// 啟動早期寫入的記憶（如裁決回填）embedding 服務未就緒會留空向量，
+  /// 原條件只換版本舊的、永遠跳過空向量筆＝向量檢索永遠撈不到。
   Future<int> _reembedAgentMemories(db, EmbeddingService embedder) async {
     final pending = db.select(
       "SELECT id, title, content FROM agent_memories "
-      "WHERE COALESCE(embed_model_version, '') != ? AND embedding IS NOT NULL",
+      "WHERE (COALESCE(embed_model_version, '') != ? OR embedding IS NULL) "
+      "  AND content IS NOT NULL AND TRIM(content) != ''",
       [_targetVersion],
     );
     final pendingCount = pending.length as int;

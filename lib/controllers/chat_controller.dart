@@ -9083,15 +9083,17 @@ $base
       final _allHistory = updatedMessages
           .where((m) => m.role == 'user' || m.role == 'assistant')
           .map((m) {
+            final ts = m.timestamp; // [hotfix-chat_controller 時間感 L3 2026-12-28] 歷史帶時間
             if (advisorContextPrefix != null &&
                 m.role == 'user' &&
                 m.content == text) {
               return {
                 'role': m.role,
                 'content': '$advisorContextPrefix${m.content}',
+                '_ts': ts,
               };
             }
-            return {'role': m.role, 'content': m.content};
+            return {'role': m.role, 'content': m.content, '_ts': ts};
           })
           .toList();
       // 排除本輪剛加入的 userMsg（稍後以「使用者最新訊息」單獨呈現）
@@ -9104,10 +9106,21 @@ $base
           ? _histSrc.sublist(_histSrc.length - _keepCount)
           : _histSrc;
       final history = _recentSrc.map((m) {
-        final c = (m['content'] ?? '').length > _maxHistChars
-            ? '${(m['content'] as String).substring(0, _maxHistChars)}…（過長已截斷）'
-            : (m['content'] as String? ?? '');
-        return {'role': (m['role'] as String? ?? 'user'), 'content': c};
+        final raw = m['content'] as String? ?? '';
+        final c = raw.length > _maxHistChars
+            ? '${raw.substring(0, _maxHistChars)}…（過長已截斷）'
+            : raw;
+        // [hotfix-chat_controller 時間感 L3 2026-12-28] 歷史訊息帶時間前綴——
+        // 病例：白天說的事晚上討論，模型以為是隔天（歷史本來沒時間軸）。
+        // 前綴加在截斷之後（不會被切掉）；格式 M/d HH:mm，非今年加年份。
+        final ts = m['_ts'];
+        final stamp = ts is DateTime
+            ? AgentLoopPromptBuilder.historyTimeLabel(ts)
+            : '';
+        return {
+          'role': (m['role'] as String? ?? 'user'),
+          'content': stamp.isEmpty ? c : '[$stamp] $c',
+        };
       }).toList();
       updateThoughtTelemetry(
         messages: history.length,

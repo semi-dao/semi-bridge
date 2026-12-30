@@ -11,6 +11,7 @@
 //
 // 鐵則：不跑真 TCC 環境（結果依機器授權狀態而異），探針一律注入假 runner。
 
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bridge_app/services/agent_loop/agent_loop_tools/run_terminal_tool.dart';
 
@@ -195,7 +196,9 @@ void main() {
         called++;
         return (-1, '');
       };
-      final r = await RunTerminalTool().execute({'command': 'ls /Users/alice/Developer/bridge_app/pubspec.yaml'});
+      // [公開版 12-28] 真執行類用 Directory.current——脫敏成 /Users/alice 會撞不存在路徑
+      final r = await RunTerminalTool()
+          .execute({'command': 'ls ${Directory.current.path}/pubspec.yaml'});
       expect(called, 0, reason: '一般指令零探針開銷');
       expect(r.success, isTrue);
     });

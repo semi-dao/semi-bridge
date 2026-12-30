@@ -21,7 +21,7 @@ V2 的七條斷鏈，兩天內接通五條半：鑰匙有了（turn_id 貫穿五
 | 最大檔 | chat_controller 8,727 / bridge_desktop 7,954 / companion_create 6,837 / vault_screen 4,489 | `wc -l` |
 | 8420 路由 | 74 | `grep -cE "router\.(get\|post\|...)\("` |
 | 8420 工具 schema | 44 | `_toolSchemas` 區段 `'name':` 計數；`test/services/bridge_mcp_server_test.dart:186` 斷言同值 |
-| lib 內寫死本機路徑 | 41 處 | `rg "<HOME>\|/data" lib` |
+| lib 內寫死本機路徑 | 41 處 | `rg "<HOME>\|/Volumes/DATA" lib` |
 | 吞錯 `catch (_)` | 466 行 | `rg "catch \(_\)" lib` |
 | TODO/FIXME/HACK | 41 行 | `rg` |
 

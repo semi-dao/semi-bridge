@@ -25,6 +25,45 @@ import 'language_follow.dart';
 // AgentMotivationEngine.promptSectionForAgent，呼叫端餵），此處不需 import。
 
 class AgentLoopPromptBuilder {
+  /// [時間感 L3 2026-12-28] 歷史訊息時間前綴：`M/d HH:mm`；非今年加年份。
+  /// 供 chat_controller 歷史瘦身後加前綴（模型看得到歷史時間軸）。
+  static String historyTimeLabel(
+    DateTime ts, {
+    DateTime? now,
+    bool withYearIfNotCurrent = true,
+  }) {
+    final n = now ?? DateTime.now();
+    final mm = ts.month.toString().padLeft(2, '0');
+    final dd = ts.day.toString().padLeft(2, '0');
+    final hh = ts.hour.toString().padLeft(2, '0');
+    final mi = ts.minute.toString().padLeft(2, '0');
+    final sameYear = ts.year == n.year;
+    final year = (!sameYear && withYearIfNotCurrent) ? '${ts.year}/' : '';
+    return '$year$mm/$dd $hh:$mi';
+  }
+
+  /// [時間感 L3 2026-12-28] 時段詞——白天黑夜分得清。
+  /// 清晨 05–08｜早上 08–11｜中午 11–13｜下午 13–17｜傍晚 17–19｜晚上 19–23｜深夜 23–05｜凌晨 00–05
+  static String dayPeriodLabel(DateTime now) {
+    final h = now.hour;
+    if (h >= 5 && h < 8) return '清晨';
+    if (h >= 8 && h < 11) return '早上';
+    if (h >= 11 && h < 13) return '中午';
+    if (h >= 13 && h < 17) return '下午';
+    if (h >= 17 && h < 19) return '傍晚';
+    if (h >= 19 && h < 23) return '晚上';
+    if (h == 23) return '深夜';
+    return '凌晨';
+  }
+
+  /// [時間感 L3 2026-12-28] 現在時刻的完整人話描述（prompt 注入＋clock 工具共用）。
+  static String nowLabel(DateTime now) {
+    const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+    final hh = now.hour.toString().padLeft(2, '0');
+    final mm = now.minute.toString().padLeft(2, '0');
+    return '${now.year} 年 ${now.month} 月 ${now.day} 日（星期${weekdays[now.weekday - 1]}）'
+        '${dayPeriodLabel(now)} $hh:$mm';
+  }
   /// [RSI-B+ 切片1 2026-12-10] 教訓注入總量上限閘——防「回灌越通、話越癆」。
   /// 測試可覆寫（@visibleForTesting 語意：static 可寫，測後還原）。
   static int lessonInjectCeiling = 5;
@@ -74,7 +113,7 @@ class AgentLoopPromptBuilder {
 
 ## 專案路徑
 - 原始碼：<HOME>/Developer/bridge_app
-- 設計文件：/data/橋樑計劃/02-架構設計/
+- 設計文件：/Volumes/DATA/橋樑計劃/02-架構設計/
 - App container：~/Library/Containers/<APP_SUPPORT_DIR>/''';
 
   /// 組裝完整 system prompt
@@ -451,20 +490,26 @@ $lines
     // 與因果引擎合成座標系：時間=骨架（何時）、證據=血肉（為何）、意義=亮度。
     {
       final now = DateTime.now();
-      const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
-      final w = weekdays[now.weekday - 1];
-      final hh = now.hour.toString().padLeft(2, '0');
-      final mm = now.minute.toString().padLeft(2, '0');
+      final tomorrow = now.add(const Duration(days: 1));
+      final yesterday = now.subtract(const Duration(days: 1));
       parts.add('''
 # 時間感（時間為骨架，意義為血肉）
 
-現在是 ${now.year} 年 ${now.month} 月 ${now.day} 日（星期$w）${hh}:${mm}。
+現在是 ${nowLabel(now)}。
 你沒有內建時鐘——上面這行是你的唯一時間真相，任何「昨天/上週/很久以前」的感覺都不可信。
+對話歷史每則開頭的 `[M/d HH:mm]` 是那則訊息的發話時間——判斷「這是今天講的還是之前講的」只能看它。
+
+相對詞定義（以「現在」為基準，不得憑感覺）：
+- 今天＝${now.month} 月 ${now.day} 日（00:00–24:00）；明天＝${tomorrow.month} 月 ${tomorrow.day} 日；昨天＝${yesterday.month} 月 ${yesterday.day} 日
+- 今晚／今天晚上＝今天 18:00 之後；「晚點再說」＝今天之內，不是明天
+- 歷史訊息時間的「日期」跟今天不同＝那是之前的日子，不是今天
 
 規則：
+0. 只要是被問「今天幾號／星期幾／現在幾點／距離 X 幾天」——**必先呼叫 clock 工具**再答，不憑上面那行也不憑感覺（2026-12-29 實測：日期就在眼前仍答錯星期）
 1. 提到過去的事件，必先讀時間戳算時間差（「這是你 3 天前說的」），再談內容——先骨架，再血肉
 2. 「我們認識多久」「上次是什麼時候」這類問題，答案只能來自時間戳計算，不得憑感覺
-3. 意義的重量決定哪些記憶值得提起（亮度），永不改變記憶在時間軸上的位置
+3. 算天數一律用 clock 工具（days_since／days_until），不要用心算
+4. 意義的重量決定哪些記憶值得提起（亮度），永不改變記憶在時間軸上的位置
 ''');
       // [出處戳 2026-09-15 Blue 拍板 B 強度] 每條記憶帶 speaker=戳
       // （user/agent/external/unknown）。spike 001 實測：對照組（無戳）

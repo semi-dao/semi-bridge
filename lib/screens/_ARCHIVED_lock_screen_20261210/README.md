@@ -7,7 +7,7 @@
   家庭成員各自登陸自己的系統帳號，權限隔離由 OS 保證，App 不發明第二層身分。
   敏感操作（金鑰庫寫入／付款／vault 打包／除痕／SemiDAO 簽名）改為
   「確認內容 → 系統框蓋章 → 執行」的現證閘（validDuration=zero 零記憶閘）。
-- **案卷**：`/data/農場資料庫/Blue資料區/作戰室/BRIDGE/系統層認證綁定-案卷-v1.md`
+- **案卷**：`/Volumes/DATA/農場資料庫/Blue資料區/作戰室/BRIDGE/系統層認證綁定-案卷-v1.md`
 - **處置**：git mv 進本目錄（歷史可 `git log --follow` 追溯；比照
   A2 golden_keys 封存慣例，import 相對路徑已補深一層 `../` → `../../`
   讓 analyzer 零 error）。`/lock` 路由與 import 一併拆除——全庫 grep

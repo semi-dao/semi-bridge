@@ -122,6 +122,13 @@ class ScheduleRegistry {
           lastRunAt: lastAt,
           lastRunError: lastErr,
           enabled: enabled,
+          // [Blue 12-29 行事曆卡] 類型推斷線索（store 原欄位直傳，不改寫入端）
+          category: m['category']?.toString(),
+          skills: [
+            for (final s in (m['skills'] as List?) ?? const [])
+              if (s is String) s,
+          ],
+          script: m['script']?.toString(),
         ));
       }
       // 生活卡先排（溫度優先），其餘照名稱

@@ -189,13 +189,30 @@ class ClockSlot {
 
 /// mini：夢境 / 反思 短標列表（§1，各 ≤3）。
 class MiniSlot {
-  const MiniSlot({this.dreamTitles, this.quietTitles});
+  const MiniSlot({
+    this.dreamTitles,
+    this.quietTitles,
+    this.dreamIds,
+    this.quietIds,
+    this.dreamConclusions,
+    this.quietConclusions,
+  });
 
   /// 夢境短標列表（左欄，sage h3）
   final List<String>? dreamTitles;
 
   /// 反思（安靜時刻）短標列表（右欄，ember h3）
   final List<String>? quietTitles;
+
+  /// [刀1 12-30] 夢卡 id（與 dreamTitles 同序）——彈窗回應入口裁決用
+  final List<int>? dreamIds;
+
+  /// [刀1 12-30] 反思卡 id（與 quietTitles 同序）
+  final List<int>? quietIds;
+
+  /// [刀1 12-30] 全文（與 titles 同序）——彈窗顯示＋裁決時帶議題
+  final List<String>? dreamConclusions;
+  final List<String>? quietConclusions;
 }
 
 /// mind：最新語錄問句＋答句兩行（§1）。

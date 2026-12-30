@@ -96,4 +96,3 @@ default.profraw
 
 # [小葵 2026-12-28] SOP fixture 正本 trails.log 必須入版控（測試鎖死 5 行；曾被 *.log 擋住→刪掉救不回）
 !test/fixtures/**/trails.log
-test/golden/failures/

@@ -10,7 +10,7 @@
     "elapsedMs": null,
     "passed": false,
     "failureReason": "GEMINI_API_KEY 未設定",
-    "timestamp": "2026-12-28T23:23:15.096906"
+    "timestamp": "2026-12-28T09:30:33.707344"
   },
   {
     "testName": "gemini_lock_web_search",
@@ -23,6 +23,6 @@
     "elapsedMs": null,
     "passed": false,
     "failureReason": "GEMINI_API_KEY 未設定",
-    "timestamp": "2026-12-28T23:23:15.126345"
+    "timestamp": "2026-12-28T09:30:33.715428"
   }
 ]

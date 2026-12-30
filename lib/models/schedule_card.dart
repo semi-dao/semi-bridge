@@ -35,6 +35,16 @@ class ScheduleCard {
   /// 下架任務留在面板顯示下架態——taskList handler 帶出給手機。
   final bool enabled;
 
+  /// [Blue 12-29 行事曆卡] 類型（store JSON 可選欄 `category`；舊資料無此欄＝null，
+  /// 由行事曆端 inferCategory 關鍵詞推斷）。向後相容：不寫入、不改序列化。
+  final String? category;
+
+  /// [Blue 12-29 行事曆卡] 綁定的 skills（類型推斷線索；store 原欄位 `skills`）
+  final List<String> skills;
+
+  /// [Blue 12-29 行事曆卡] 腳本檔名（類型推斷線索；store 原欄位 `script`）
+  final String? script;
+
   const ScheduleCard({
     required this.id,
     required this.name,
@@ -47,6 +57,9 @@ class ScheduleCard {
     this.lastRunAt,
     this.lastRunError,
     this.enabled = true,
+    this.category,
+    this.skills = const [],
+    this.script,
   });
 
   /// [SPEC §8.3/8.6] 轉 TaskCardData——任務卡出生自綁討論串用（桌面手機同源）

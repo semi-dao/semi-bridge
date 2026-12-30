@@ -51,6 +51,56 @@ void main() {
       ]);
       expect(g, EvidenceGrade.speculated);
     });
+
+    // [2026-12-28 web_search 證據鏈]
+    test('web_search 成功 = 1 觀測（寬鬆規則——凍結檔呼叫端現行路徑）', () {
+      final g = CausalLedger.gradeForTurns([('web_search', true)]);
+      expect(g, EvidenceGrade.observed);
+      expect(CausalLedger.toolTier('web_search'), 1);
+    });
+
+    test('web_search 失敗 = 0（搜尋沒成功就沒觀測）', () {
+      final g = CausalLedger.gradeForTurns([('web_search', false)]);
+      expect(g, EvidenceGrade.speculated);
+    });
+
+    test('web_search 嚴格模式：回抓原頁成功才計 1，否則 0', () {
+      final verified = CausalLedger.gradeForTurns(
+        [('web_search', true)],
+        verifiedFlags: [true],
+      );
+      expect(verified, EvidenceGrade.observed);
+
+      final unverified = CausalLedger.gradeForTurns(
+        [('web_search', true)],
+        verifiedFlags: [false],
+      );
+      expect(unverified, EvidenceGrade.speculated);
+    });
+
+    test('嚴格模式只影響 web_search——其他觀察型照常計 1', () {
+      final g = CausalLedger.gradeForTurns(
+        [('web_search', true), ('screen_capture', true)],
+        verifiedFlags: [false, false],
+      );
+      expect(g, EvidenceGrade.observed);
+    });
+
+    test('嚴格模式不改變型工具的 2（web_search 沒回抓也不壓過干預）', () {
+      final g = CausalLedger.gradeForTurns(
+        [('web_search', true), ('patch_source_file', true)],
+        verifiedFlags: [false, false],
+      );
+      expect(g, EvidenceGrade.intervened);
+    });
+
+    test('verifiedFlags 長度不符 → 退回寬鬆（不誤判）', () {
+      final g = CausalLedger.gradeForTurns(
+        [('web_search', true), ('web_search', true)],
+        verifiedFlags: [false],
+      );
+      expect(g, EvidenceGrade.observed);
+    });
   });
 
   group('L1 介入帳本——寫入與檢索', () {
